@@ -12,7 +12,7 @@ use data_text_json::ast::{JsonArray, JsonField, JsonNumber, JsonObject, JsonStri
 use crate::{
     document::{
         Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
-        BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
+        BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonOutline, MtoonOutlineWidth, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
         Sampler, Scene, Skin, Texture, TextureInfo, TextureTransform,
     },
     Error,
@@ -736,7 +736,26 @@ fn mtoon_from_node(value: &JsonValueNode) -> Result<Mtoon, Error> {
         let shift_node = object.get("shadingShiftTexture");
         let shift_scale = shift_node.map(|value| optional_f32(parse_object(value, "shadingShiftTexture")?, "scale", context))
             .transpose()?.flatten().unwrap_or(1.0);
+        let width = optional_f32(object, "outlineWidthFactor", context)?.unwrap_or(0.0);
+        if !width.is_finite() || width < 0.0 {
+            return Err(Error::constraint(context, "invalid outlineWidthFactor"));
+        }
+        let outline = match optional_string(object, "outlineWidthMode", context)?.as_deref() {
+            None | Some("none") => None,
+            Some("worldCoordinates") => Some(MtoonOutlineWidth::World(width)),
+            Some("screenCoordinates") => Some(MtoonOutlineWidth::Screen(width)),
+            Some(_) => return Err(Error::constraint(context, "unknown outlineWidthMode")),
+        }.map(|width| -> Result<_, Error> {
+            Ok(MtoonOutline {
+                width,
+                width_texture: object.get("outlineWidthMultiplyTexture").map(texture_info_from_node).transpose()?,
+                legacy_red_mask: false,
+                color: optional_f32_array(object, "outlineColorFactor", context)?.unwrap_or([0.0; 3]),
+                lighting_mix: optional_f32(object, "outlineLightingMixFactor", context)?.unwrap_or(1.0),
+            })
+        }).transpose()?;
         Some(MtoonShading {
+            outline,
             shade_color: optional_f32_array(object, "shadeColorFactor", context)?.unwrap_or([0.0; 3]),
             shade_texture: object.get("shadeMultiplyTexture").map(texture_info_from_node).transpose()?,
             shift: optional_f32(object, "shadingShiftFactor", context)?.unwrap_or(0.0),

@@ -252,11 +252,57 @@ pub struct MtoonShading {
     pub rim_lift: f32,
     pub rim_texture: Option<TextureInfo>,
     pub rim_mix: f32,
+    /// Authored hull, absent when the outline mode is disabled.
+    pub outline: Option<MtoonOutline>,
+}
+
+/// Authored line width before conversion into project units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MtoonOutlineWidth {
+    /// Metres in world coordinates.
+    World(f32),
+    /// A fraction of the frame height.
+    Screen(f32),
+    /// A fraction of the frame height with the legacy perspective cap in metres.
+    LegacyScreen {
+        /// Fraction of frame height before the distance cap.
+        width: f32,
+        /// Distance in metres after which perspective starts reducing width.
+        max_distance: f32,
+    },
+}
+
+/// Outline shape and tint from an MToon material.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MtoonOutline {
+    /// Expansion mode with its width.
+    pub width: MtoonOutlineWidth,
+    /// Optional linear multiplier sampled at each vertex.
+    pub width_texture: Option<TextureInfo>,
+    /// Legacy MToon takes red; VRM 1.0 takes green.
+    pub legacy_red_mask: bool,
+    /// Linear RGB tint.
+    pub color: [f32; 3],
+    /// Fraction of the tint multiplied by surface shading.
+    pub lighting_mix: f32,
+}
+
+impl MtoonOutline {
+    pub(crate) fn is_valid(&self) -> bool {
+        let nonnegative = |v: f32| v.is_finite() && v >= 0.0;
+        let valid_width = match self.width {
+            MtoonOutlineWidth::World(v) | MtoonOutlineWidth::Screen(v) => nonnegative(v),
+            MtoonOutlineWidth::LegacyScreen { width, max_distance } => nonnegative(width) && nonnegative(max_distance),
+        };
+        valid_width && self.color.into_iter().all(|v| (0.0..=1.0).contains(&v))
+            && (0.0..=1.0).contains(&self.lighting_mix)
+    }
 }
 
 impl MtoonShading {
     pub(crate) fn texture_infos(&self) -> impl Iterator<Item = &TextureInfo> {
         [&self.shade_texture, &self.shift_texture, &self.matcap_texture, &self.rim_texture].into_iter().flatten()
+            .chain(self.outline.as_ref().and_then(|outline| outline.width_texture.as_ref()))
     }
 }
 

@@ -247,6 +247,7 @@ impl Document {
                 || !shade.matcap_factor.into_iter().chain(shade.rim_color).all(|v| (0.0..=1.0).contains(&v))
                 || !shade.rim_power.is_finite() || shade.rim_power < 0.0 || !shade.rim_lift.is_finite()
                 || !(0.0..=1.0).contains(&shade.rim_mix)
+                || shade.outline.as_ref().is_some_and(|outline| !outline.is_valid())
                 || !shade.shift.is_finite() || !shade.shift_scale.is_finite() || !(0.0..=1.0).contains(&shade.toony))
         {
             return Err(Error::constraint(format!("material {index}"), "invalid MToon shading factors"));
@@ -257,6 +258,7 @@ impl Document {
             ("MToon shade", mtoon.and_then(|m| m.shade_texture.as_ref()).map(|info| info.index)),
             ("MToon shift", mtoon.and_then(|m| m.shift_texture.as_ref()).map(|info| info.index)),
             ("MToon MatCap", mtoon.and_then(|m| m.matcap_texture.as_ref()).map(|info| info.index)),
+            ("MToon outline width", mtoon.and_then(|m| m.outline.as_ref()).and_then(|o| o.width_texture.as_ref()).map(|info| info.index)),
             ("MToon rim mask", mtoon.and_then(|m| m.rim_texture.as_ref()).map(|info| info.index)),
             ("metallic-roughness", pbr.metallic_roughness_texture.as_ref().map(|info| info.index)),
         ] {

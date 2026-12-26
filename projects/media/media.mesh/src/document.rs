@@ -183,6 +183,47 @@ pub struct MtoonShading {
     pub toony: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rim: Option<MtoonRim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<MtoonOutline>,
+}
+
+/// Width of an inverted hull, in project millimetres or as a fraction of frame height.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum MtoonOutlineWidth {
+    World { millimetres: f32 },
+    Screen { fraction: f32 },
+    LegacyScreen { fraction: f32, max_distance_mm: f32 },
+}
+
+impl MtoonOutlineWidth {
+    pub fn amount(self) -> f32 {
+        match self {
+            Self::World { millimetres } => millimetres,
+            Self::Screen { fraction } | Self::LegacyScreen { fraction, .. } => fraction,
+        }
+    }
+}
+
+/// Optional source outline, kept separate from geometry and picking.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MtoonOutline {
+    pub width: MtoonOutlineWidth,
+    pub color: [f32; 3],
+    pub lighting_mix: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MtoonOutlineMask>,
+}
+
+/// Width texture's own top-left UV transform and linear component selection.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MtoonOutlineMask {
+    pub texture: u16,
+    pub transform: MaterialUvTransform,
+    pub rotation: f32,
+    pub legacy_red: bool,
 }
 
 /// Additive rim light in the same scene as the MToon diffuse layer.
@@ -218,7 +259,8 @@ pub struct MtoonMatcap {
 impl MtoonShading {
     pub(crate) fn textures(self) -> impl Iterator<Item = u16> {
         [self.shade_texture, self.shift_texture, self.rim.and_then(|rim| rim.mask),
-            self.rim.and_then(|rim| rim.matcap.map(|map| map.texture))].into_iter().flatten()
+            self.rim.and_then(|rim| rim.matcap.map(|map| map.texture)),
+            self.outline.and_then(|outline| outline.mask.map(|mask| mask.texture))].into_iter().flatten()
     }
 
     fn validate(self, textures: &[Texture]) -> Result<(), Error> {
@@ -231,6 +273,17 @@ impl MtoonShading {
             || !self.shift.is_finite() || !self.shift_scale.is_finite() || !(0.0..=1.0).contains(&self.toony)
         {
             return Err(Error::invalid_input("invalid MToon shading factors"));
+        }
+        if let Some(outline) = self.outline {
+            let nonnegative = |v: f32| v.is_finite() && v >= 0.0;
+            if !nonnegative(outline.width.amount())
+                || matches!(outline.width, MtoonOutlineWidth::LegacyScreen { max_distance_mm, .. } if !nonnegative(max_distance_mm))
+                || !outline.color.into_iter().all(|v| (0.0..=1.0).contains(&v))
+                || !(0.0..=1.0).contains(&outline.lighting_mix)
+                || outline.mask.is_some_and(|mask| !mask.rotation.is_finite() || !mask.transform.is_finite())
+            {
+                return Err(Error::invalid_input("invalid MToon outline factors"));
+            }
         }
         if let Some(rim) = self.rim {
             let color = |rgb: [f32; 3]| rgb.into_iter().all(|v| (0.0..=1.0).contains(&v));

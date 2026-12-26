@@ -496,7 +496,7 @@ fn import_carrier(
 fn legacy_mtoon(
     carrier: &data_text_gltf::Material, source: &data_text_vrm::LegacyMtoon, texture_count: usize,
 ) -> Result<(data_text_gltf::Material, data_text_gltf::MtoonShading), Error> {
-    use data_text_gltf::{AlphaMode, MtoonShading, NormalTextureInfo, TextureInfo, TextureTransform};
+    use data_text_gltf::{AlphaMode, MtoonOutline, MtoonOutlineWidth, MtoonShading, NormalTextureInfo, TextureInfo, TextureTransform};
     let fail = |what| Error::invalid_input(format!("invalid legacy MToon {what}"));
     if source.invalid { return Err(fail("property")); }
     if source.textures.iter().flatten().any(|&i| i >= texture_count) { return Err(fail("texture index")); }
@@ -548,7 +548,25 @@ fn legacy_mtoon(
     let [power, lift] = source.rim_response;
     let power = power.unwrap_or(1.);
     if power < 0. { return Err(fail("rim Fresnel power")); }
+    let [mode, width, max_distance, mix] = source.outline;
+    let size = width.unwrap_or(0.);
+    let distance = max_distance.unwrap_or(1.);
+    let outline = match mode.unwrap_or(0.) {
+        0. => None,
+        1. => Some(MtoonOutlineWidth::World(size * 0.01)),
+        2. => Some(MtoonOutlineWidth::LegacyScreen { width: size * 0.005, max_distance: distance }),
+        _ => return Err(fail("outline width mode")),
+    }.filter(|_| !source.unsupported_outline_cull).map(|width| -> Result<_, Error> {
+        let lighting_mix = mix.unwrap_or(0.);
+        if size < 0. || distance < 0. || !(0.0..=1.0).contains(&lighting_mix)
+            || source.outline_texture.is_some_and(|i| i >= texture_count) {
+            return Err(fail("outline factors or texture index"));
+        }
+        Ok(MtoonOutline { width, width_texture: source.outline_texture.map(mapped), legacy_red_mask: true,
+            color: source.outline_color.map_or([0.; 3], rgb), lighting_mix })
+    }).transpose()?;
     let shade = MtoonShading {
+        outline,
         shade_color: source.shade.map_or([0.97,0.81,0.81].map(linear), rgb), shade_texture: shade.map(mapped),
         shift: (-(max + min) * 0.5).clamp(-1., 1.), shift_texture: None, shift_scale: 1.,
         toony: (1. - (max - min) * 0.5).clamp(0., 1.),
@@ -727,6 +745,11 @@ fn import_gltf_document(
             warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring PBR lighting maps"));
         }
         if let Some(shade) = mtoon {
+            let unsupported_outline_uv = shade.outline.as_ref().and_then(|source| source.width_texture.as_ref())
+                .is_some_and(|info| info.transform.unwrap_or_default().tex_coord.unwrap_or(info.tex_coord) != 0);
+            if unsupported_outline_uv {
+                warnings.push(format!("{label}: material {index} MToon outline width uses an unsupported UV set; outline omitted"));
+            }
             let mut bind = |info: Option<&data_text_gltf::TextureInfo>, usage: &str| {
                 info.and_then(|info| {
                     let texture = texture_slots.get(info.index).copied().flatten();
@@ -751,10 +774,28 @@ fn import_gltf_document(
                     Some(crate::MtoonRim { color: shade.rim_color, power: shade.rim_power, lift: shade.rim_lift,
                         lighting_mix: shade.rim_mix, mask: bind(shade.rim_texture.as_ref(), "MToon rim mask"), matcap })
                 } else { None },
+                outline: shade.outline.as_ref().and_then(|source| {
+                    use crate::MtoonOutlineWidth as Width;
+                    let width = match source.width {
+                        data_text_gltf::MtoonOutlineWidth::World(v) => Width::World { millimetres: 1000.0 * v },
+                        data_text_gltf::MtoonOutlineWidth::Screen(v) => Width::Screen { fraction: v },
+                        data_text_gltf::MtoonOutlineWidth::LegacyScreen { width, max_distance } =>
+                            Width::LegacyScreen { fraction: width, max_distance_mm: 1000.0 * max_distance },
+                    };
+                    let mask = if let Some(info) = &source.width_texture {
+                        let uv = info.transform.unwrap_or_default();
+                        if unsupported_outline_uv {
+                            return None;
+                        }
+                        let texture = bind(Some(info), "MToon outline width")?;
+                        Some(crate::MtoonOutlineMask { texture, transform: crate::MaterialUvTransform { scale: uv.scale, offset: uv.offset },
+                            rotation: uv.rotation, legacy_red: source.legacy_red_mask })
+                    } else { None };
+                    Some(crate::MtoonOutline { width, color: source.color, lighting_mix: source.lighting_mix, mask })
+                }),
             }))?;
             let unsupported = [
                 ("giEqualizationFactor", "GI"),
-                ("outlineWidthMode", "authored outlines"),
                 ("uvAnimationMaskTexture", "UV animation"),
                 ("uvAnimationScrollXSpeedFactor", "UV animation"),
                 ("uvAnimationScrollYSpeedFactor", "UV animation"),

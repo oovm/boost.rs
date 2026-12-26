@@ -758,14 +758,26 @@ fn parse_legacy_mtoon(material: usize, entry: &JsonValueNode, document: &mut Vrm
     let rim_response = ["_RimFresnelPower", "_RimLift"].map(scalar);
     let base_st = vector("_MainTex");
     let normal_scale = scalar("_BumpScale");
+    let outline_mode = scalar("_OutlineWidthMode");
+    let outline_width = scalar("_OutlineWidth");
+    let outline_color = vector("_OutlineColor");
+    let outline_texture = texture("_OutlineWidthTexture");
+    let outline_mix = match scalar("_OutlineColorMode").unwrap_or(0.) {
+        0. => Some(0.),
+        1. => Some(scalar("_OutlineLightingMix").unwrap_or(1.)),
+        _ => { invalid.set(true); None }
+    };
+    let outline = [outline_mode, outline_width, scalar("_OutlineScaledMaxDistance"), outline_mix];
+    let unsupported_outline_cull = scalar("_OutlineCullMode").is_some_and(|v| v != 1.);
     document.mtoon.push(MtoonMaterial {
         material, shade_color: shade, shade_texture: textures[1], rim_color: rim, emissive_color: emission,
-        outline_mode: scalar("_OutlineWidthMode").map(|m| match m { 0. => "none", 1. => "worldCoordinates", 2. => "screenCoordinates", _ => "unknown" }.into()),
-        outline_width: scalar("_OutlineWidth"), outline_color: vector("_OutlineColor"), rim_lighting_mix: scalar("_RimLightingMix"),
+        outline_mode: outline_mode.map(|m| match m { 0. => "none", 1. => "worldCoordinates", 2. => "screenCoordinates", _ => "unknown" }.into()),
+        outline_width, outline_color, rim_lighting_mix: scalar("_RimLightingMix"),
     });
-    document.legacy_mtoon.push(LegacyMtoon { material, base, shade, rim, emission, base_st, textures, surface, shade_response, rim_response, normal_scale, invalid: invalid.get() });
+    document.legacy_mtoon.push(LegacyMtoon { material, base, shade, rim, emission, base_st, textures, surface, shade_response, rim_response, normal_scale,
+        outline, outline_color, outline_texture, unsupported_outline_cull, invalid: invalid.get() });
     let mut losses = Vec::new();
-    if scalar("_OutlineWidthMode").is_some_and(|v| v != 0.) { losses.push("source outline"); }
+    if outline_mode.is_some_and(|v| v != 0.) && unsupported_outline_cull { losses.push("non-front-face outline culling"); }
     if surface[1] == Some(3.) { losses.push("transparent Z write"); }
     if surface[1].is_some_and(|v| v >= 2.) { losses.push("source render queue"); }
     if props("textureProperties", "_ReceiveShadowTexture").is_some() || props("textureProperties", "_ShadingGradeTexture").is_some()

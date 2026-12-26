@@ -265,6 +265,14 @@ pub struct LegacyMtoon {
     pub rim_response: [Option<f32>; 2],
     /// Normal map strength.
     pub normal_scale: Option<f32>,
+    /// Width mode/value, max distance and lighting mix in the source shader's units.
+    pub outline: [Option<f32>; 4],
+    /// Source outline RGB (sRGB) and unused alpha.
+    pub outline_color: Option<[f32; 4]>,
+    /// Width multiplier texture, sampled as linear red.
+    pub outline_texture: Option<usize>,
+    /// Whether the source asks for a culling mode other than front-face culling.
+    pub unsupported_outline_cull: bool,
     /// True when a supported field is ill-typed or non-finite.
     pub invalid: bool,
 }

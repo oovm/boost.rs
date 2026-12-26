@@ -49,7 +49,7 @@ mod validate;
 
 pub use document::{
     Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
-    BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
+    BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonOutline, MtoonOutlineWidth, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
     Sampler, Scene, Skin, SparseAccessor, Texture, TextureInfo, TextureTransform,
 };
 pub use error::Error;

@@ -653,6 +653,8 @@ pub struct Render {
     material_opaque_depth: Vec<f32>,
     /// Linear-blend fragments per pixel, sorted far to near when shaded.
     material_blends: Vec<Vec<MaterialFragment>>,
+    /// Source hull fragments in front of the opaque surface. Never read by picking.
+    mtoon_outlines: BTreeMap<usize, Vec<MaterialFragment>>,
     /// Resolved surface contract decoded once this evaluation.
     surfaces: Vec<EffectiveSurface>,
     /// Decoded slot maps, decoded once this evaluation.
@@ -775,8 +777,8 @@ impl Render {
     /// shares the material pass's surface resolver (factor times the sRGB
     /// decoded base map). A source ramp replaces the built-in bands and rim;
     /// an opaque sphere map contributes colour in camera normal coordinates.
-    /// MToon slots use their own directional shading and omit the generic ink.
-    /// Neither layer changes visibility.
+    /// MToon slots use their own directional shading and optional authored hulls.
+    /// Hull fragments only affect Toon colour; the geometry buffers are read-only.
     #[must_use]
     pub fn toon(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
         let _ = document;
@@ -834,17 +836,44 @@ impl Render {
             }
             rgb
         };
+        let shade_outline = |index, fragment: &MaterialFragment| {
+            let Some(outline) = maps[usize::from(fragment.material)].mtoon.as_ref().and_then(|mtoon| mtoon.inputs.outline) else {
+                return [0.0; 3];
+            };
+            if outline.lighting_mix == 0.0 {
+                return outline.color;
+            }
+            let lit = shade_fragment(index, fragment);
+            std::array::from_fn(|i| outline.color[i] * (1.0 + (lit[i] - 1.0) * outline.lighting_mix))
+        };
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
+        let mut hulls = self.mtoon_outlines.iter().peekable();
         for index in 0..self.depth_mm.len() {
-            if self.object_ids[index] == NO_OBJECT {
+            let outlines = if hulls.peek().is_some_and(|(pixel, _)| **pixel == index) {
+                hulls.next().map_or(&[][..], |(_, fragments)| fragments.as_slice())
+            } else {
+                &[]
+            };
+            if self.object_ids[index] == NO_OBJECT && outlines.is_empty() {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let mut color = self.material_opaque[index].as_ref().map_or(background, |fragment| shade_fragment(index, fragment));
-            let mut layers = self.material_blends[index].clone();
-            layers.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-            for fragment in &layers {
-                let rgb = shade_fragment(index, fragment);
+            let opaque = self.material_opaque[index].as_ref();
+            let outline = outlines.iter().filter(|outline| outline.alpha >= 1.0)
+                .min_by(|a, b| a.depth.total_cmp(&b.depth));
+            let mut color = if let Some(fragment) = outline {
+                shade_outline(index, fragment)
+            } else {
+                opaque.map_or(background, |fragment| shade_fragment(index, fragment))
+            };
+            let far = outline.map_or(self.material_opaque_depth[index], |fragment| fragment.depth);
+            let mut layers: Vec<_> = self.material_blends[index].iter().filter(|fragment| fragment.depth < far)
+                .map(|fragment| (fragment, false)).collect();
+            layers.extend(outlines.iter().filter(|fragment| fragment.alpha < 1.0 && fragment.depth < far)
+                .map(|fragment| (fragment, true)));
+            layers.sort_by(|(a, _), (b, _)| b.depth.total_cmp(&a.depth));
+            for (fragment, hull) in layers {
+                let rgb = if hull { shade_outline(index, fragment) } else { shade_fragment(index, fragment) };
                 let alpha = fragment.alpha.clamp(0.0, 1.0);
                 for axis in 0..3 {
                     color[axis] = rgb[axis] * alpha + color[axis] * (1.0 - alpha);
@@ -1163,6 +1192,7 @@ fn evaluate_render(
         material_opaque: vec![None; pixels],
         material_opaque_depth: vec![f32::INFINITY; pixels],
         material_blends: vec![Vec::new(); pixels],
+        mtoon_outlines: BTreeMap::new(),
         surfaces: Vec::new(),
         maps: Vec::new(),
     };
@@ -1172,6 +1202,7 @@ fn evaluate_render(
     render.surface_bindings = surfaces.iter().map(|surface| surface.binding).collect();
     render.surfaces = surfaces.clone();
     render.maps = maps.clone();
+    let mut outline_triangles = Vec::new();
     for object in document.objects() {
         if !object.visible {
             continue;
@@ -1257,10 +1288,17 @@ fn evaluate_render(
                 },
                 color: [0.5, 0.5, 0.5, 1.0],
             });
-            if flip && !surface.double_sided() {
+            let draw_surface = !flip || surface.double_sided();
+            let mtoon = maps.get(usize::from(slot)).and_then(|maps| maps.mtoon.as_ref());
+            let outline = mtoon.and_then(|mtoon| mtoon.inputs.outline.filter(|outline| {
+                outline.width.amount() > 0.0 && (outline.mask.is_none() || mtoon.outline_mask.is_some())
+            }));
+            if !draw_surface && outline.is_none() {
                 continue;
             }
             let uv_transform = document.materials().get(usize::from(slot)).and_then(|material| material.uv_transform);
+            let mut hull = Vec::new();
+            let mut expanded = false;
             for (corner, id) in face.vertices.iter().enumerate() {
                 let Some(point) = world.get(&id.0)
                 else {
@@ -1275,9 +1313,39 @@ fn evaluate_render(
                     let smoothed = smooth_normal(incident.get(&id.0).map_or(&[][..], Vec::as_slice), raw);
                     (smoothed, false)
                 };
-                let corner_normal = if flip { scale3(corner_normal, -1.0) } else { corner_normal };
-                let uv = mesh.corner_uv(face.id, corner).map(|uv| uv_transform.map_or(uv, |transform| transform.apply(uv)));
-                corners.push((*point, corner_normal, uv, weight, authored));
+                let raw_uv = mesh.corner_uv(face.id, corner);
+                let uv = raw_uv.map(|uv| uv_transform.map_or(uv, |transform| transform.apply(uv)));
+                let shaded_normal = if flip { scale3(corner_normal, -1.0) } else { corner_normal };
+                if let Some(outline) = outline {
+                    let point = framing.camera_point(*point);
+                    let mask = outline.mask.map_or(1.0, |mask| {
+                        let width_map = mtoon.and_then(|map| map.outline_mask.as_ref());
+                        raw_uv.and_then(|[u, v]| {
+                            let (sin, cos) = mask.rotation.sin_cos();
+                            let [x, y] = [u * mask.transform.scale[0], (1.0 - v) * mask.transform.scale[1]];
+                            let uv = [cos * x - sin * y + mask.transform.offset[0],
+                                1.0 - (sin * x + cos * y + mask.transform.offset[1])];
+                            sample_mip(width_map, ColorInterpretation::Linear, uv, 0.0)
+                        }).map_or(0.0, |rgba| rgba[usize::from(!mask.legacy_red)])
+                    });
+                    let camera = outline_vertex(&framing, point, corner_normal, outline.width, mask);
+                    expanded |= camera != point;
+                    // Back-facing hulls light with the surface-facing normal, as in the Toon surface pass.
+                    hull.push(CameraVertex { camera, normal: shaded_normal, uv, weight: None, authored_normal: authored });
+                }
+                if draw_surface {
+                    corners.push((*point, shaded_normal, uv, weight, authored));
+                }
+            }
+            if expanded {
+                let hull = clip_polygon(hull, |vertex| -framing.near - vertex.camera[2]);
+                let hull = clip_polygon(hull, |vertex| vertex.camera[2] + framing.far);
+                for corner in 1..hull.len().saturating_sub(1) {
+                    outline_triangles.push(([hull[0], hull[corner], hull[corner + 1]], slot));
+                }
+            }
+            if !draw_surface {
+                continue;
             }
             let polygon: Vec<CameraVertex> = corners
                 .iter()
@@ -1303,9 +1371,15 @@ fn evaluate_render(
                     face.id.0,
                     &surfaces,
                     &maps,
+                    false,
                 );
             }
         }
+    }
+    // With real visibility already resolved, discard hidden hull fragments
+    // immediately. This pass only writes the sparse decoration buffer.
+    for ([a, b, c], slot) in outline_triangles {
+        raster_triangle(&mut render, &framing, a, b, c, NO_OBJECT, slot, NO_FACE, &surfaces, &maps, true);
     }
     mark_outline(&mut render);
     Ok(render)
@@ -1640,6 +1714,32 @@ fn mark_outline(render: &mut Render) {
     }
 }
 
+/// Expands evaluated positions before clipping. Screen width acts in the
+/// camera XY plane, preserving clip Z/W and scaling with frame height.
+fn outline_vertex(framing: &Framing, point: Vec3, normal: Vec3, width: media_mesh::MtoonOutlineWidth, mask: f32) -> Vec3 {
+    use media_mesh::MtoonOutlineWidth as Width;
+    let normal = framing.view.apply_vector(normal);
+    if let Width::World { millimetres } = width {
+        let displaced = add3(point, scale3(normal, millimetres * mask));
+        return if displaced.into_iter().all(f32::is_finite) { displaced } else { point };
+    }
+    let depth = (-point[2]).max(0.0);
+    let legacy = matches!(width, Width::LegacyScreen { .. });
+    let max_distance = match width {
+        Width::LegacyScreen { max_distance_mm, .. } => max_distance_mm,
+        _ => f32::INFINITY,
+    };
+    let span = match framing.projection {
+        Projection::Orthographic { vertical_size } => vertical_size * (max_distance / 1000.0).min(1.0),
+        Projection::Perspective { vertical_fov_degrees } => 2.0 * depth.min(max_distance) * (vertical_fov_degrees.to_radians() * 0.5).tan(),
+    };
+    let axial = normal[2].abs().min(1.0);
+    let falloff = if legacy { 1.0 - axial } else { 1.0 - axial * axial };
+    let lateral = normalize3([normal[0], normal[1], 0.0]).unwrap_or([0.0; 3]);
+    let displaced = add3(point, scale3(lateral, span * (width.amount() * mask) * falloff));
+    if displaced.into_iter().all(f32::is_finite) { displaced } else { point }
+}
+
 /// One polygon corner in camera space, carrying the face normal and the uv it
 /// was authored with.
 #[derive(Clone, Copy, Debug)]
@@ -1712,12 +1812,14 @@ fn raster_triangle(
     face: u32,
     surfaces: &[EffectiveSurface],
     maps: &[SlotMaps],
+    source_outline: bool,
 ) {
     let pa = framing.project_camera(a.camera);
     let pb = framing.project_camera(b.camera);
     let pc = framing.project_camera(c.camera);
     let area = (pb.screen[0] - pa.screen[0]) * (pc.screen[1] - pa.screen[1]) - (pb.screen[1] - pa.screen[1]) * (pc.screen[0] - pa.screen[0]);
-    if area.abs() < 1e-6 {
+    // Screen Y points down; front faces have negative area.
+    if area.abs() < 1e-6 || (source_outline && area < 0.0) {
         return;
     }
     let inverse_area = 1.0 / area;
@@ -1801,6 +1903,9 @@ fn raster_triangle(
             }
             let depth = (w0 * pa.depth * pa.inverse_w + w1 * pb.depth * pb.inverse_w + w2 * pc.depth * pc.inverse_w) / denominator;
             let index = y as usize * width + x as usize;
+            if source_outline && depth + 1e-4 >= render.material_opaque_depth[index] {
+                continue;
+            }
             let interpolated = [
                 (w0 * a.normal[0] * pa.inverse_w + w1 * b.normal[0] * pb.inverse_w + w2 * c.normal[0] * pc.inverse_w) / denominator,
                 (w0 * a.normal[1] * pa.inverse_w + w1 * b.normal[1] * pb.inverse_w + w2 * c.normal[1] * pc.inverse_w) / denominator,
@@ -1847,6 +1952,18 @@ fn raster_triangle(
                 alpha,
                 normal_source,
             };
+            if source_outline {
+                let alpha = if surface.alpha_mode() == MaterialAlphaMode::Blend { alpha } else { 1.0 };
+                let outlines = render.mtoon_outlines.entry(index).or_default();
+                if outlines.iter().any(|outline| outline.alpha >= 1.0 && outline.depth <= depth) {
+                    continue;
+                }
+                if alpha >= 1.0 {
+                    outlines.retain(|outline| outline.depth < depth);
+                }
+                outlines.push(MaterialFragment { alpha, ..fragment });
+                continue;
+            }
             match surface.alpha_mode() {
                 MaterialAlphaMode::Blend => {
                     if depth < render.material_opaque_depth[index] {
@@ -2252,6 +2369,7 @@ struct MtoonMaps {
     shift: Option<MipSet>,
     matcap: Option<MipSet>,
     rim_mask: Option<MipSet>,
+    outline_mask: Option<MipSet>,
 }
 
 #[derive(Clone, Debug)]
@@ -2297,6 +2415,7 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
             shift: decode_map_with(document, inputs.shift_texture, cache, ColorInterpretation::Linear, false).0,
             matcap: decode_map_with(document, inputs.rim.and_then(|rim| rim.matcap).map(|map| map.texture), cache, ColorInterpretation::Srgb, false).0,
             rim_mask: decode_map_with(document, inputs.rim.and_then(|rim| rim.mask), cache, ColorInterpretation::Srgb, false).0,
+            outline_mask: decode_map_with(document, inputs.outline.and_then(|outline| outline.mask).map(|mask| mask.texture), cache, ColorInterpretation::Linear, false).0,
         });
         maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission, mtoon });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
@@ -2379,7 +2498,7 @@ mod tests {
         doc.set_material_mtoon(0, Some(media_mesh::MtoonShading {
             shade_color: [0.0, 1.0, 0.0], shade_texture: Some(shade),
             shift: -64.0 / 255.0, shift_texture: Some(shift), shift_scale: 0.5, toony: 0.5,
-            rim: None,
+            rim: None, outline: None,
         })).unwrap();
         let saved = doc.to_json().unwrap();
         let doc = MeshDocument::from_json(&saved).unwrap();
@@ -2425,7 +2544,7 @@ mod tests {
             matcap: Some(MtoonMatcap { factor: [0.5; 3], texture: cap, transform: MaterialUvTransform::IDENTITY, rotation: 0. }) };
         let mut fallback = doc.clone();
         let shade = MtoonShading { shade_color: [0.; 3], shade_texture: None, shift: 0., shift_texture: None,
-            shift_scale: 1., toony: 0.9, rim: None };
+            shift_scale: 1., toony: 0.9, rim: None, outline: None };
         fallback.set_material_mtoon(0, Some(shade)).unwrap();
         doc.set_material_mtoon(0, Some(MtoonShading { rim: Some(rim), ..shade })).unwrap();
         let doc = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();
@@ -2448,6 +2567,95 @@ mod tests {
         // The left pixel's centre is x=-0.8 on the depth-one image plane.
         assert!((ray[0] / ray[2] - 0.8).abs() < 1e-6);
         assert_eq!(ray[1], 0.0);
+    }
+
+    #[test]
+    fn source_outline_width_alpha_and_occlusion_leave_geometry_intact() {
+        use media_mesh::{MaterialUvTransform, MtoonOutline, MtoonOutlineMask, MtoonOutlineWidth, MtoonShading};
+        let mut doc = uv_plane();
+        let mut back = Mesh::from_indexed(&[[-10., -10., -1.], [-10., 10., -1.], [10., 10., -1.], [10., -10., -1.]],
+            &[vec![0, 1, 2, 3]]).unwrap();
+        for (corner, uv) in [[0.25, 0.75], [0.25, 0.75], [0.75, 0.75], [0.75, 0.75]].into_iter().enumerate() {
+            back.set_corner_uv(FaceId(0), corner, uv).unwrap();
+            back.set_corner_normal(FaceId(0), corner, [1., 0., 0.]).unwrap();
+        }
+        let back_def = doc.add_definition("back", back).unwrap();
+        doc.add_object("back", back_def, Affine3::IDENTITY).unwrap();
+        let tex = |doc: &mut MeshDocument, name, w, rgba: &[u8]| {
+            doc.add_texture(name, "image/png", data_binary_png::encode_png(w, 1, rgba).unwrap()).unwrap()
+        };
+        let width_tex = tex(&mut doc, "width.png", 1, &[0, 255, 0, 255]);
+        let alpha_tex = tex(&mut doc, "hole.png", 2, &[255, 255, 255, 255, 255, 255, 255, 0]);
+        let outline = MtoonOutline { width: MtoonOutlineWidth::World { millimetres: 4.0 }, color: [1., 0., 0.], lighting_mix: 0.,
+            mask: Some(MtoonOutlineMask { texture: width_tex, transform: MaterialUvTransform::IDENTITY, rotation: 0., legacy_red: false }) };
+        let shade = MtoonShading { shade_color: [0.; 3], shade_texture: None, shift: 0., shift_texture: None, shift_scale: 1.,
+            toony: 1., rim: None, outline: None };
+        doc.set_material_mtoon(0, Some(shade)).unwrap();
+        let baseline = doc.clone();
+        doc.set_material_mtoon(0, Some(MtoonShading { outline: Some(outline), ..shade })).unwrap();
+        let mut doc = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        let cam = Camera::orthographic([0., 0., 100.], [0.; 3], [0., 1., 0.], 32.).unwrap();
+        let draw = |doc: &MeshDocument, n| render_document(doc, &cam, n, n).unwrap();
+        let frame = draw(&doc, 64);
+        let reference = draw(&baseline, 64);
+        assert_eq!(frame.covered, reference.covered);
+        assert_eq!(frame.depth_mm, reference.depth_mm);
+        assert_eq!(frame.face_ids, reference.face_ids);
+        assert_eq!(frame.object_ids, reference.object_ids);
+        assert_eq!(frame.outline_mask, reference.outline_mask);
+        let option = Shade { background: [23, 36, 42], ..Shade::default() };
+        let line = |doc: &MeshDocument, n: u32, first: usize, end: usize| {
+            let pixels = draw(doc, n).toon(doc, &option);
+            let row = n as usize * (n as usize / 2);
+            let red: Vec<_> = (0..n as usize).filter(|x| pixels[4 * (row + x)..4 * (row + x) + 4] == [255, 0, 0, 255]).collect();
+            assert_eq!(red, (first..end).collect::<Vec<_>>());
+        };
+        // Twenty millimetres spans 40 px and ends at x=52; 4 mm adds 8 px.
+        line(&doc, 64, 52, 60);
+        line(&doc, 128, 104, 120);
+        assert_eq!(frame.object_ids[32 * 64 + 55], NO_OBJECT);
+        assert!(frame.depth_mm[32 * 64 + 55].is_infinite());
+        let mut no_width = doc.clone();
+        let mask = MtoonOutlineMask { legacy_red: true, ..outline.mask.unwrap() };
+        no_width.set_material_mtoon(0, Some(MtoonShading { outline: Some(MtoonOutline { mask: Some(mask), ..outline }), ..shade })).unwrap();
+        assert_eq!(draw(&no_width, 64).toon(&no_width, &option), reference.toon(&baseline, &option));
+        let mut zero_width = doc.clone();
+        let zero = MtoonOutline { width: MtoonOutlineWidth::Screen { fraction: 0.0 }, ..outline };
+        zero_width.set_material_mtoon(0, Some(MtoonShading { outline: Some(zero), ..shade })).unwrap();
+        assert_eq!(draw(&zero_width, 64).toon(&zero_width, &option), reference.toon(&baseline, &option));
+        let mut occluded = doc.clone();
+        let blocker = Mesh::from_indexed(&[[10., -2., 1.], [12., -2., 1.], [12., 2., 1.], [10., 2., 1.]], &[vec![0, 1, 2, 3]]).unwrap();
+        let blocker_def = occluded.add_definition("blocker", blocker).unwrap();
+        occluded.add_object("blocker", blocker_def, Affine3::IDENTITY).unwrap();
+        line(&occluded, 64, 56, 60);
+        doc.assign_texture_usage(0, Some(alpha_tex), TextureUsage::Base).unwrap();
+        doc.set_material_surface(0, MaterialAlphaMode::Mask, 0.5, false).unwrap();
+        let pixels = draw(&doc, 64).toon(&doc, &option);
+        for x in 52..60 {
+            let i = 4 * (32 * 64 + x);
+            assert_eq!(pixels[i..i+4], [23, 36, 42, 255]);
+        }
+    }
+
+    #[test]
+    fn screen_outline_uses_frame_height_and_legacy_caps_with_distance() {
+        use media_mesh::MtoonOutlineWidth as Width;
+        let cam = Camera::perspective([0., 0., 2000.], [0.; 3], [0., 1., 0.], 60.).unwrap();
+        let span = |n: u32, depth: f32, width: Width| {
+            let framing = cam.framing(n * 2, n).unwrap();
+            let a = [0., 0., -depth];
+            let b = outline_vertex(&framing, a, [1., 0., 0.], width, 1.);
+            framing.project_camera(b).screen[0] - framing.project_camera(a).screen[0]
+        };
+        let screen = Width::Screen { fraction: 0.01 };
+        let legacy = Width::LegacyScreen { fraction: 0.01, max_distance_mm: 1000. };
+        let world = Width::World { millimetres: 10. };
+        for (n, depth, expected) in [(400, 500., 4.), (400, 2000., 4.), (800, 2000., 8.)] {
+            assert!((span(n, depth, screen) - expected).abs() < 1e-4);
+        }
+        assert!((span(400, 500., legacy) - 4.).abs() < 1e-4);
+        assert!((span(400, 2000., legacy) - 2.).abs() < 1e-4);
+        assert!((span(400, 500., world) / span(400, 2000., world) - 4.).abs() < 1e-4);
     }
 
     /// A twenty-millimetre quad filling the frame, with an explicit atlas.
