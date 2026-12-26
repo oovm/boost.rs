@@ -783,42 +783,40 @@ impl Render {
         let maps = &self.maps;
         let light = normalize3(options.light).unwrap_or([0.0, 1.0, 0.0]);
         let view = normalize3(sub3(self.camera.eye, self.camera.target)).unwrap_or([0.0, 0.0, 1.0]);
-        let clay_linear = [
-            srgb_byte_to_linear(options.clay[0]),
-            srgb_byte_to_linear(options.clay[1]),
-            srgb_byte_to_linear(options.clay[2]),
+        let background = [
+            srgb_byte_to_linear(options.background[0]),
+            srgb_byte_to_linear(options.background[1]),
+            srgb_byte_to_linear(options.background[2]),
         ];
+        let shade_fragment = |fragment: &MaterialFragment| {
+            let (base, _) = resolve_base(fragment, surfaces, maps);
+            let normal = fragment.normal;
+            let facing = dot3(normal, light).max(0.0);
+            let band = if facing > 0.6 { 1.0 } else if facing > 0.24 { 0.84 } else { 0.66 };
+            let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
+            let intensity = (band + rim).clamp(0.0, 1.12);
+            base.map(|channel| channel * intensity)
+        };
         let mut image = Vec::with_capacity(self.depth_mm.len() * 4);
         for index in 0..self.depth_mm.len() {
             if self.object_ids[index] == NO_OBJECT {
                 image.extend_from_slice(&[options.background[0], options.background[1], options.background[2], 255]);
                 continue;
             }
-            let fragment = self.material_opaque[index].or_else(|| self.material_blends[index].last().copied());
-            let base = match fragment {
-                Some(fragment) => {
-                    let (base, _) = resolve_base(&fragment, surfaces, maps);
-                    base
+            let mut color = self.material_opaque[index].as_ref().map_or(background, shade_fragment);
+            let mut layers = self.material_blends[index].clone();
+            layers.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+            for fragment in &layers {
+                let rgb = shade_fragment(fragment);
+                let alpha = fragment.alpha.clamp(0.0, 1.0);
+                for axis in 0..3 {
+                    color[axis] = rgb[axis] * alpha + color[axis] * (1.0 - alpha);
                 }
-                None => clay_linear,
-            };
-            let normal = self.normals[index];
-            let facing = dot3(normal, light).max(0.0);
-            let band = if facing > 0.6 {
-                1.0
             }
-            else if facing > 0.24 {
-                0.84
-            }
-            else {
-                0.66
-            };
-            let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
-            let intensity = (band + rim).clamp(0.0, 1.12);
             image.extend_from_slice(&[
-                linear_to_srgb_byte(base[0] * intensity),
-                linear_to_srgb_byte(base[1] * intensity),
-                linear_to_srgb_byte(base[2] * intensity),
+                linear_to_srgb_byte(color[0]),
+                linear_to_srgb_byte(color[1]),
+                linear_to_srgb_byte(color[2]),
                 255,
             ]);
         }
@@ -2364,13 +2362,14 @@ mod tests {
     }
 
     fn ortho_review(document: &MeshDocument, passes: Vec<Pass>) -> Vec<u8> {
+        let pass = passes[0];
         let camera = Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0).expect("a camera");
         let options = ReviewOptions {
             passes,
-            shade: Shade { ambient: 1.0, background: [3, 5, 7], ..Shade::default() },
+            shade: Shade { ambient: 1.0, background: [3, 5, 7], light: [0.0, 0.0, 1.0], ..Shade::default() },
             ..ReviewOptions::default()
         };
-        review(document, &camera, 32, 32, &options).expect("a review").images.remove(&Pass::Material).expect("material pass")
+        review(document, &camera, 32, 32, &options).expect("a review").images.remove(&pass).expect("requested pass")
     }
 
     fn center_pixel(image: &[u8]) -> [u8; 3] {
@@ -2495,6 +2494,7 @@ mod tests {
         document.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.5])).expect("half alpha");
         let blended = center_pixel(&ortho_review(&document, vec![Pass::Material]));
         assert_eq!(blended, [188, 0, 188], "half red blends over blue in linear RGB");
+        assert_eq!(center_pixel(&ortho_review(&document, vec![Pass::Toon])), blended, "Toon uses the same visible layers at full lighting");
         // Swapping the submission order must not change the depth-ordered result.
         let mut swapped = triangle_document(0.0, false, "#0000ff", Some([0.0, 0.0, 1.0, 1.0]));
         swapped.add_material("near", "#ff0000").expect("near slot");
@@ -2508,6 +2508,7 @@ mod tests {
         swapped.set_definition_mesh(near_definition, near_mesh).expect("near mesh set");
         swapped.add_object("near", near_definition, Affine3::IDENTITY).expect("near placement");
         assert_eq!(center_pixel(&ortho_review(&swapped, vec![Pass::Material])), [188, 0, 188], "submission order does not change the blend");
+        assert_eq!(center_pixel(&ortho_review(&swapped, vec![Pass::Toon])), blended, "Toon blends far to near");
     }
 
     #[test]
