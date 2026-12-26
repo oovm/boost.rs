@@ -251,6 +251,7 @@ impl MeshDocument {
             *uses.entry(object.definition).or_insert(0) += 1;
         }
         let mut view = self.clone();
+        self.validate_material_pose_slots(&state.material_poses)?;
         for &pose in &state.material_poses {
             pose.validate()?;
             if let Some(color) = pose.base_color {
@@ -259,10 +260,15 @@ impl MeshDocument {
             if let Some(uv) = pose.uv_transform {
                 view.set_material_uv_transform(pose.slot, uv)?;
             }
-            if let Some(color) = pose.shade_color {
-                let mut shade = view.materials().get(usize::from(pose.slot)).and_then(|slot| slot.mtoon)
-                    .ok_or_else(|| Error::invalid_input(format!("clip names MToon shade colour on non-MToon slot {}", pose.slot)))?;
-                shade.shade_color = color;
+            if pose.has_mtoon_channels() {
+                let mut shade = view.materials()[usize::from(pose.slot)].mtoon.expect("validated MToon slot");
+                if let Some(color) = pose.shade_color { shade.shade_color = color; }
+                if let Some(color) = pose.rim_color {
+                    shade.rim.get_or_insert_with(crate::MtoonRim::default).color = color;
+                }
+                if let Some(color) = pose.matcap_color {
+                    shade.rim.as_mut().and_then(|rim| rim.matcap.as_mut()).expect("validated MatCap texture").factor = color;
+                }
                 view.set_material_mtoon(pose.slot, Some(shade))?;
             }
             if let Some(color) = pose.emission_color {

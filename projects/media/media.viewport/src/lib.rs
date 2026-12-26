@@ -2647,7 +2647,7 @@ mod tests {
                 tracks: vec![], translations: vec![], objects: vec![], morphs: vec![], fbx_motion: None, vmd_motion: None,
                 timed_motion: None,
                 binary_expression: false,
-                material_poses: vec![media_mesh::MaterialPose { slot: 0, base_color: None, emission_color: None, shade_color: None, uv_transform: Some(uv(offset)) }],
+                material_poses: vec![media_mesh::MaterialPose { slot: 0, uv_transform: Some(uv(offset)), ..Default::default() }],
             }).unwrap();
         }
         let project = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();

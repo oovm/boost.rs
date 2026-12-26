@@ -340,10 +340,8 @@ mod tests {
             binary_expression: true,
             material_poses: vec![MaterialPose {
                 slot: 0,
-                base_color: None,
-                emission_color: None,
-                shade_color: None,
                 uv_transform: Some(MaterialUvTransform { scale: [1.; 2], offset: [0.25, 0.] }),
+                ..Default::default()
             }],
             morphs: vec![],
             tracks: vec![],

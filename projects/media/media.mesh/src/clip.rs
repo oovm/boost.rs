@@ -144,7 +144,7 @@ pub struct ClipRecord {
 }
 
 /// A full-weight pose on a material slot. Unspecified channels stay at rest.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaterialPose {
     pub slot: u16,
@@ -155,14 +155,24 @@ pub struct MaterialPose {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shade_color: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcap_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv_transform: Option<crate::MaterialUvTransform>,
 }
 
 impl MaterialPose {
+    pub(crate) fn has_mtoon_channels(self) -> bool {
+        self.shade_color.is_some() || self.rim_color.is_some() || self.matcap_color.is_some()
+    }
+
     pub(crate) fn validate(self) -> Result<(), Error> {
-        if (self.base_color.is_none() && self.emission_color.is_none() && self.shade_color.is_none() && self.uv_transform.is_none())
+        if (self.base_color.is_none() && self.emission_color.is_none() && !self.has_mtoon_channels() && self.uv_transform.is_none())
             || self.base_color.into_iter().flatten().chain(self.emission_color.into_iter().flatten())
                 .chain(self.shade_color.into_iter().flatten())
+                .chain(self.rim_color.into_iter().flatten())
+                .chain(self.matcap_color.into_iter().flatten())
                 .any(|value| !(0.0..=1.0).contains(&value))
             || self.uv_transform.is_some_and(|value| !value.is_finite())
         {

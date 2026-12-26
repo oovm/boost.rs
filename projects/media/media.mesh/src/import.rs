@@ -639,7 +639,8 @@ fn import_gltf_document(
                     shade_color: shade.shade_color, shade_texture: bind(shade.shade_texture.as_ref(), "MToon shade"),
                     shift: shade.shift, shift_texture: bind(shade.shift_texture.as_ref(), "MToon shift"),
                     shift_scale: shade.shift_scale, toony: shade.toony,
-                    rim: if shade.rim_color != [0.0; 3] || shade.matcap_texture.is_some() || shade.rim_texture.is_some() {
+                    rim: if shade.rim_color != [0.0; 3] || shade.matcap_texture.is_some() || shade.rim_texture.is_some()
+                        || shade.rim_power != 5.0 || shade.rim_lift != 0.0 || shade.rim_mix != 1.0 {
                         let matcap = shade.matcap_texture.as_ref().and_then(|info| {
                             let texture = bind(Some(info), "MToon MatCap")?;
                             let uv = info.transform.unwrap_or_default();

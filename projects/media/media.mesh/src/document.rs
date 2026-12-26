@@ -199,6 +199,12 @@ pub struct MtoonRim {
     pub matcap: Option<MtoonMatcap>,
 }
 
+impl Default for MtoonRim {
+    fn default() -> Self {
+        Self { color: [0.0; 3], power: 5.0, lift: 0.0, lighting_mix: 1.0, mask: None, matcap: None }
+    }
+}
+
 /// MatCap sampled in generated top-left coordinates independently of mesh UVs.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1234,8 +1240,11 @@ impl MeshDocument {
         for pose in poses {
             let material = self.materials.get(usize::from(pose.slot))
                 .ok_or_else(|| Error::invalid_input(format!("clip names missing material slot {}", pose.slot)))?;
-            if pose.shade_color.is_some() && material.mtoon.is_none() {
-                return Err(Error::invalid_input(format!("clip names MToon shade colour on non-MToon slot {}", pose.slot)));
+            if pose.has_mtoon_channels() && material.mtoon.is_none() {
+                return Err(Error::invalid_input(format!("clip names MToon colour on non-MToon slot {}", pose.slot)));
+            }
+            if pose.matcap_color.is_some() && material.mtoon.and_then(|m| m.rim).and_then(|r| r.matcap).is_none() {
+                return Err(Error::invalid_input(format!("clip names MatCap colour on slot {} without a MatCap texture", pose.slot)));
             }
         }
         Ok(())

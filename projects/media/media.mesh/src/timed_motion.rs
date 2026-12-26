@@ -131,7 +131,8 @@ impl TimedMotion {
             for &pose in &expression.materials {
                 pose.validate()?;
                 for (channel, bound) in
-                    [pose.base_color.is_some(), pose.emission_color.is_some(), pose.shade_color.is_some(), pose.uv_transform.is_some()]
+                    [pose.base_color.is_some(), pose.emission_color.is_some(), pose.shade_color.is_some(),
+                     pose.rim_color.is_some(), pose.matcap_color.is_some(), pose.uv_transform.is_some()]
                         .into_iter()
                         .enumerate()
                 {
@@ -202,6 +203,7 @@ impl TimedMotion {
                 let base = rest.linear_base_color();
                 let emission = rest.emission.map_or([0.0; 3], |e| e.color);
                 let shade = rest.mtoon.map_or([0.0; 3], |m| m.shade_color);
+                let rim = rest.mtoon.and_then(|m| m.rim).unwrap_or_default();
                 let uv = rest.uv_transform.unwrap_or(MaterialUvTransform::IDENTITY);
                 let lerp = |a, b| a * (1.0 - weight) + b * weight;
                 state.material_poses.push(MaterialPose {
@@ -209,6 +211,11 @@ impl TimedMotion {
                     base_color: target.base_color.map(|v| std::array::from_fn(|i| lerp(base[i], v[i]))),
                     emission_color: target.emission_color.map(|v| std::array::from_fn(|i| lerp(emission[i], v[i]))),
                     shade_color: target.shade_color.map(|v| std::array::from_fn(|i| lerp(shade[i], v[i]))),
+                    rim_color: target.rim_color.map(|v| std::array::from_fn(|i| lerp(rim.color[i], v[i]))),
+                    matcap_color: target.matcap_color.map(|v| {
+                        let rest = rim.matcap.map_or([1.0; 3], |map| map.factor);
+                        std::array::from_fn(|i| lerp(rest[i], v[i]))
+                    }),
                     uv_transform: target.uv_transform.map(|v| MaterialUvTransform {
                         scale: std::array::from_fn(|i| lerp(uv.scale[i], v.scale[i])),
                         offset: std::array::from_fn(|i| lerp(uv.offset[i], v.offset[i])),
