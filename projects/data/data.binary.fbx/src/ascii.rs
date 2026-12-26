@@ -250,9 +250,14 @@ impl Parser {
 
     fn parse_array_ref(&mut self) -> Result<FbxValue, FbxError> {
         self.expect(Tok::Star, "`*` before array body")?;
+        let expected = if self.peek().is_some_and(|token| token.kind == Tok::Number) {
+            let token = self.expect(Tok::Number, "array length")?;
+            Some(token.text.parse::<usize>().map_err(|_| {
+                FbxError::fatal(FbxErrorCode::MalformedSegment, "invalid array length").at_offset(token.line as u64)
+            })?)
+        } else { None };
         self.expect(Tok::BraceOpen, "`{` opening array body")?;
-        let mut numbers: Vec<f64> = Vec::new();
-        let mut all_int = true;
+        let mut numbers: Vec<FbxValue> = Vec::new();
         loop {
             match self.peek() {
                 Some(t) if t.kind == Tok::BraceClose => break,
@@ -263,16 +268,7 @@ impl Parser {
                 Some(_) => {
                     let value = self.parse_value()?;
                     match value {
-                        FbxValue::F64(v) => {
-                            all_int = false;
-                            numbers.push(v);
-                        }
-                        FbxValue::I32(v) => {
-                            numbers.push(v as f64);
-                        }
-                        FbxValue::I64(v) => {
-                            numbers.push(v as f64);
-                        }
+                        FbxValue::F64(_) | FbxValue::I32(_) | FbxValue::I64(_) => numbers.push(value),
                         other => {
                             return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, format!("non-numeric value inside array: {other:?}")));
                         }
@@ -285,10 +281,16 @@ impl Parser {
             }
         }
         self.expect(Tok::BraceClose, "`}` closing array body")?;
-        if all_int {
-            Ok(FbxValue::ArrayI(numbers.iter().map(|v| *v as i32).collect()))
+        if expected.is_some_and(|len| len != numbers.len()) {
+            return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "declared ASCII FBX array length differs from its values"));
+        }
+        let ints = numbers.iter().map(FbxValue::as_i64).collect::<Option<Vec<_>>>();
+        if let Some(ints) = ints {
+            if let Some(small) = ints.iter().map(|&v| i32::try_from(v).ok()).collect::<Option<Vec<_>>>() {
+                Ok(FbxValue::ArrayI(small))
+            } else { Ok(FbxValue::ArrayL(ints)) }
         } else {
-            Ok(FbxValue::ArrayD(numbers))
+            Ok(FbxValue::ArrayD(numbers.into_iter().map(|v| match v { FbxValue::F64(n) => n, _ => v.as_i64().expect("numeric value") as f64 }).collect()))
         }
     }
 
