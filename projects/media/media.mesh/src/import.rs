@@ -737,14 +737,17 @@ fn import_skeleton(
     if joint_nodes.is_empty() {
         return Ok(None);
     }
+    // Sort by absolute node depth. The distance to the nearest joint can be
+    // one for both a parent and its child, and skin.joints need not be ordered.
+    let mut depths = vec![0usize; gltf.nodes.len()];
+    for &node in &worlds.order {
+        depths[node] = parents[node].map_or(0, |parent| depths[parent] + 1);
+    }
     let mut old_parents: Vec<Option<u32>> = Vec::with_capacity(joint_nodes.len());
-    let mut old_depths: Vec<usize> = Vec::with_capacity(joint_nodes.len());
     for &node in &joint_nodes {
         let mut parent = parents.get(node).copied().flatten();
         let mut found = None;
-        let mut depth = 0usize;
         while let Some(candidate) = parent {
-            depth += 1;
             if let Some(&old) = node_to_old.get(&candidate) {
                 found = Some(old);
                 break;
@@ -752,10 +755,9 @@ fn import_skeleton(
             parent = parents.get(candidate).copied().flatten();
         }
         old_parents.push(found);
-        old_depths.push(depth);
     }
     let mut order: Vec<usize> = (0..joint_nodes.len()).collect();
-    order.sort_by_key(|&old| (old_depths[old], old));
+    order.sort_by_key(|&old| (depths[joint_nodes[old]], old));
     let mut remap = vec![0u32; joint_nodes.len()];
     for (new_index, &old) in order.iter().enumerate() {
         remap[old] = new_index as u32;

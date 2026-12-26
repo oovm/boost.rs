@@ -161,7 +161,14 @@ fn parse_vrm10(root: &JsonValueNode, document: &mut VrmDocument) -> Result<(), M
     }
 
     if let Some(humanoid) = field(vrm, "humanoid").and_then(as_object) {
-        if let Some(bones) = field(humanoid, "humanoidBones").and_then(|a| a.as_array()) {
+        if let Some(bones) = field(humanoid, "humanBones").and_then(as_object) {
+            for entry in &bones.fields {
+                document.humanoid.push(HumanoidBone {
+                    bone: entry.name.value.clone(),
+                    node: field(&entry.value, "node").and_then(as_index),
+                });
+            }
+        } else if let Some(bones) = field(humanoid, "humanoidBones").and_then(|a| a.as_array()) {
             for entry in &bones.elements {
                 let Some(bone) = field(entry, "bone").and_then(as_str) else {
                     continue;
