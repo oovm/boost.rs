@@ -363,7 +363,9 @@ mod tests {
         let pre = doc.evaluate_clip_at_rate("motion", 4.49, Some(24.)).unwrap();
         assert!(pre.material_poses.is_empty());
         let mid = doc.evaluate_clip_at_rate("motion", 4.5, Some(24.)).unwrap();
-        assert_eq!(mid.material_poses[0].uv_transform.unwrap().offset, [0.25, 0.]);
+        assert!(mid.material_poses.is_empty(), "VRM's binary boundary is strictly greater than 0.5");
+        let after = doc.evaluate_clip_at_rate("motion", 4.51, Some(24.)).unwrap();
+        assert_eq!(after.material_poses[0].uv_transform.unwrap().offset, [0.25, 0.]);
         let world = mid.joint_world().unwrap().unwrap();
         assert!(distance3(world[0].apply_vector([0., 0., 1.]), [std::f32::consts::FRAC_1_SQRT_2, 0., std::f32::consts::FRAC_1_SQRT_2]) < 1e-5);
         assert_eq!(world[0].t, [0., 2000., 0.]);

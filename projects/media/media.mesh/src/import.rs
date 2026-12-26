@@ -956,33 +956,20 @@ pub(crate) fn node_worlds(document: &data_text_gltf::Document) -> Result<NodeWor
         scene.nodes.clone()
     }
     else {
-        (0..document.nodes.len()).collect()
+        node_parents(document).iter().enumerate().filter_map(|(index, parent)| parent.is_none().then_some(index)).collect()
     };
-    for root in roots {
-        walk_node(document, root, Affine3::IDENTITY, &mut matrices, &mut order)?;
+    let mut pending = roots.into_iter().rev().map(|root| (root, Affine3::IDENTITY)).collect::<Vec<_>>();
+    while let Some((index, parent)) = pending.pop() {
+        let node = document.nodes.get(index).ok_or_else(|| Error::invalid_input(format!("glb: scene names missing node {index}")))?;
+        if matrices[index].is_some() {
+            continue;
+        }
+        let world = parent.then(&node_local(node, index)?);
+        matrices[index] = Some(world);
+        order.push(index);
+        pending.extend(node.children.iter().rev().map(|&child| (child, world)));
     }
     Ok(NodeWorlds { matrices, order })
-}
-
-fn walk_node(
-    document: &data_text_gltf::Document,
-    index: usize,
-    parent: Affine3,
-    matrices: &mut [Option<Affine3>],
-    order: &mut Vec<usize>,
-) -> Result<(), Error> {
-    let node = document.nodes.get(index).ok_or_else(|| Error::invalid_input(format!("glb: scene names missing node {index}")))?;
-    if matrices[index].is_some() {
-        return Ok(());
-    }
-    let local = node_local(node, index)?;
-    let world = parent.then(&local);
-    matrices[index] = Some(world);
-    order.push(index);
-    for &child in &node.children {
-        walk_node(document, child, world, matrices, order)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn node_local(node: &data_text_gltf::Node, index: usize) -> Result<Affine3, Error> {

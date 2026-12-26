@@ -190,7 +190,7 @@ impl TimedMotion {
             if !raw.is_finite() {
                 return Err(invalid("expression produced a non-finite value"));
             }
-            let weight = if expression.binary { if raw >= 0.5 { 1.0 } else { 0.0 } } else { raw.clamp(0.0, 1.0) };
+            let weight = if expression.binary { if raw > 0.5 { 1.0 } else { 0.0 } } else { raw.clamp(0.0, 1.0) };
             if weight == 0.0 {
                 continue;
             }
