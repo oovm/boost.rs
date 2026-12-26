@@ -12,7 +12,7 @@ use data_binary_pmx::{CompanionBinding, LossReport, MotionRole, UnevaluatedSecti
 pub struct VmdHeader {
     /// Version tag as stored (`0001` or `0002`).
     pub version_tag: String,
-    /// Bound model name (Shift-JIS, decoded lossily).
+    /// Bound model name decoded from Shift-JIS.
     pub model_name: String,
 }
 
@@ -21,7 +21,7 @@ pub struct VmdHeader {
 pub struct BoneKeyframe {
     /// Original VMD bone keyframe ordinal.
     pub source_index: u32,
-    /// Bone name (Shift-JIS, decoded lossily).
+    /// Bone name decoded from Shift-JIS.
     pub name: String,
     /// Source frame number.
     pub frame: i32,
@@ -38,7 +38,7 @@ pub struct BoneKeyframe {
 pub struct ExpressionKeyframe {
     /// Original VMD expression keyframe ordinal.
     pub source_index: u32,
-    /// Expression name (Shift-JIS, decoded lossily).
+    /// Expression name decoded from Shift-JIS.
     pub name: String,
     /// Source frame number.
     pub frame: i32,

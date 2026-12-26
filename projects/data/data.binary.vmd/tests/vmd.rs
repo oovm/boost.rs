@@ -224,6 +224,18 @@ fn expression_weight_out_of_range_is_malformed() {
 }
 
 #[test]
+fn decodes_mmd_names_without_replacing_invalid_bytes() {
+    let mut bytes = VmdBuilder::new().encode();
+    bytes[54..69].fill(0);
+    bytes[54..62].copy_from_slice(&[0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b]);
+    let doc = import_vmd(&bytes, BuildMode::Strict).unwrap();
+    assert_eq!(doc.bone_keyframes[0].name, "センター");
+    bytes[55] = 0;
+    let err = import_vmd(&bytes, BuildMode::SoftPreview).unwrap_err();
+    assert_eq!(err.code, VmdErrorCode::MalformedSegment);
+}
+
+#[test]
 fn trailing_blocks_are_retained_as_unevaluated() {
     let mut builder = VmdBuilder::new();
     builder.trailing = vec![0xde, 0xad, 0xbe, 0xef];

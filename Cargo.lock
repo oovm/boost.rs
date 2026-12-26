@@ -832,6 +832,7 @@ version = "0.1.0"
 dependencies = [
  "data-binary-core",
  "data-binary-pmx",
+ "encoding_rs",
  "media-types",
 ]
 

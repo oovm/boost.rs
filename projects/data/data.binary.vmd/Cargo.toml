@@ -13,4 +13,5 @@ keywords = ["vmd", "mmd", "animation", "parser"]
 [dependencies]
 data-binary-core = { workspace = true }
 data-binary-pmx = { workspace = true }
+encoding_rs = "0.8.35"
 media-types = { workspace = true }

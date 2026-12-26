@@ -114,16 +114,17 @@ impl<'a> Reader<'a> {
 
     /// Read a fixed-length NUL-padded Shift-JIS string.
     ///
-    /// Non-UTF-8 bytes are decoded lossily; a Shift-JIS code table is not
-    /// bundled in this stage, so Japanese glyphs outside the ASCII range may
-    /// be garbled and the record count is still retained.
+    /// Reject malformed or truncated multibyte names: lossy replacement can
+    /// make two distinct names bind to the same target.
     pub fn fixed_string(&mut self, len: usize) -> Result<String, VmdError> {
         let bytes = self.take(len)?;
         let trimmed = match bytes.iter().position(|&byte| byte == 0) {
             Some(end) => &bytes[..end],
             None => bytes,
         };
-        Ok(String::from_utf8_lossy(trimmed).into_owned())
+        encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(trimmed)
+            .map(std::borrow::Cow::into_owned)
+            .ok_or_else(|| VmdError::fatal(VmdErrorCode::MalformedSegment, "invalid Shift-JIS name"))
     }
 
     /// Read a fixed-length raw byte array (retained interpolation curve).
