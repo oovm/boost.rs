@@ -13,5 +13,7 @@ mod write;
 pub use data_compression::StreamChunk;
 pub use model::{TarArchive, TarEntry, TarEntryDraft, TarEntryKind};
 pub use read::{TarEntryStream, TarIndexError, TarReadError, index_tar, index_tar_bytes, read_member_payload};
-pub use targz::{DEFAULT_STREAM_CHUNK, TarGz, TarGzArchive, TarGzEntry, TarGzError, TarGzStream};
+#[cfg(not(target_arch = "wasm32"))]
+pub use targz::{DEFAULT_STREAM_CHUNK, TarGzEntry, TarGzStream};
+pub use targz::{TarGz, TarGzArchive, TarGzError};
 pub use write::{TarWriteError, TarWriter, write_tar};
