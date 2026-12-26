@@ -1,0 +1,292 @@
+//! Extracts the supported fields from Unity's text-serialized importer,
+//! material and animation records. The indentation and Unity document class
+//! are part of this subset; unrelated fields are never interpreted as bindings.
+
+use std::collections::BTreeMap;
+
+use data_binary_asset::{AssetCode, AssetError};
+
+fn bad(message: impl Into<String>) -> AssetError {
+    AssetError::fatal("unitypackage", AssetCode::MalformedSegment, message.into())
+}
+
+fn text(bytes: &[u8]) -> Result<&str, AssetError> {
+    Ok(std::str::from_utf8(bytes).map_err(|_| bad("Unity text record is not UTF-8"))?.trim_start_matches('\u{feff}'))
+}
+
+fn block<'a>(source: &'a str, key: &str, indent: usize) -> Option<&'a str> {
+    let mut offset = 0;
+    let mut start = None;
+    for line in source.split_inclusive('\n') {
+        let body = line.trim();
+        let level = line.len() - line.trim_start_matches(' ').len();
+        if start.is_none() {
+            if level == indent && body.strip_prefix(key).is_some_and(|rest| rest.trim().is_empty()) {
+                start = Some(offset + line.len());
+            }
+        }
+        else if !body.is_empty() && (level < indent || level == indent && !body.starts_with("- ")) {
+            return start.map(|start| &source[start..offset]);
+        }
+        offset += line.len();
+    }
+    start.map(|start| &source[start..])
+}
+
+fn field<'a>(source: &'a str, key: &str, indent: usize) -> Option<&'a str> {
+    source.lines().find_map(|line| {
+        let s = line.trim_start_matches(' ');
+        (line.len() - s.len() == indent).then_some(s)?.strip_prefix(key).map(str::trim)
+    })
+}
+
+fn entries<'a>(source: &'a str, prefix: &str) -> Vec<&'a str> {
+    let mut offsets = Vec::new();
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        if line.starts_with(prefix) {
+            offsets.push(offset + prefix.len());
+        }
+        offset += line.len();
+    }
+    offsets
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let end = offsets.get(i + 1).map_or(source.len(), |next| next - prefix.len());
+            &source[start..end]
+        })
+        .collect()
+}
+
+fn record<'a>(bytes: &'a [u8], class: &str, name: &str) -> Result<&'a str, AssetError> {
+    let src = text(bytes)?;
+    let mut docs = src.split("\n--- ");
+    let _ = docs.next();
+    let body = docs.next().ok_or_else(|| bad(format!("expected Unity {name} document")))?;
+    let (tag, body) = body.split_once('\n').ok_or_else(|| bad("missing Unity document body"))?;
+    if !tag.starts_with(class) || body.lines().next() != Some(name) || docs.next().is_some() {
+        return Err(bad(format!("expected one Unity {name} document")));
+    }
+    Ok(body)
+}
+
+fn values(s: &str) -> impl Iterator<Item = (&str, &str)> {
+    s.strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|pair| pair.split_once(':'))
+        .map(|(k, v)| (k.trim(), v.trim()))
+}
+
+fn guid(s: &str) -> Result<Option<&str>, AssetError> {
+    let file_id = values(s).find_map(|(key, value)| (key == "fileID").then_some(value));
+    match file_id.and_then(|value| value.parse::<i64>().ok()) {
+        Some(0) if values(s).all(|(key, _)| key != "guid") => return Ok(None),
+        Some(n) if n != 0 => {}
+        _ => return Err(bad("invalid Unity asset fileID")),
+    }
+    let value = values(s).find_map(|(key, value)| (key == "guid").then_some(value));
+    value
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(Some)
+        .ok_or_else(|| bad("invalid or absent Unity asset GUID"))
+}
+
+/// One exact FBX material name to external Unity material GUID mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialRemap<'a> {
+    /// FBX source material name, as serialized by ModelImporter.
+    pub source: &'a str,
+    /// External material asset identity.
+    pub guid: &'a str,
+}
+
+/// Reads material entries from the top-level ModelImporter external objects.
+pub fn material_remaps(bytes: &[u8]) -> Result<Vec<MaterialRemap<'_>>, AssetError> {
+    let src = text(bytes)?;
+    let Some(model) = block(src, "ModelImporter:", 0)
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(entries) = block(model, "externalObjects:", 2)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut result = Vec::new();
+    for entry in self::entries(entries, "  - first:") {
+        if field(entry, "type:", 6) != Some("UnityEngine:Material") {
+            continue;
+        }
+        let source = field(entry, "name:", 6).filter(|s| !s.is_empty()).ok_or_else(|| bad("missing remapped material name"))?;
+        let target = field(entry, "second:", 4).ok_or_else(|| bad("missing remapped material reference"))?;
+        let guid = guid(target)?.ok_or_else(|| bad("null remapped material GUID"))?;
+        if result.iter().any(|r: &MaterialRemap<'_>| r.source == source) {
+            return Err(bad(format!("duplicate material remap {source}")));
+        }
+        result.push(MaterialRemap { source, guid });
+    }
+    Ok(result)
+}
+
+/// Saved material texture and its own affine UV parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialTexture<'a> {
+    /// Package texture GUID.
+    pub guid: &'a str,
+    /// UV tiling.
+    pub scale: [f32; 2],
+    /// UV offset.
+    pub offset: [f32; 2],
+}
+
+/// Retained material fields. Shader code is never executed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnityMaterial<'a> {
+    /// Shader asset GUID if present.
+    pub shader: Option<&'a str>,
+    /// Authored RenderType override if present.
+    pub render_type: Option<&'a str>,
+    /// Assigned texture properties, including ones without an Open3D equivalent.
+    pub textures: BTreeMap<&'a str, MaterialTexture<'a>>,
+    /// Serialized float/int properties.
+    pub numbers: BTreeMap<&'a str, f32>,
+    /// Serialized color properties, in source encoding.
+    pub colors: BTreeMap<&'a str, [f32; 4]>,
+}
+
+fn vector<const N: usize>(value: &str, keys: [&str; N]) -> Result<[f32; N], AssetError> {
+    let mut result = [0.0; N];
+    for (i, name) in keys.into_iter().enumerate() {
+        result[i] = values(value)
+            .find_map(|(k, v)| (k == name).then_some(v))
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| bad(format!("invalid material component {name}")))?;
+    }
+    Ok(result)
+}
+
+/// Reads the supported Unity Material document fields.
+pub fn material(bytes: &[u8]) -> Result<UnityMaterial<'_>, AssetError> {
+    let source = record(bytes, "!u!21 &", "Material:")?;
+    let shader = field(source, "m_Shader:", 2).map(guid).transpose()?.flatten();
+    let render_type = block(source, "stringTagMap:", 2).and_then(|block| field(block, "RenderType:", 4));
+    let mut output = UnityMaterial { shader, render_type, textures: BTreeMap::new(), numbers: BTreeMap::new(), colors: BTreeMap::new() };
+    let Some(saved) = block(source, "m_SavedProperties:", 2)
+    else {
+        return Ok(output);
+    };
+    if let Some(tex) = block(saved, "m_TexEnvs:", 4) {
+        for entry in entries(tex, "    - ") {
+            let key = entry.lines().next().and_then(|s| s.trim().strip_suffix(':')).ok_or_else(|| bad("invalid material texture property"))?;
+            let reference = field(entry, "m_Texture:", 8).ok_or_else(|| bad("missing material texture reference"))?;
+            let Some(guid) = guid(reference)?
+            else {
+                continue;
+            };
+            let scale = field(entry, "m_Scale:", 8).map(|v| vector(v, ["x", "y"])).transpose()?.unwrap_or([1.0; 2]);
+            let offset = field(entry, "m_Offset:", 8).map(|v| vector(v, ["x", "y"])).transpose()?.unwrap_or([0.0; 2]);
+            if output.textures.insert(key, MaterialTexture { guid, scale, offset }).is_some() {
+                return Err(bad(format!("duplicate material texture {key}")));
+            }
+        }
+    }
+    for section in ["m_Floats:", "m_Ints:", "m_Colors:"] {
+        let Some(entries) = block(saved, section, 4)
+        else {
+            continue;
+        };
+        for entry in entries.lines().filter_map(|s| s.strip_prefix("    - ")) {
+            let (key, value) = entry.split_once(':').ok_or_else(|| bad("invalid material property"))?;
+            let duplicate = if section == "m_Colors:" {
+                output.colors.insert(key, vector(value.trim(), ["r", "g", "b", "a"])?).is_some()
+            }
+            else {
+                let parsed =
+                    value.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("invalid material number {key}")))?;
+                output.numbers.insert(key, parsed).is_some()
+            };
+            if duplicate {
+                return Err(bad(format!("duplicate material property {key}")));
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// A Unity single-sample blend shape binding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseBinding<'a> {
+    /// Path relative to the Animator root.
+    pub path: &'a str,
+    /// Exact source blend shape name.
+    pub morph: &'a str,
+    /// Source weight as a percentage.
+    pub percent: f32,
+}
+
+/// A zero-duration facial pose exported as an AnimationClip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FacialPose<'a> {
+    /// Serialized clip name.
+    pub name: &'a str,
+    /// Artist's exact shape weights, including explicit zeroes.
+    pub bindings: Vec<PoseBinding<'a>>,
+}
+
+/// Reads a Unity facial pose. Returns None for other AnimationClip kinds,
+/// including time-varying keys, skeletal, object, and mixed clips.
+pub fn facial_pose(bytes: &[u8]) -> Result<Option<FacialPose<'_>>, AssetError> {
+    let src = record(bytes, "!u!74 &", "AnimationClip:")?;
+    let name = field(src, "m_Name:", 2).filter(|s| !s.is_empty()).ok_or_else(|| bad("missing animation clip name"))?;
+    for key in [
+        "m_RotationCurves:",
+        "m_CompressedRotationCurves:",
+        "m_EulerCurves:",
+        "m_PositionCurves:",
+        "m_ScaleCurves:",
+        "m_PPtrCurves:",
+        "m_Events:",
+    ] {
+        if field(src, key, 2).is_some_and(|s| s != "[]") {
+            return Ok(None);
+        }
+    }
+    let stop = block(src, "m_AnimationClipSettings:", 2).and_then(|s| field(s, "m_StopTime:", 4));
+    if stop.and_then(|x| x.parse::<f32>().ok()) != Some(0.0) {
+        return Ok(None);
+    }
+    let Some(curves) = block(src, "m_FloatCurves:", 2)
+    else {
+        return Ok(None);
+    };
+    let mut bindings = Vec::new();
+    for curve in entries(curves, "  - curve:") {
+        if field(curve, "classID:", 4) != Some("137") || field(curve, "script:", 4) != Some("{fileID: 0}") {
+            return Ok(None);
+        }
+        let Some(morph) = field(curve, "attribute:", 4).and_then(|v| v.strip_prefix("blendShape.")).filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
+        let path = field(curve, "path:", 4).ok_or_else(|| bad("missing blend shape path"))?;
+        let Some(keys) = block(curve, "m_Curve:", 6)
+        else {
+            return Ok(None);
+        };
+        if keys.lines().filter(|line| line.starts_with("      - ")).count() != 1
+            || field(keys, "time:", 8).and_then(|v| v.parse::<f32>().ok()) != Some(0.0)
+        {
+            return Ok(None);
+        }
+        let percent = field(keys, "value:", 8).and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=100.0).contains(v));
+        let Some(percent) = percent
+        else {
+            return Ok(None);
+        };
+        bindings.push(PoseBinding { path, morph, percent });
+    }
+    Ok((!bindings.is_empty()).then_some(FacialPose { name, bindings }))
+}

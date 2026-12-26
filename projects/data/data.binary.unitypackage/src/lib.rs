@@ -14,6 +14,8 @@
 
 mod model;
 mod pipeline;
+/// Supported Unity importer, material and facial pose records.
+pub mod serialized_text;
 
 pub use model::{AssetKind, PackageAsset, UnityPackage};
 pub use pipeline::import_package;
