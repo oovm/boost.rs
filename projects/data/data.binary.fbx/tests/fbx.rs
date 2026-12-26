@@ -98,8 +98,34 @@ fn node(width: usize, name: &str, props: &[Vec<u8>], children: &[Vec<u8>]) -> Ve
     out.extend(name_b);
     out.extend(prop_bytes);
     out.extend(children_bytes);
-    out.extend(vec![0u8; sentinel_len]);
+    if !children.is_empty() {
+        out.extend(vec![0u8; sentinel_len]);
+        let total = word_bytes(width, out.len() as u64);
+        out[..width].copy_from_slice(&total);
+    }
     out
+}
+
+// Rebase local node lengths to absolute file offsets, including nested records.
+fn append_nodes(bytes: &mut Vec<u8>, nodes: Vec<u8>) {
+    fn relocate(bytes: &mut [u8], mut start: usize, end: usize, width: usize) {
+        let read = |s: &[u8]| s.iter().rev().fold(0usize, |n, &b| n * 256 + b as usize);
+        while start < end {
+            let head = &bytes[start..start + 3 * width + 1];
+            let len = read(&head[..width]);
+            if len == 0 { break; }
+            let children = start + head.len() + head[3 * width] as usize + read(&head[2 * width..3 * width]);
+            let next = start + len;
+            bytes[start..start + width].copy_from_slice(&word_bytes(width, next as u64));
+            relocate(bytes, children, next, width);
+            start = next;
+        }
+    }
+    let offset = bytes.len();
+    bytes.extend(nodes);
+    let end = bytes.len();
+    let version = u32::from_le_bytes(bytes[MAGIC.len()..MAGIC.len()+4].try_into().unwrap());
+    relocate(bytes, offset, end, if version >= 7500 { 8 } else { 4 });
 }
 
 fn header(version: u32) -> Vec<u8> {
@@ -122,8 +148,8 @@ fn sample_fbx() -> Vec<u8> {
 
     // Geometry: 4 vertices, one triangle, normal/UV/material layers.
     let vertices = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], false)], &[]);
-    // Triangle 0,1,2; the last corner carries the high-bit marker.
-    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, 1, i32::MIN | 2], false)], &[]);
+    // Triangle 0,1,2; the last corner carries the complemented index.
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, 1, -3], false)], &[]);
     let normal = node(4, "LayerElementNormal", &[], &[
         node(4, "Normals", &[prop_array_d(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], false)], &[]),
         node(4, "MappingInformationType", &[prop_str("ByPolygonVertex")], &[]),
@@ -180,7 +206,7 @@ fn sample_fbx() -> Vec<u8> {
     root.push(connections);
 
     let mut bytes = header(7300);
-    bytes.extend(root.concat());
+    append_nodes(&mut bytes, root.concat());
     bytes
 }
 
@@ -270,11 +296,11 @@ fn binary_static_document_extracts_geometry_material_texture_and_axis() {
 fn compressed_array_decodes_through_zlib() {
     let vertices = [0.0f64, 0.0, 0.0, 1.0, 2.0, 3.0];
     let vert_node = node(4, "Vertices", &[prop_array_d(&vertices, true)], &[]);
-    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, i32::MIN | 1], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, -2], false)], &[]);
     let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vert_node, poly]);
     let objects = node(4, "Objects", &[], &[geometry]);
     let mut bytes = header(7300);
-    bytes.extend(objects);
+    append_nodes(&mut bytes, objects);
 
     let doc = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect("compressed sample imports");
     let mesh = &doc.meshes[0];
@@ -285,11 +311,11 @@ fn compressed_array_decodes_through_zlib() {
 #[test]
 fn bad_polygon_index_reports_index_out_of_range() {
     let vert = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0], false)], &[]);
-    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[99, i32::MIN | 1], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[99, -2], false)], &[]);
     let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vert, poly]);
     let objects = node(4, "Objects", &[], &[geometry]);
     let mut bytes = header(7300);
-    bytes.extend(objects);
+    append_nodes(&mut bytes, objects);
 
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("out-of-range index must fail");
     assert_eq!(err.code, FbxErrorCode::IndexOutOfRange);
@@ -309,7 +335,7 @@ fn compressed_array_length_mismatch_reports_array_compression() {
     let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vert]);
     let objects = node(4, "Objects", &[], &[geometry]);
     let mut bytes = header(7300);
-    bytes.extend(objects);
+    append_nodes(&mut bytes, objects);
 
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("length mismatch must fail");
     assert_eq!(err.code, FbxErrorCode::ArrayCompression);
@@ -318,7 +344,7 @@ fn compressed_array_length_mismatch_reports_array_compression() {
 #[test]
 fn truncated_node_stream_reports_sentinel_or_truncated() {
     let mut bytes = header(7300);
-    bytes.extend(node(4, "Objects", &[prop_i64(1)], &[]));
+    append_nodes(&mut bytes, node(4, "Objects", &[prop_i64(1)], &[]));
     bytes.truncate(bytes.len() - 5);
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("truncated stream must fail");
     assert!(matches!(err.code, FbxErrorCode::Truncated | FbxErrorCode::SentinelMissing | FbxErrorCode::OffsetOutOfRange));
@@ -331,7 +357,7 @@ fn missing_external_texture_is_soft_diagnostic() {
     ]);
     let objects = node(4, "Objects", &[], &[texture]);
     let mut bytes = header(7300);
-    bytes.extend(objects);
+    append_nodes(&mut bytes, objects);
 
     let doc = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect("soft mode keeps the document");
     let texture = &doc.textures[0];
@@ -367,7 +393,7 @@ fn identity_matrix() -> Vec<f64> {
 /// pre-rotation and geometric pivot.
 fn skeleton_fbx() -> Vec<u8> {
     let vertices = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], false)], &[]);
-    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, 1, i32::MIN | 2], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, 1, -3], false)], &[]);
     let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vertices, poly]);
 
     let root_model = node(4, "Model", &[prop_i64(100), prop_str("Root"), prop_str("")], &[
@@ -416,9 +442,9 @@ fn skeleton_fbx() -> Vec<u8> {
     let connections = node(4, "Connections", &[], &edges);
 
     let mut bytes = header(7300);
-    bytes.extend(objects);
-    bytes.extend(connections);
-    bytes.extend(takes);
+    append_nodes(&mut bytes, objects);
+    append_nodes(&mut bytes, connections);
+    append_nodes(&mut bytes, takes);
     bytes
 }
 
@@ -476,8 +502,8 @@ fn model_parent_cycle_is_fatal_and_publishes_no_document() {
     ];
     let connections = node(4, "Connections", &[], &edges);
     let mut bytes = header(7300);
-    bytes.extend(objects);
-    bytes.extend(connections);
+    append_nodes(&mut bytes, objects);
+    append_nodes(&mut bytes, connections);
 
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("parent cycle must fail");
     assert_eq!(err.code, FbxErrorCode::ReferenceCycle);
@@ -487,7 +513,7 @@ fn model_parent_cycle_is_fatal_and_publishes_no_document() {
 #[test]
 fn cluster_weight_index_out_of_range_is_fatal() {
     let vertices = node(4, "Vertices", &[prop_array_d(&[0.0, 0.0, 0.0], false)], &[]);
-    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, i32::MIN], false)], &[]);
+    let poly = node(4, "PolygonVertexIndex", &[prop_array_i(&[0, -1], false)], &[]);
     let geometry = node(4, "Geometry", &[prop_i64(200), prop_str("Box"), prop_str("")], &[vertices, poly]);
     let cluster = node(4, "Cluster", &[prop_i64(300), prop_str("C"), prop_str("")], &[
         node(4, "WeightIndexArray", &[prop_array_i(&[5], false)], &[]),
@@ -499,8 +525,8 @@ fn cluster_weight_index_out_of_range_is_fatal() {
     ];
     let connections = node(4, "Connections", &[], &edges);
     let mut bytes = header(7300);
-    bytes.extend(objects);
-    bytes.extend(connections);
+    append_nodes(&mut bytes, objects);
+    append_nodes(&mut bytes, connections);
 
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("out-of-range cluster index must fail");
     assert_eq!(err.code, FbxErrorCode::IndexOutOfRange);
@@ -518,8 +544,8 @@ fn animation_curve_time_value_length_mismatch_is_fatal() {
     let takes = node(4, "Takes", &[], &[stack]);
     let objects = node(4, "Objects", &[], &[]);
     let mut bytes = header(7300);
-    bytes.extend(objects);
-    bytes.extend(takes);
+    append_nodes(&mut bytes, objects);
+    append_nodes(&mut bytes, takes);
 
     let err = import_fbx(&bytes, &MemoryResolver::new(), BuildMode::Soft).expect_err("mismatched curve lengths must fail");
     assert_eq!(err.code, FbxErrorCode::MalformedSegment);
@@ -531,7 +557,7 @@ fn ascii_extracts_skeleton_cluster_skin_and_animation_like_binary() {
 Objects:  {
     Geometry: 200, "Box", "" {
         Vertices: * { a: 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 }
-        PolygonVertexIndex: * { a: 0, 1, -2147483646 }
+        PolygonVertexIndex: * { a: 0, 1, -3 }
     }
     Model: 100, "Root", "" {
         Properties70: {

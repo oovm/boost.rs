@@ -26,7 +26,7 @@ pub trait ResourceResolver {
 /// Backslashes become forward slashes, `.` segments collapse, and `..`
 /// traversal or absolute shapes are rejected. Unicode is preserved verbatim.
 pub fn normalize_uri(path: &str) -> Result<String, FbxError> {
-    let portable = validate_portable_path(path, false)
+    let portable = validate_portable_path(&path.replace('\\', "/"), false)
         .map_err(|violation| FbxError::fatal(FbxErrorCode::MalformedSegment, format!("invalid texture path: {violation}"))
             .with_uri(path))?;
     Ok(portable.display())

@@ -79,8 +79,12 @@ fn object_id(node: &FbxNode) -> i64 {
     node.properties.first().and_then(FbxValue::as_i64).unwrap_or(-1)
 }
 
+fn subtype(node: &FbxNode) -> &str {
+    node.properties.get(2).and_then(FbxValue::as_str).unwrap_or_default()
+}
+
 fn object_name(node: &FbxNode) -> String {
-    node.properties.get(1).and_then(FbxValue::as_str).unwrap_or_default().to_string()
+    node.properties.get(1).and_then(FbxValue::as_str).unwrap_or_default().split('\0').next().unwrap_or_default().to_string()
 }
 
 fn array_d3(node: &FbxNode, child: &str) -> Option<[f64; 3]> {
@@ -119,7 +123,11 @@ fn p_value(p: &FbxNode) -> Option<FbxValue> {
 fn unevaluated_sections(objects: &[&FbxNode], stacks: i64) -> Vec<UnevaluatedSection> {
     let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for node in objects {
-        *counts.entry(node.name.as_str()).or_default() += 1;
+        let kind = match node.name.as_str() {
+            "Geometry" | "Deformer" | "Model" => subtype(node),
+            other => other,
+        };
+        *counts.entry(kind).or_default() += 1;
     }
     let known: [(&str, &str); 10] = [
         ("LimbNode", "bone hierarchy retained as records; world transform and bind pose are composed in the skeleton stage"),
@@ -220,21 +228,23 @@ pub fn build_manifest(
     for node in &objects {
         match node.name.as_str() {
             "Model" | "LimbNode" | "Bone" => model_count += 1,
-            "Geometry" => mesh_count += 1,
+            "Geometry" if subtype(node) != "Shape" => mesh_count += 1,
             "Material" => material_count += 1,
             "Texture" => {
                 texture_count += 1;
                 if let Some(uri) = texture_uri(node) {
-                    textures.push(uri);
+                    textures.push(uri.replace('\\', "/"));
                 }
             }
             "Video" => video_count += 1,
+            "Deformer" if subtype(node) == "Skin" => skin_count += 1,
+            "Deformer" if subtype(node) == "Cluster" => cluster_count += 1,
             "Skin" => skin_count += 1,
             "Cluster" => cluster_count += 1,
             _ => {}
         }
     }
-    let stack_count = takes.map(|t| t.children.iter().filter(|c| c.name == "AnimationStack").count()).unwrap_or(0) as i64;
+    let stack_count = objects.iter().filter(|n| n.name == "AnimationStack").count() as i64 + takes.map(|t| t.children.iter().filter(|c| c.name == "AnimationStack").count()).unwrap_or(0) as i64;
     let unevaluated = unevaluated_sections(&objects, stack_count);
     let _ = connections;
 
@@ -397,7 +407,7 @@ fn extract_objects(
         let name = object_name(node);
         match node.name.as_str() {
             "Model" | "LimbNode" | "Bone" => {
-                let class = ModelClass::from_name(&node.name);
+                let class = ModelClass::from_name(if node.name == "Model" { subtype(node) } else { &node.name });
                 let translation = array_d3(node, "Lcl Translation").or_else(|| p_array3(node, "Lcl Translation"));
                 let rotation = array_d3(node, "Lcl Rotation").or_else(|| p_array3(node, "Lcl Rotation"));
                 let scaling = array_d3(node, "Lcl Scaling").or_else(|| p_array3(node, "Lcl Scaling"));
@@ -427,7 +437,7 @@ fn extract_objects(
                     geometric_scaling,
                 });
             }
-            "Geometry" => meshes.push(extract_mesh(node, id, name)?),
+            "Geometry" if subtype(node) != "Shape" => meshes.push(extract_mesh(node, id, name)?),
             "Material" => materials.push(extract_material(node, id, name)?),
             "Cluster" => clusters.push(extract_cluster(node, id, name)),
             "Skin" => skins.push(SkinRecord { source_id: id, name, geometry_id: -1, cluster_ids: Vec::new() }),
@@ -508,6 +518,18 @@ fn extract_objects(
     let material_ids: BTreeSet<i64> = materials.iter().map(|m| m.source_id).collect();
     let texture_ids: BTreeSet<i64> = textures.iter().map(|t| t.source_id).collect();
     for edge in edges {
+        if let Some(video) = videos.get(&edge.source) {
+            if let Some(texture) = textures.iter_mut().find(|t| t.source_id == edge.destination) {
+                // Preserve the independent video record when a package already
+                // supplied an exact external resource for this texture.
+                if matches!(texture.source, TextureSource::External { .. }) { continue; }
+                texture.video_id = edge.source;
+                if let Some(bytes) = video.embedded.as_ref().filter(|b| !b.is_empty()) {
+                    texture.source = TextureSource::Embedded(bytes.clone());
+                    texture.format_hint = format_hint(&video.stored_path, Some(bytes));
+                }
+            }
+        }
         if texture_ids.contains(&edge.source) && videos.contains_key(&edge.destination) {
             if let Some(texture) = textures.iter_mut().find(|t| t.source_id == edge.source) {
                 texture.video_id = edge.destination;
@@ -740,8 +762,8 @@ fn extract_mesh(node: &FbxNode, id: i64, name: String) -> Result<MeshRecord, Fbx
     let mut polygons: Vec<Vec<u32>> = Vec::new();
     let mut current: Vec<u32> = Vec::new();
     for raw in polygon_indices {
-        let marker = (((*raw) as u32) & 0x8000_0000) != 0;
-        let index = (((*raw) as u32) & 0x7FFF_FFFF) as u32;
+        let marker = *raw < 0;
+        let index = if marker { !*raw } else { *raw } as u32;
         if index as usize >= vertices.len() {
             return Err(FbxError::fatal(FbxErrorCode::IndexOutOfRange, "polygon corner index exceeds the vertex table")
                 .at_segment("geometry")
@@ -771,7 +793,7 @@ fn extract_normal_layer(node: &FbxNode) -> Option<LayerNormal> {
     let layer = node.children_named("LayerElementNormal").next()?;
     let normals = layer.child("Normals").and_then(|n| n.properties.first().and_then(FbxValue::as_array_d))
         .map(|v| v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())?;
-    let indices = layer.child("NormalIndex").and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(|v| v.to_vec()).unwrap_or_default();
+    let indices = layer.child("NormalsIndex").or_else(|| layer.child("NormalIndex")).and_then(|n| n.properties.first().and_then(FbxValue::as_array_i)).map(|v| v.to_vec()).unwrap_or_default();
     Some(LayerNormal {
         mapping: layer.child("MappingInformationType").and_then(|n| n.properties.first().and_then(FbxValue::as_str)).unwrap_or_default().to_string(),
         reference: layer.child("ReferenceInformationType").and_then(|n| n.properties.first().and_then(FbxValue::as_str)).unwrap_or_default().to_string(),
@@ -794,7 +816,7 @@ fn extract_uv_layer(node: &FbxNode) -> Option<LayerUv> {
 }
 
 fn extract_material(node: &FbxNode, id: i64, name: String) -> Result<MaterialRecord, FbxError> {
-    let diffuse = array_d3(node, "Diffuse");
+    let diffuse = array_d3(node, "Diffuse").or_else(|| p_array3(node, "DiffuseColor"));
     let ambient = array_d3(node, "Ambient");
     let specular = array_d3(node, "Specular");
     let transparent = array_d3(node, "TransparentColor");

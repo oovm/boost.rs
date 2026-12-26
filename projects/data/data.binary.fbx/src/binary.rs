@@ -297,6 +297,7 @@ impl<'a> BinaryReader<'a> {
         let name_bytes = self.take(name_len as usize)?;
         let name = String::from_utf8_lossy(name_bytes).into_owned();
 
+        let properties_start = self.position();
         let mut properties = Vec::with_capacity(num_properties.min(1_000_000) as usize);
         for _ in 0..num_properties {
             self.budget.reserve_container_member().map_err(|_| {
@@ -305,22 +306,26 @@ impl<'a> BinaryReader<'a> {
             properties.push(self.read_property()?);
         }
 
+        // EndOffset is absolute. Leaf nodes can end immediately after their
+        // properties; only a child list needs a null record.
+        if self.position() - properties_start != property_list_len || self.position() > end_offset {
+            return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "invalid node or property list extent").at_offset(start));
+        }
         let mut children = Vec::new();
-        loop {
-            if self.remaining() == 0 {
-                return Err(FbxError::fatal(FbxErrorCode::SentinelMissing, "node record ends without its sentinel")
-                    .at_offset(start)
-                    .with_context("node", name));
+        if self.position() < end_offset {
+            loop {
+                if self.position() >= end_offset || self.remaining() == 0 {
+                    return Err(FbxError::fatal(FbxErrorCode::SentinelMissing, "child list lacks null record").at_offset(start));
+                }
+                match self.parse_node(depth + 1)? {
+                    Some(node) => children.push(node),
+                    None => break,
+                }
             }
-            match self.parse_node(depth + 1)? {
-                Some(child) => children.push(child),
-                None => break,
+            if self.position() != end_offset {
+                return Err(FbxError::fatal(FbxErrorCode::MalformedSegment, "null record does not match node end").at_offset(start));
             }
         }
-
-        // `end_offset` is an advisory node bound; reads themselves are bounded
-        // against the snapshot, and the sentinel terminates the child list.
-        let _ = end_offset;
 
         Ok(Some(FbxNode { name, properties, children, offset: start as u64 }))
     }

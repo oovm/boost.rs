@@ -18,6 +18,38 @@ use geometry_types::{Affine3, Mat3, Quat, Vec3};
 
 use crate::model::{AnimationTrackRecord, ClusterRecord, ImportedDocument, ModelRecord};
 
+/// Convert a common right-handed FBX Y-up or Z-up basis into Y-up millimetres.
+pub fn millimetre_basis(document: &ImportedDocument) -> Option<Affine3> {
+    let axis = &document.axis;
+    let factor = (10.0 * axis.unit_scale_factor) as f32;
+    if !factor.is_finite() || factor <= 0.0 || axis.up_axis_sign.unwrap_or(1) != 1 || axis.coord_axis.unwrap_or(0) != 0 {
+        return None;
+    }
+    let m = match axis.up_axis.unwrap_or(1) {
+        1 => Mat3::IDENTITY,
+        2 => Mat3::from_columns([1., 0., 0.], [0., 0., -1.], [0., 1., 0.]),
+        _ => return None,
+    };
+    Some(Affine3::scale([factor; 3]).then(&Affine3 { m, t: [0.; 3] }))
+}
+
+/// Select a direct layer value for a polygon corner in the full mesh stream.
+pub fn layer_index(mapping: &str, reference: &str, indices: &[i32], polygon: usize, vertex: u32, stream: usize) -> Option<usize> {
+    let sample = match mapping {
+        "AllSame" => 0,
+        "ByPolygon" => polygon,
+        "ByVertice" | "ByVertex" | "ByControlPoint" => vertex as usize,
+        "ByPolygonVertex" | "" => stream,
+        _ => return None,
+    };
+    match reference {
+        "Direct" => Some(sample),
+        "" if indices.is_empty() => Some(sample),
+        "IndexToDirect" | "Index" | "" => usize::try_from(*indices.get(sample)?).ok(),
+        _ => None,
+    }
+}
+
 /// Component of a retained model transform, in source order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransformComponent {
@@ -276,6 +308,17 @@ pub fn sample_keys(times: &[f64], values: &[f64], t: f64, interp: CurveInterpola
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corners_follow_the_mapping_then_the_index_table() {
+        // Third corner of the second triangle, reusing control point zero.
+        let indices = [9, 8, 7, 6, 5, 4];
+        assert_eq!(layer_index("ByPolygonVertex", "IndexToDirect", &indices, 1, 0, 5), Some(4));
+        assert_eq!(layer_index("ByVertice", "Direct", &[], 1, 0, 5), Some(0));
+        assert_eq!(layer_index("ByPolygon", "IndexToDirect", &indices, 1, 0, 5), Some(8));
+        assert_eq!(layer_index("AllSame", "IndexToDirect", &indices, 1, 0, 5), Some(9));
+        assert_eq!(layer_index("ByPolygonVertex", "IndexToDirect", &indices[..5], 1, 0, 5), None);
+    }
     use crate::model::{AxisSettings, ImportedDocument, LossReport, SourceMapping};
 
     fn model(id: i64, parent: i64, translation: [f64; 3]) -> ModelRecord {
