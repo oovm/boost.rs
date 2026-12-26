@@ -149,10 +149,7 @@ pub fn build_manifest(
         skip_vertex(&mut reader, &probe.header)?;
     }
 
-    let face_count = reader.i32()?;
-    if face_count < 0 {
-        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "negative face count").at_offset(reader.position()));
-    }
+    let face_count = read_triangle_count(&mut reader)?;
     for _ in 0..face_count {
         reader.index(probe.header.vertex_index_size, false)?;
         reader.index(probe.header.vertex_index_size, false)?;
@@ -221,7 +218,7 @@ pub fn build_manifest(
         skip_joint(&mut reader, &probe.header)?;
     }
 
-    let softbody_count = reader.i32()?;
+    let softbody_count = if probe.header.version >= VERSION_2_1 { reader.i32()? } else { 0 };
 
     let unevaluated = vec![
         UnevaluatedSection { name: "bone".into(), declared_count: bone_count as i64, reason: "skeleton records retained; rest basis, pose composition and IK solve are evaluated by the animation stage".into() },
@@ -273,11 +270,20 @@ fn skip_vertex(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> 
             reader.index(header.bone_index_size, true)?;
             reader.skip(4)?;
             reader.skip(12)?; // center
-            reader.skip(12)?; // normal
+            reader.skip(24)?; // SDEF R0 and R1
         }
     }
     reader.skip(4)?; // edge weight
     Ok(())
+}
+
+// Both the surface section and each material store index counts, not triangles.
+fn read_triangle_count(reader: &mut Reader) -> Result<i32, PmxError> {
+    let indices = reader.i32()?;
+    if indices < 0 || indices % 3 != 0 {
+        return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "surface index count is not a non-negative multiple of three").at_offset(reader.position()));
+    }
+    Ok(indices / 3)
 }
 
 fn skip_material(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
@@ -300,7 +306,7 @@ fn skip_material(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError
         reader.index(header.texture_index_size, true)?; // independent toon texture
     }
     skip_string(reader)?; // comment
-    reader.skip(4)?; // face count
+    read_triangle_count(reader)?;
     Ok(())
 }
 
@@ -327,7 +333,7 @@ pub fn resolve_plan(
                 let extension = uri.rsplit('.').next().unwrap_or_default();
                 let format = with_extension_hint(detected, extension);
                 if format.is_decodable_by_shared_image() {
-                    match media_image::decode(bytes, DecodeLimits::unbounded()) {
+                    match media_image::decode(bytes, DecodeLimits::pixel_budget((budget.limits().max_decoded_bytes / 4) as usize)) {
                         Ok(image) => {
                             budget.reserve_decoded_bytes(image.bitmap.rgba.len() as u64)
                                 .map_err(|_| PmxError::fatal(PmxErrorCode::BudgetExceeded, "decoded texture pixel budget exhausted"))?;
@@ -451,7 +457,7 @@ pub fn build_document(
         vertices.push(vertex);
     }
 
-    let face_count = reader.i32()?;
+    let face_count = read_triangle_count(&mut reader)?;
     let mut faces = Vec::with_capacity(face_count as usize);
     let mut degenerate_entries: Vec<LossEntry> = Vec::new();
     for source in 0..face_count {
@@ -503,7 +509,7 @@ pub fn build_document(
     let mut face_cursor: usize = 0;
     for source in 0..material_count {
         let material = read_material(&mut reader, &plan.header, source as u32, texture_count)?;
-        let material_face_count = material.face_count.max(0) as usize;
+        let material_face_count = material.face_count as usize / 3;
         for face in faces.iter_mut().skip(face_cursor).take(material_face_count) {
             face.material = source as i64;
         }
@@ -553,7 +559,7 @@ pub fn build_document(
     // The PMX 2.1 soft-body body follows; it is not decoded here. Only its
     // count is consumed so the staged cursor stays consistent, and the section
     // is reported as retained-but-unevaluated rather than simulated.
-    let softbody_count = reader.i32()?;
+    let softbody_count = if plan.header.version >= VERSION_2_1 { reader.i32()? } else { 0 };
     let soft_body_state = if softbody_count > 0 {
         SoftBodyState::RetainedUnevaluated
     } else {
@@ -682,7 +688,7 @@ fn read_vertex(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<V
     let deform_type = crate::spec::DeformType::from_byte(deform_byte).ok_or_else(|| {
         PmxError::fatal(PmxErrorCode::MalformedSegment, "unknown deform type byte").at_segment("vertex").at_index(source as i64)
     })?;
-    let mut deform = DeformRecord { deform_type, bones: Vec::new(), weights: Vec::new(), sdef_center: None, sdef_normal: None };
+    let mut deform = DeformRecord { deform_type, bones: Vec::new(), weights: Vec::new(), sdef_center: None, sdef_normal: None, sdef_r1: None };
     match deform_type {
         crate::spec::DeformType::Bdef1 => {
             deform.bones.push(reader.index(header.bone_index_size, true)?);
@@ -706,6 +712,7 @@ fn read_vertex(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<V
             deform.weights.push(reader.f32()?);
             deform.sdef_center = Some(reader.vec3()?);
             deform.sdef_normal = Some(reader.vec3()?);
+            deform.sdef_r1 = Some(reader.vec3()?);
         }
     }
     let edge_weight = reader.f32()?;
@@ -740,7 +747,7 @@ fn read_material(
         ToonMode::Shared => (-1, reader.u8()? as i64),
     };
     let comment = reader.string()?;
-    let face_count = reader.i32()?;
+    let face_count = read_triangle_count(reader)? * 3;
 
     for index in [main_texture, sphere_texture, toon_texture] {
         if index != -1 && index >= texture_count as i64 {
@@ -819,7 +826,7 @@ fn read_bone(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<Bon
         None
     };
     let external_parent = if (flag1 & BONE_FLAG1_EXTERNAL_PARENT) != 0 {
-        Some(reader.index(header.bone_index_size, true)?)
+        Some(i64::from(reader.i32()?))
     } else {
         None
     };
@@ -887,7 +894,7 @@ fn skip_bone(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
         reader.skip(12)?;
     }
     if (flag1 & BONE_FLAG1_EXTERNAL_PARENT) != 0 {
-        reader.index(header.bone_index_size, true)?;
+        reader.skip(4)?;
     }
     if (flag0 & BONE_FLAG0_IS_IK) != 0 {
         reader.index(header.bone_index_size, true)?; // target
@@ -965,7 +972,7 @@ fn read_morph(reader: &mut Reader, header: &PmxHeader, source: u32) -> Result<Mo
             }
             MorphType::Impulse => MorphEntry::Impulse {
                 rigid: reader.index(header.rigid_body_index_size, true)?,
-                local: reader.f32()?,
+                local: f32::from(reader.u8()?),
                 velocity: reader.vec3()?,
                 torque: reader.vec3()?,
             },
@@ -1019,7 +1026,7 @@ fn skip_morph(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
             }
             MorphType::Impulse => {
                 reader.index(header.rigid_body_index_size, true)?;
-                reader.skip(4)?; // local
+                reader.skip(1)?; // local
                 reader.skip(12)?; // velocity
                 reader.skip(12)?; // torque
             }
@@ -1206,7 +1213,11 @@ fn skip_joint(reader: &mut Reader, header: &PmxHeader) -> Result<(), PmxError> {
 /// published only if every stage succeeds.
 pub fn import_pmx(bytes: &[u8], resolver: &dyn ResourceResolver, mode: BuildMode) -> Result<ImportedDocument, PmxError> {
     let probe = probe(bytes)?;
-    let budget = BudgetTracker::default();
+    // Bound the complete texture set separately from the binary record stream.
+    let budget = BudgetTracker::new(data_binary_core::Budget {
+        max_decoded_bytes: 512 * 1024 * 1024,
+        ..Default::default()
+    });
     let manifest = build_manifest(bytes, &probe, budget, &NeverCancel)?;
     let plan = resolve_plan(&probe, &manifest, resolver, budget, &NeverCancel)?;
     build_document(bytes, &plan, mode, budget, &NeverCancel)

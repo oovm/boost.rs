@@ -120,7 +120,7 @@ impl PmxBuilder {
         }
 
         // Faces
-        buf.extend_from_slice(&(self.faces.len() as i32).to_le_bytes());
+        buf.extend_from_slice(&(self.faces.len() as i32 * 3).to_le_bytes());
         for face in &self.faces {
             for &corner in face {
                 put_index(&mut buf, self.vi, false, corner as i64);
@@ -166,7 +166,7 @@ impl PmxBuilder {
                 put_index(&mut buf, self.ti, true, material.toon_texture);
             }
             put_string(&mut buf, self.encoding, "mat-comment");
-            buf.extend_from_slice(&material.face_count.to_le_bytes());
+            buf.extend_from_slice(&(material.face_count * 3).to_le_bytes());
         }
 
         // Retained section counts in PMX source order: bones, morphs, display

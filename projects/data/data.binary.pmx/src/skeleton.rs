@@ -32,7 +32,7 @@ pub enum BoneTail {
 pub struct InheritRef {
     /// Reference bone this bone inherits from.
     pub parent: i64,
-    /// Rotation/translation share, 0..=1.
+    /// Signed rotation/translation multiplier.
     pub factor: f32,
 }
 
@@ -87,7 +87,7 @@ pub struct BoneRecord {
     pub fixed_axis: Option<[f32; 3]>,
     /// Local coordinate X and Z vectors, when the local-coordinate flag is set.
     pub local_coord: Option<([f32; 3], [f32; 3])>,
-    /// External parent deform bone index, when the flag is set.
+    /// External parent key (independent of the local bone table), when the flag is set.
     pub external_parent: Option<i64>,
     /// Attached IK chain, when the IK flag is set.
     pub ik: Option<IkRecord>,
@@ -115,9 +115,6 @@ impl BoneRecord {
         if let Some(inherit) = self.inherit {
             out.push(inherit.parent);
         }
-        if let Some(external) = self.external_parent {
-            out.push(external);
-        }
         if let Some(ik) = &self.ik {
             out.push(ik.target);
             out.extend(ik.links.iter().map(|link| link.bone));
@@ -130,7 +127,7 @@ impl BoneRecord {
 /// and the parent graph is acyclic.
 ///
 /// # Errors
-/// A missing referenced bone, a non-finite factor, a factor outside `[0, 1]`,
+/// A missing referenced bone, a non-finite factor,
 /// or a parent cycle.
 pub fn validate_skeleton(bones: &[BoneRecord]) -> Result<(), PmxError> {
     let count = bones.len();
@@ -144,8 +141,9 @@ pub fn validate_skeleton(bones: &[BoneRecord]) -> Result<(), PmxError> {
             }
         }
         if let Some(inherit) = bone.inherit {
-            if !(inherit.factor.is_finite() && (0.0..=1.0).contains(&inherit.factor)) {
-                return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "inheritance factor is not in [0, 1]")
+            // PMX grants are signed multipliers, not normalized skin weights.
+            if !inherit.factor.is_finite() {
+                return Err(PmxError::fatal(PmxErrorCode::MalformedSegment, "inheritance factor is not finite")
                     .at_segment("bone")
                     .at_index(bone.source_index as i64));
             }

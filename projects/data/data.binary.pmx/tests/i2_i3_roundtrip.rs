@@ -82,7 +82,7 @@ fn encode_minimal_pmx() -> Vec<u8> {
     w.f32(0.5); // edge weight
 
     // One degenerate face
-    w.i32(1);
+    w.i32(3);
     for _ in 0..3 {
         w.u32_idx(0);
     }
@@ -107,7 +107,7 @@ fn encode_minimal_pmx() -> Vec<u8> {
     w.u8(0); // toon mode independent
     w.i32_idx(-1); // toon texture
     w.string(""); // comment
-    w.i32(1); // face count
+    w.i32(3); // index count
 
     // Two bones: root at [0,0,0], child at [0,10,0]
     w.i32(2);
@@ -299,6 +299,7 @@ fn bone_parent_out_of_range_is_rejected_with_zero_write() {
 #[test]
 fn soft_body_count_is_retained_unevaluated_not_marked_dynamic() {
     let mut bytes = encode_minimal_pmx();
+    bytes[4..8].copy_from_slice(&2.1f32.to_le_bytes());
     // The minimal fixture ends with the soft-body count i32; set it to 1.
     // The body itself is not decoded or simulated, so no further body bytes are
     // required for this retained-but-unevaluated stage.

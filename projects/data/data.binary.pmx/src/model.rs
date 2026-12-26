@@ -63,8 +63,10 @@ pub struct DeformRecord {
     pub weights: Vec<f32>,
     /// SDEF deformation center (only present for [`DeformType::Sdef`]).
     pub sdef_center: Option<[f32; 3]>,
-    /// SDEF deformation normal (only present for [`DeformType::Sdef`]).
+    /// SDEF R0, kept under its original API name.
     pub sdef_normal: Option<[f32; 3]>,
+    /// SDEF R1.
+    pub sdef_r1: Option<[f32; 3]>,
 }
 
 /// One imported vertex, keyed by its original PMX vertex index.

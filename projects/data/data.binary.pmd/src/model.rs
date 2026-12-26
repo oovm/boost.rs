@@ -142,6 +142,7 @@ pub fn pmd_deform(bone1: i16, bone2: i16, weight: u8) -> DeformRecord {
         weights: [weight].into(),
         sdef_center: None,
         sdef_normal: None,
+        sdef_r1: None,
     }
 }
 
