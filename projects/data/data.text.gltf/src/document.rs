@@ -370,7 +370,7 @@ impl AccessorKind {
 pub struct BufferView {
     /// Buffer that holds the bytes.
     pub buffer: usize,
-    /// Byte offset inside the buffer; must be a multiple of four.
+    /// Byte offset inside the buffer. Non-image data must be four-byte aligned.
     pub byte_offset: usize,
     /// Length in bytes.
     pub byte_length: usize,

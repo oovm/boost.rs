@@ -83,7 +83,12 @@ impl Document {
         if view.byte_length == 0 {
             return Err(Error::constraint(format!("buffer view {index}"), "a view declares no bytes"));
         }
-        if view.byte_offset % 4 != 0 {
+        // Image payloads are byte strings, not component arrays. An image-only
+        // view needs bounds checks but may begin on any byte boundary.
+        let image_only = view.target.is_none()
+            && self.images.iter().any(|image| image.buffer_view == Some(index))
+            && !self.accessors.iter().any(|accessor| accessor.buffer_view == Some(index));
+        if view.byte_offset % 4 != 0 && !image_only {
             return Err(Error::constraint(format!("buffer view {index}"), format!("offset {} is not a multiple of four", view.byte_offset)));
         }
         let end = view.byte_offset.saturating_add(view.byte_length);

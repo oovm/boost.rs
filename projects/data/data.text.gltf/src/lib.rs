@@ -179,6 +179,20 @@ mod tests {
     }
 
     #[test]
+    fn embedded_image_payload_can_start_between_geometry_boundaries() {
+        let mut document = triangle();
+        document.buffers[0].byte_length = 64;
+        document.buffer_views.push(BufferView::embedded(37, 12, None));
+        document.images.push(Image { buffer_view: Some(1), mime_type: Some("image/png".into()), ..Image::default() });
+        document.validate().expect("opaque embedded image at offset 37");
+        document.buffer_views[1].target = Some(buffer_target::ARRAY_BUFFER);
+        assert!(document.validate().is_err());
+        document.buffer_views[1].target = None;
+        document.accessors[0].buffer_view = Some(1);
+        assert!(document.validate().is_err());
+    }
+
+    #[test]
     fn unlit_defaults_and_static_matrix_are_not_lost() {
         let text = r#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1]}],"materials":[{"extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{}}]}"#;
         let mut doc = Document::from_json_str(text).unwrap();
