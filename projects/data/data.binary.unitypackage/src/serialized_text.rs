@@ -2,7 +2,7 @@
 //! material and animation records. The indentation and Unity document class
 //! are part of this subset; unrelated fields are never interpreted as bindings.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use data_binary_asset::{AssetCode, AssetError};
 
@@ -12,6 +12,52 @@ fn bad(message: impl Into<String>) -> AssetError {
 
 fn text(bytes: &[u8]) -> Result<&str, AssetError> {
     Ok(std::str::from_utf8(bytes).map_err(|_| bad("Unity text record is not UTF-8"))?.trim_start_matches('\u{feff}'))
+}
+
+fn scalar(s: &str) -> Result<Cow<'_, str>, AssetError> {
+    if let Some(s) = s.strip_prefix('\'') {
+        let end = s.strip_suffix('\'').ok_or_else(|| bad("unclosed Unity quoted scalar"))?;
+        return Ok(Cow::Owned(end.replace("''", "'")));
+    }
+    let Some(s) = s.strip_prefix('"')
+    else {
+        return Ok(Cow::Borrowed(s));
+    };
+    let s = s.strip_suffix('"').ok_or_else(|| bad("unclosed Unity quoted scalar"))?;
+    if !s.contains('\\') {
+        return Ok(Cow::Borrowed(s));
+    }
+    let mut result = String::new();
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            result.push(ch);
+            continue;
+        }
+        let ch = match chars.next() {
+            Some('"') => '"',
+            Some('\\') => '\\',
+            Some('/') => '/',
+            Some('n') => '\n',
+            Some('r') => '\r',
+            Some('t') => '\t',
+            Some(kind @ ('x' | 'u' | 'U')) => {
+                let length = match kind {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let mut code = 0;
+                for _ in 0..length {
+                    code = code * 16 + chars.next().and_then(|c| c.to_digit(16)).ok_or_else(|| bad("invalid Unity Unicode escape"))?;
+                }
+                char::from_u32(code).ok_or_else(|| bad("invalid Unity Unicode scalar"))?
+            }
+            _ => return Err(bad("unsupported Unity scalar escape")),
+        };
+        result.push(ch);
+    }
+    Ok(Cow::Owned(result))
 }
 
 fn block<'a>(source: &'a str, key: &str, indent: usize) -> Option<&'a str> {
@@ -220,9 +266,9 @@ pub fn material(bytes: &[u8]) -> Result<UnityMaterial<'_>, AssetError> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoseBinding<'a> {
     /// Path relative to the Animator root.
-    pub path: &'a str,
+    pub path: Cow<'a, str>,
     /// Exact source blend shape name.
-    pub morph: &'a str,
+    pub morph: Cow<'a, str>,
     /// Source weight as a percentage.
     pub percent: f32,
 }
@@ -231,7 +277,7 @@ pub struct PoseBinding<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FacialPose<'a> {
     /// Serialized clip name.
-    pub name: &'a str,
+    pub name: Cow<'a, str>,
     /// Artist's exact shape weights, including explicit zeroes.
     pub bindings: Vec<PoseBinding<'a>>,
 }
@@ -240,7 +286,10 @@ pub struct FacialPose<'a> {
 /// including time-varying keys, skeletal, object, and mixed clips.
 pub fn facial_pose(bytes: &[u8]) -> Result<Option<FacialPose<'_>>, AssetError> {
     let src = record(bytes, "!u!74 &", "AnimationClip:")?;
-    let name = field(src, "m_Name:", 2).filter(|s| !s.is_empty()).ok_or_else(|| bad("missing animation clip name"))?;
+    let name = scalar(field(src, "m_Name:", 2).ok_or_else(|| bad("missing animation clip name"))?)?;
+    if name.is_empty() {
+        return Err(bad("empty animation clip name"));
+    }
     for key in [
         "m_RotationCurves:",
         "m_CompressedRotationCurves:",
@@ -267,11 +316,19 @@ pub fn facial_pose(bytes: &[u8]) -> Result<Option<FacialPose<'_>>, AssetError> {
         if field(curve, "classID:", 4) != Some("137") || field(curve, "script:", 4) != Some("{fileID: 0}") {
             return Ok(None);
         }
-        let Some(morph) = field(curve, "attribute:", 4).and_then(|v| v.strip_prefix("blendShape.")).filter(|v| !v.is_empty())
-        else {
+        let attribute = scalar(field(curve, "attribute:", 4).ok_or_else(|| bad("missing animation attribute"))?)?;
+        let prefix = "blendShape.";
+        if !attribute.starts_with(prefix) || attribute.len() == prefix.len() {
             return Ok(None);
+        }
+        let morph = match attribute {
+            Cow::Borrowed(v) => Cow::Borrowed(&v[prefix.len()..]),
+            Cow::Owned(mut v) => {
+                v.drain(..prefix.len());
+                Cow::Owned(v)
+            }
         };
-        let path = field(curve, "path:", 4).ok_or_else(|| bad("missing blend shape path"))?;
+        let path = scalar(field(curve, "path:", 4).ok_or_else(|| bad("missing blend shape path"))?)?;
         let Some(keys) = block(curve, "m_Curve:", 6)
         else {
             return Ok(None);
@@ -289,4 +346,48 @@ pub fn facial_pose(bytes: &[u8]) -> Result<Option<FacialPose<'_>>, AssetError> {
         bindings.push(PoseBinding { path, morph, percent });
     }
     Ok((!bindings.is_empty()).then_some(FacialPose { name, bindings }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn face_pose_preserves_zero_weight_and_decodes_quoted_name_in_crlf() {
+        let clip = r#"%YAML 1.1
+--- !u!74 &7400000
+AnimationClip:
+  m_Name: "Two weights"
+  m_RotationCurves: []
+  m_FloatCurves:
+  - curve:
+      m_Curve:
+      - serializedVersion: 3
+        time: 0
+        value: 0
+    attribute: "blendShape.eye_\u25C7"
+    path: Body
+    classID: 137
+    script: {fileID: 0}
+  - curve:
+      m_Curve:
+      - serializedVersion: 3
+        time: 0
+        value: 75
+    attribute: lip
+    path: Body
+    classID: 137
+    script: {fileID: 0}
+  m_AnimationClipSettings:
+    m_StopTime: 0
+  m_Events: []
+"#;
+        assert!(facial_pose(clip.as_bytes()).unwrap().is_none(), "mixed clips are not partially applied");
+        let clip = clip.replace("attribute: lip", "attribute: blendShape.lip").replace('\n', "\r\n");
+        let pose = facial_pose(clip.as_bytes()).unwrap().unwrap();
+        assert_eq!(pose.name, "Two weights");
+        assert_eq!(pose.bindings[0].morph, "eye_◇");
+        assert_eq!(pose.bindings[0].percent, 0.0);
+        assert_eq!(pose.bindings[1].percent, 75.0);
+    }
 }
