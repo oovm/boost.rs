@@ -816,7 +816,7 @@ impl Render {
             if let Some((map, color, strength, mode)) = slot.and_then(|slot| slot.emission.as_ref()) {
                 if let Some(uv) = fragment.uv {
                     let texel = sample_map_base_linear(Some(map), uv, fragment.uv_derivative).unwrap_or([0.0; 4]);
-                    let emission = std::array::from_fn(|axis| texel[axis] * color[axis] * *strength);
+                    let emission: [f32; 3] = std::array::from_fn(|axis| texel[axis] * color[axis] * *strength);
                     for axis in 0..3 {
                         rgb[axis] = match mode {
                             media_mesh::EmissionMode::Add => rgb[axis] + emission[axis],
