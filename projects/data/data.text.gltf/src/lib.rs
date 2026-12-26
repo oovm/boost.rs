@@ -49,7 +49,7 @@ mod validate;
 
 pub use document::{
     Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
-    BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
+    BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
     Sampler, Scene, Skin, SparseAccessor, Texture, TextureInfo, TextureTransform,
 };
 pub use error::Error;
@@ -156,6 +156,27 @@ impl Document {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn mtoon_projection_keeps_unrendered_properties_in_gltf_json() {
+        let source = r#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"VRMC_materials_mtoon":{
+            "specVersion":"1.0","shadingShiftFactor":-0.2,"outlineWidthMode":"worldCoordinates",
+            "outlineWidthFactor":0.01}}}]}"#;
+        let doc = Document::from_json_str(source).unwrap();
+        let payload = doc.materials[0].mtoon.as_ref().unwrap();
+        let shade = payload.shading().unwrap();
+        assert_eq!((shade.shade_color, shade.shift, shade.toony), ([0.0; 3], -0.2, 0.9));
+        let saved = doc.to_json_string().unwrap();
+        assert!(saved.contains("worldCoordinates") && saved.contains("outlineWidthFactor"));
+        let reopened = Document::from_json_str(&saved).unwrap();
+        assert!(reopened.materials[0].mtoon.as_ref().unwrap().has_property("outlineWidthMode"));
+        let wrong_version = source.replace("1.0", "3.0");
+        assert!(Document::from_json_str(&wrong_version).unwrap().materials[0].mtoon.as_ref().unwrap().shading().is_none());
+        let invalid = source.replace("-0.2", "false");
+        assert!(Document::from_json_str(&invalid).is_err());
+        let dangling = source.replace("\"outlineWidthFactor\":0.01", "\"shadingShiftTexture\":{\"index\":1}");
+        assert!(Document::from_json_str(&dangling).unwrap().validate().unwrap_err().to_string().contains("MToon shift"));
+    }
 
     /// A triangle with its positions in buffer view zero.
     fn triangle() -> Document {

@@ -775,6 +775,7 @@ impl Render {
     /// shares the material pass's surface resolver (factor times the sRGB
     /// decoded base map). A source ramp replaces the built-in bands and rim;
     /// an opaque sphere map contributes colour in camera normal coordinates.
+    /// MToon slots use their own directional shading and omit the generic ink.
     /// Neither layer changes visibility.
     #[must_use]
     pub fn toon(&self, document: &MeshDocument, options: &Shade) -> Vec<u8> {
@@ -791,12 +792,20 @@ impl Render {
         let camera_basis = self.camera.basis();
         let shade_fragment = |fragment: &MaterialFragment| {
             let (base, _) = resolve_base(fragment, surfaces, maps);
+            let slot = maps.get(fragment.material as usize);
+            if let Some(mtoon) = slot.and_then(|slot| slot.mtoon.as_ref()) {
+                let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), camera_basis);
+                let mut rgb = shade_mtoon(fragment, mtoon, base, dot3(normal, light));
+                if let Some(layer) = slot.and_then(|slot| slot.emission.as_ref()) {
+                    apply_emission(&mut rgb, base, fragment, layer);
+                }
+                return rgb;
+            }
             let normal = fragment.normal;
             let facing = dot3(normal, light).max(0.0);
             let band = if facing > 0.6 { 1.0 } else if facing > 0.24 { 0.84 } else { 0.66 };
             let rim = (1.0 - dot3(normal, view).abs()).powi(3) * 0.18;
             let intensity = (band + rim).clamp(0.0, 1.12);
-            let slot = maps.get(fragment.material as usize);
             let ramp = slot.and_then(|slot| slot.toon_ramp.as_ref()).map(|map| {
                 let v = (0.5 - 0.5 * dot3(normal, light)).clamp(0.0, 1.0);
                 sample_toon_layer(map, [0.0, v])
@@ -847,7 +856,9 @@ impl Render {
             for x in 0..width {
                 let index = y * width + x;
                 let id = self.object_ids[index];
-                if id == NO_OBJECT {
+                // MToon outlines are authored separately from surface lighting.
+                // The viewport's generic ink cannot represent those outlines.
+                if id == NO_OBJECT || maps.get(self.materials[index] as usize).is_some_and(|slot| slot.mtoon.is_some()) {
                     continue;
                 }
                 let edge = (x > 0 && self.object_ids[index - 1] != id) || (y > 0 && self.object_ids[index - width] != id);
@@ -2115,6 +2126,36 @@ fn resolve_base(fragment: &MaterialFragment, surfaces: &[EffectiveSurface], maps
     (base, alpha)
 }
 
+fn shade_mtoon(fragment: &MaterialFragment, maps: &MtoonMaps, base: [f32; 3], ndotl: f32) -> [f32; 3] {
+    let inputs = maps.inputs;
+    let shift = fragment.uv.and_then(|uv| sample_map_linear(maps.shift.as_ref(), uv, fragment.uv_derivative))
+        .map_or(0.0, |texel| texel[0]);
+    let x = ndotl + inputs.shift + shift * inputs.shift_scale;
+    let feather = 1.0 - inputs.toony;
+    let lit = if feather == 0.0 { if x >= 0.0 { 1.0 } else { 0.0 } } else { ((x + feather) / (2.0 * feather)).clamp(0.0, 1.0) };
+    let shade = fragment.uv.and_then(|uv| sample_map_base_linear(maps.shade.as_ref(), uv, fragment.uv_derivative))
+        .unwrap_or([1.0; 4]);
+    std::array::from_fn(|axis| inputs.shade_color[axis] * shade[axis] * (1.0 - lit) + base[axis] * lit)
+}
+
+fn surface_normal(fragment: &MaterialFragment, map: Option<&MipSet>, camera_basis: Option<Affine3>) -> Vec3 {
+    let mut normal = fragment.normal;
+    if let Some(texel) = fragment.uv.and_then(|uv| sample_map_linear(map, uv, fragment.uv_derivative)) {
+        let tangent = camera_basis.map_or(fragment.tangent, |basis| add3(add3(scale3(basis.m.x, fragment.tangent[0]), scale3(basis.m.y, fragment.tangent[1])), scale3(basis.m.z, fragment.tangent[2])));
+        if length3(tangent) > 1e-6
+            && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
+        {
+            let along_v = cross3(normal, along_u);
+            let tilted = add3(
+                add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
+                scale3(normal, texel[2] * 2.0 - 1.0),
+            );
+            normal = normalize3(tilted).unwrap_or(normal);
+        }
+    }
+    normal
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shade_material_fragment(
     fragment: &MaterialFragment,
@@ -2127,28 +2168,7 @@ fn shade_material_fragment(
 ) -> ([f32; 3], f32) {
     let slot = maps.get(fragment.material as usize);
     let (base, alpha) = resolve_base(fragment, surfaces, maps);
-    let mut normal = fragment.normal;
-    if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.normal.as_ref()))
-        && let Some(texel) = sample_map_linear(Some(map), uv, fragment.uv_derivative)
-    {
-        let tangent = match camera.basis() {
-            Some(basis) => add3(
-                add3(scale3(basis.m.x, fragment.tangent[0]), scale3(basis.m.y, fragment.tangent[1])),
-                scale3(basis.m.z, fragment.tangent[2]),
-            ),
-            None => fragment.tangent,
-        };
-        if length3(tangent) > 1e-6
-            && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
-        {
-            let along_v = cross3(normal, along_u);
-            let tilted = add3(
-                add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
-                scale3(normal, texel[2] * 2.0 - 1.0),
-            );
-            normal = normalize3(tilted).unwrap_or(normal);
-        }
-    }
+    let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), camera.basis());
     let facing = dot3(normal, light).max(0.0);
     let intensity = ambient + (1.0 - ambient) * facing;
     let mut rgb = [base[0] * intensity, base[1] * intensity, base[2] * intensity];
@@ -2192,7 +2212,7 @@ fn apply_emission(rgb: &mut [f32; 3], base: [f32; 3], fragment: &MaterialFragmen
     }
 }
 
-/// Decoded maps of one material slot, in the three usages a document names.
+/// Decoded maps of one material slot.
 /// Each map carries its own mip pyramid so minification can pick a coarse level.
 #[derive(Clone, Debug, Default)]
 struct SlotMaps {
@@ -2202,6 +2222,14 @@ struct SlotMaps {
     toon_ramp: Option<MipSet>,
     sphere: Option<(MipSet, media_mesh::SphereBlend)>,
     emission: Option<EmissionMaps>,
+    mtoon: Option<MtoonMaps>,
+}
+
+#[derive(Clone, Debug)]
+struct MtoonMaps {
+    inputs: media_mesh::MtoonShading,
+    shade: Option<MipSet>,
+    shift: Option<MipSet>,
 }
 
 #[derive(Clone, Debug)]
@@ -2241,7 +2269,12 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
             }
             Some(EmissionMaps { texture, mask, color: layer.color, strength: layer.strength, mode: layer.mode })
         });
-        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission });
+        let mtoon = slot_def.mtoon.map(|inputs| MtoonMaps {
+            inputs,
+            shade: decode_map_with(document, inputs.shade_texture, cache, ColorInterpretation::Srgb, false).0,
+            shift: decode_map_with(document, inputs.shift_texture, cache, ColorInterpretation::Linear, false).0,
+        });
+        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission, mtoon });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::MetallicRoughness, status: mr_status });
@@ -2257,6 +2290,20 @@ fn decode_map(
     cache: &mut TextureCache,
     usage: TextureUsage,
 ) -> (Option<MipSet>, TextureStatus) {
+    let interpretation = match usage {
+        TextureUsage::Base => ColorInterpretation::Srgb,
+        TextureUsage::Normal | TextureUsage::MetallicRoughness => ColorInterpretation::Linear,
+    };
+    decode_map_with(document, index, cache, interpretation, usage == TextureUsage::Base)
+}
+
+fn decode_map_with(
+    document: &MeshDocument,
+    index: Option<u16>,
+    cache: &mut TextureCache,
+    interpretation: ColorInterpretation,
+    bleed_alpha: bool,
+) -> (Option<MipSet>, TextureStatus) {
     let Some(index) = index
     else {
         return (None, TextureStatus::Unbound);
@@ -2264,10 +2311,6 @@ fn decode_map(
     let Some(texture) = document.textures().get(index as usize)
     else {
         return (None, TextureStatus::Missing);
-    };
-    let interpretation = match usage {
-        TextureUsage::Base => ColorInterpretation::Srgb,
-        TextureUsage::Normal | TextureUsage::MetallicRoughness => ColorInterpretation::Linear,
     };
     let key = TextureKey {
         resource: texture.name.clone(),
@@ -2284,7 +2327,7 @@ fn decode_map(
             }
             // Colour edges bleed the opaque colour into transparent texels so a
             // clamped or filtered boundary does not pull a black/white fringe.
-            if usage == TextureUsage::Base {
+            if bleed_alpha {
                 bitmap.bleed_transparent(1);
             }
             let mips = MipSet::from_bitmap(bitmap, interpretation);
@@ -2298,6 +2341,44 @@ fn decode_map(
 mod tests {
     use super::*;
     use media_mesh::{FaceId, Mesh};
+
+    #[test]
+    fn mtoon_shade_is_independent_of_base_and_alpha_and_shift_is_linear() {
+        let mut doc = uv_plane();
+        let shade_png = data_binary_png::encode_png(1, 1, &[0, 128, 0, 255]).unwrap();
+        let shift_png = data_binary_png::encode_png(1, 1, &[128, 0, 255, 255]).unwrap();
+        let shade = doc.add_texture("shade.png", "image/png", shade_png).unwrap();
+        let shift = doc.add_texture("shift.png", "image/png", shift_png).unwrap();
+        doc.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.75])).unwrap();
+        doc.set_material_surface(0, MaterialAlphaMode::Mask, 0.5, false).unwrap();
+        let fallback = doc.clone();
+        doc.set_material_mtoon(0, Some(media_mesh::MtoonShading {
+            shade_color: [0.0, 1.0, 0.0], shade_texture: Some(shade),
+            shift: -64.0 / 255.0, shift_texture: Some(shift), shift_scale: 0.5, toony: 0.5,
+        })).unwrap();
+        let saved = doc.to_json().unwrap();
+        let doc = MeshDocument::from_json(&saved).unwrap();
+        let cam = Camera::orthographic([0.0, 0.0, 100.0], [0.0; 3], [0.0, 1.0, 0.0], 25.0).unwrap();
+        let draw = |doc: &MeshDocument| render_document(doc, &cam, 64, 64).unwrap();
+        let frame = draw(&doc);
+        let original = draw(&fallback);
+        assert_eq!(frame.object_ids, original.object_ids);
+        assert_eq!(frame.depth_mm, original.depth_mm);
+        let center = 4 * (32 * 64 + 32);
+        let pixel = |light| {
+            let image = frame.toon(&doc, &Shade { light, ..Shade::default() });
+            <[u8; 4]>::try_from(&image[center..center + 4]).unwrap()
+        };
+        assert_eq!(pixel([0.6, 0.0, -0.8]), [0, 128, 0, 255]);
+        assert_eq!(pixel([0.6, 0.0, 0.8]), [255, 0, 0, 255]);
+        // 128/255 linear red * 0.5 cancels -64/255; the light is at the midpoint.
+        // The sRGB shade channel 128 becomes ~0.216 linear and then contributes half.
+        let mid = pixel([1.0, 0.0, 0.0]);
+        assert!((mid[0].abs_diff(188) <= 1) && (mid[1].abs_diff(92) <= 1), "{mid:?}");
+        let mut masked = doc;
+        masked.set_material_base_factor(0, Some([1.0, 0.0, 0.0, 0.25])).unwrap();
+        assert_eq!(draw(&masked).object_ids[32 * 64 + 32], NO_OBJECT);
+    }
 
     /// A twenty-millimetre quad filling the frame, with an explicit atlas.
     fn uv_plane() -> MeshDocument {
@@ -2494,7 +2575,7 @@ mod tests {
             doc.add_clip(media_mesh::ClipRecord {
                 name: name.into(), length: 1, loop_mode: Default::default(), window: None,
                 tracks: vec![], translations: vec![], objects: vec![], morphs: vec![], fbx_motion: None, vmd_motion: None,
-                material_poses: vec![media_mesh::MaterialPose { slot: 0, base_color: None, emission_color: None, uv_transform: Some(uv(offset)) }],
+                material_poses: vec![media_mesh::MaterialPose { slot: 0, base_color: None, emission_color: None, shade_color: None, uv_transform: Some(uv(offset)) }],
             }).unwrap();
         }
         let project = MeshDocument::from_json(&doc.to_json().unwrap()).unwrap();

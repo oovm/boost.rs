@@ -169,6 +169,40 @@ impl MaterialUvTransform {
     }
 }
 
+/// The MToon directional shade model, separate from alpha and the base layer.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MtoonShading {
+    pub shade_color: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade_texture: Option<u16>,
+    pub shift: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_texture: Option<u16>,
+    pub shift_scale: f32,
+    pub toony: f32,
+}
+
+impl MtoonShading {
+    pub(crate) fn textures(self) -> impl Iterator<Item = u16> {
+        [self.shade_texture, self.shift_texture].into_iter().flatten()
+    }
+
+    fn validate(self, textures: &[Texture]) -> Result<(), Error> {
+        for id in self.textures() {
+            if textures.get(usize::from(id)).is_none() {
+                return Err(Error::invalid_input(format!("MToon names missing texture {id}")));
+            }
+        }
+        if !self.shade_color.into_iter().all(|v| (0.0..=1.0).contains(&v))
+            || !self.shift.is_finite() || !self.shift_scale.is_finite() || !(0.0..=1.0).contains(&self.toony)
+        {
+            return Err(Error::invalid_input("invalid MToon shading factors"));
+        }
+        Ok(())
+    }
+}
+
 /// A material a face refers to by slot index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -201,6 +235,8 @@ pub struct MaterialSlot {
     /// Optional source ramp and sphere colour layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toon_layers: Option<ToonLayers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtoon: Option<MtoonShading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emission: Option<EmissionLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,6 +407,7 @@ impl MeshDocument {
                 double_sided: false,
                 base_color_factor: None,
                 toon_layers: None,
+                mtoon: None,
                 emission: None,
                 uv_transform: None,
             }],
@@ -924,6 +961,7 @@ impl MeshDocument {
             double_sided: false,
             base_color_factor: None,
             toon_layers: None,
+            mtoon: None,
             emission: None,
             uv_transform: None,
         });
@@ -958,6 +996,17 @@ impl MeshDocument {
         let entry = self.materials.get_mut(usize::from(slot))
             .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?;
         entry.toon_layers = (layers != ToonLayers::default()).then_some(layers);
+        Ok(())
+    }
+
+    /// Assigns the directional MToon inputs for this material.
+    pub fn set_material_mtoon(&mut self, slot: u16, mtoon: Option<MtoonShading>) -> Result<(), Error> {
+        if let Some(shade) = mtoon {
+            shade.validate(&self.textures)?;
+        }
+        self.materials.get_mut(usize::from(slot))
+            .ok_or_else(|| Error::invalid_input(format!("material slot {slot} does not exist")))?
+            .mtoon = mtoon;
         Ok(())
     }
 
@@ -1097,8 +1146,10 @@ impl MeshDocument {
 
     fn validate_material_pose_slots(&self, poses: &[crate::MaterialPose]) -> Result<(), Error> {
         for pose in poses {
-            if self.materials.get(usize::from(pose.slot)).is_none() {
-                return Err(Error::invalid_input(format!("clip names missing material slot {}", pose.slot)));
+            let material = self.materials.get(usize::from(pose.slot))
+                .ok_or_else(|| Error::invalid_input(format!("clip names missing material slot {}", pose.slot)))?;
+            if pose.shade_color.is_some() && material.mtoon.is_none() {
+                return Err(Error::invalid_input(format!("clip names MToon shade colour on non-MToon slot {}", pose.slot)));
             }
         }
         Ok(())
@@ -1372,6 +1423,9 @@ impl MeshDocument {
                 && (!values.iter().all(|value| value.is_finite()) || values.iter().any(|value| *value < 0.0))
             {
                 return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", slot.name)));
+            }
+            if let Some(shade) = slot.mtoon {
+                shade.validate(&self.textures).map_err(|error| error.with_context("material", slot.name.clone()))?;
             }
             let toon = slot.toon_layers.unwrap_or_default();
             for (usage, texture) in [

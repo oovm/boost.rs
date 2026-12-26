@@ -208,13 +208,52 @@ pub enum AlphaMode {
     Blend,
 }
 
+/// A retained MToon extension payload. The typed projection is available for 1.0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mtoon {
+    pub(crate) raw: data_text_json::JsonValueNode,
+    pub(crate) shading: Option<MtoonShading>,
+}
+
+impl Mtoon {
+    /// Returns the supported shading inputs, or `None` for other versions.
+    pub fn shading(&self) -> Option<&MtoonShading> {
+        self.shading.as_ref()
+    }
+
+    /// Whether the source supplies this extension property.
+    pub fn has_property(&self, key: &str) -> bool {
+        match &self.raw {
+            data_text_json::JsonValueNode::Object(object) => object.get(key).is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// Direct lighting inputs from MToon 1.0, with the specification defaults applied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MtoonShading {
+    /// Linear RGB for the shaded side.
+    pub shade_color: [f32; 3],
+    /// sRGB RGB multiplier of the shade colour.
+    pub shade_texture: Option<TextureInfo>,
+    /// Offset added to the lighting dot product.
+    pub shift: f32,
+    /// Linear red channel offset map.
+    pub shift_texture: Option<TextureInfo>,
+    /// Multiplier of the shift texture.
+    pub shift_scale: f32,
+    /// Feather control, with one denoting a hard boundary.
+    pub toony: f32,
+}
+
 /// One material as `pbrMetallicRoughness` plus optional alpha and normal maps.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Material {
     /// The source declares KHR_materials_unlit.
     pub unlit: bool,
     /// VRM supplies a separate shading model even when its glTF fallback is unlit.
-    pub mtoon: bool,
+    pub mtoon: Option<Mtoon>,
     pub emissive_factor: Option<[f32; 3]>,
     pub emissive_texture: Option<TextureInfo>,
     pub emissive_strength: Option<f32>,

@@ -252,6 +252,12 @@ impl MeshDocument {
             if let Some(uv) = pose.uv_transform {
                 view.set_material_uv_transform(pose.slot, uv)?;
             }
+            if let Some(color) = pose.shade_color {
+                let mut shade = view.materials().get(usize::from(pose.slot)).and_then(|slot| slot.mtoon)
+                    .ok_or_else(|| Error::invalid_input(format!("clip names MToon shade colour on non-MToon slot {}", pose.slot)))?;
+                shade.shade_color = color;
+                view.set_material_mtoon(pose.slot, Some(shade))?;
+            }
             if let Some(color) = pose.emission_color {
                 let existing = view.materials().get(usize::from(pose.slot)).and_then(|slot| slot.emission);
                 let mut emission = existing.unwrap_or(crate::EmissionLayer {

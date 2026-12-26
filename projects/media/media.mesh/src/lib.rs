@@ -53,7 +53,7 @@ pub use field::{FieldBasis, FieldMask, FieldReport, GaussianField, Symmetry};
 pub use import::{ImportReport, import_glb, import_glb_with_resources, import_gltf, import_mqo, import_mqo_bytes, import_obj, import_obj_with_resources, import_stl};
 pub use document::{
     DOCUMENT_SCHEMA, Definition, DefinitionId, DocumentSummary, MaterialAlphaMode, MaterialSlot, MeshDocument, ModelInstanceRecord,
-    EmissionLayer, EmissionMode, MaterialUvTransform, ModelParamValue, ModelPortRecord, Object, ObjectId, SphereBlend, Texture, TextureUsage, ToonLayers,
+    EmissionLayer, EmissionMode, MaterialUvTransform, MtoonShading, ModelParamValue, ModelPortRecord, Object, ObjectId, SphereBlend, Texture, TextureUsage, ToonLayers,
 };
 pub use modifier::{MAX_SUBDIVISIONS, Modifier};
 pub use morph::{Morph, NormalOffset, VertexOffset};

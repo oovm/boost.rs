@@ -612,15 +612,58 @@ fn import_gltf_document(
         let normal = material.normal_texture.as_ref().map(|info| data_text_gltf::TextureInfo {
             index: info.index, tex_coord: info.tex_coord, transform: info.transform,
         });
-        if material.unlit {
-            warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring PBR lighting maps"));
-        } else {
+        let mtoon = material.mtoon.as_ref().and_then(data_text_gltf::Mtoon::shading);
+        if !material.unlit && mtoon.is_none() {
             assign(&pbr.metallic_roughness_texture, crate::TextureUsage::MetallicRoughness, "metallic-roughness")?;
+        }
+        if !material.unlit || mtoon.is_some() {
             assign(&normal, crate::TextureUsage::Normal, "normal")?;
         }
+        if material.unlit && mtoon.is_none() {
+            warnings.push(format!("{label}: material {index} uses KHR_materials_unlit; preview uses lit base colour, ignoring PBR lighting maps"));
+        }
+        if let Some(extension) = &material.mtoon {
+            if let Some(shade) = mtoon {
+                let mut bind = |info: Option<&data_text_gltf::TextureInfo>, usage: &str| {
+                    info.and_then(|info| {
+                        let texture = texture_slots.get(info.index).copied().flatten();
+                        if texture.is_none() {
+                            warnings.push(format!("{label}: material {index} {usage} texture is unavailable"));
+                        }
+                        texture
+                    })
+                };
+                document.set_material_mtoon(slot, Some(crate::MtoonShading {
+                    shade_color: shade.shade_color, shade_texture: bind(shade.shade_texture.as_ref(), "MToon shade"),
+                    shift: shade.shift, shift_texture: bind(shade.shift_texture.as_ref(), "MToon shift"),
+                    shift_scale: shade.shift_scale, toony: shade.toony,
+                }))?;
+                let unsupported = [
+                    ("giEqualizationFactor", "GI"),
+                    ("outlineWidthMode", "authored outlines"),
+                    ("parametricRimColorFactor", "parametric rim"),
+                    ("rimMultiplyTexture", "rim mask"),
+                    ("matcapTexture", "MatCap"),
+                    ("uvAnimationMaskTexture", "UV animation"),
+                    ("uvAnimationScrollXSpeedFactor", "UV animation"),
+                    ("uvAnimationScrollYSpeedFactor", "UV animation"),
+                    ("uvAnimationRotationSpeedFactor", "UV animation"),
+                    ("transparentWithZWrite", "transparent Z write"),
+                    ("renderQueueOffsetNumber", "render queue offset"),
+                ];
+                let omitted: std::collections::BTreeSet<_> = unsupported.into_iter()
+                    .filter_map(|(key, label)| extension.has_property(key).then_some(label)).collect();
+                if !omitted.is_empty() {
+                    warnings.push(format!("{label}: material {index} MToon properties not evaluated: {}",
+                        omitted.into_iter().collect::<Vec<_>>().join(", ")));
+                }
+            } else {
+                warnings.push(format!("{label}: material {index} has missing or unsupported MToon specVersion; using glTF preview"));
+            }
+        }
         // The MToon material uses emission even when its core glTF fallback is unlit.
-        let emission = (!material.unlit || material.mtoon).then_some(material.emissive_texture.as_ref()).flatten();
-        if material.unlit && !material.mtoon {
+        let emission = (!material.unlit || material.mtoon.is_some()).then_some(material.emissive_texture.as_ref()).flatten();
+        if material.unlit && material.mtoon.is_none() {
             unlit_materials.insert(index);
         } else {
             let color = material.emissive_factor.unwrap_or([0.0; 3]);
@@ -634,8 +677,9 @@ fn import_gltf_document(
             }
         }
         let maps = pbr.base_color_texture.iter().chain(emission)
-            .chain(pbr.metallic_roughness_texture.iter().filter(|_| !material.unlit))
-            .chain(normal.iter().filter(|_| !material.unlit));
+            .chain(pbr.metallic_roughness_texture.iter().filter(|_| !material.unlit && mtoon.is_none()))
+            .chain(normal.iter().filter(|_| !material.unlit || mtoon.is_some()))
+            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture)));
         let mut shared = None;
         for info in maps {
             let uv = info.transform.unwrap_or_default();

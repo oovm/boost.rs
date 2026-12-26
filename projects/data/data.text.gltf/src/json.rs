@@ -12,7 +12,7 @@ use data_text_json::ast::{JsonArray, JsonField, JsonNumber, JsonObject, JsonStri
 use crate::{
     document::{
         Accessor, AccessorKind, AlphaMode, Animation, AnimationChannel, AnimationPath, AnimationSampler, AnimationTarget, Asset, Buffer,
-        BufferView, Document, Image, Interpolation, Material, Mesh, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
+        BufferView, Document, Image, Interpolation, Material, Mesh, Mtoon, MtoonShading, Node, NormalTextureInfo, PbrMetallicRoughness, Primitive, PrimitiveMode,
         Sampler, Scene, Skin, Texture, TextureInfo, TextureTransform,
     },
     Error,
@@ -214,12 +214,17 @@ pub(crate) fn document_to_node(document: &Document) -> JsonValueNode {
     if document.materials.iter().any(|m| m.unlit) {
         extensions.push(json_string("KHR_materials_unlit"));
     }
+    if document.materials.iter().any(|m| m.mtoon.is_some()) {
+        extensions.push(json_string("VRMC_materials_mtoon"));
+    }
     if document.materials.iter().any(|m| m.emissive_strength.is_some()) {
         extensions.push(json_string("KHR_materials_emissive_strength"));
     }
     if document.materials.iter().any(|m| {
         let pbr = &m.pbr_metallic_roughness;
+        let mtoon = m.mtoon.as_ref().and_then(Mtoon::shading);
         pbr.base_color_texture.iter().chain(&pbr.metallic_roughness_texture).chain(&m.emissive_texture)
+            .chain(mtoon.into_iter().flat_map(|shade| shade.shade_texture.iter().chain(&shade.shift_texture)))
             .any(|info| info.transform.is_some()) || m.normal_texture.as_ref().is_some_and(|info| info.transform.is_some())
     }) {
         extensions.push(json_string("KHR_texture_transform"));
@@ -349,6 +354,9 @@ fn material_to_node(material: &Material) -> JsonValueNode {
     let mut extensions = Vec::new();
     if material.unlit {
         extensions.push(("KHR_materials_unlit", json_object::<String>(vec![])));
+    }
+    if let Some(mtoon) = &material.mtoon {
+        extensions.push(("VRMC_materials_mtoon", mtoon.raw.clone()));
     }
     if let Some(strength) = material.emissive_strength {
         extensions.push(("KHR_materials_emissive_strength", json_object(vec![("emissiveStrength", json_f32(strength))])));
@@ -721,6 +729,27 @@ fn primitive_from_node(value: &JsonValueNode) -> Result<Primitive, Error> {
     })
 }
 
+fn mtoon_from_node(value: &JsonValueNode) -> Result<Mtoon, Error> {
+    let context = "VRMC_materials_mtoon";
+    let object = parse_object(value, context)?;
+    let shading = if optional_string(object, "specVersion", context)?.as_deref() == Some("1.0") {
+        let shift_node = object.get("shadingShiftTexture");
+        let shift_scale = shift_node.map(|value| optional_f32(parse_object(value, "shadingShiftTexture")?, "scale", context))
+            .transpose()?.flatten().unwrap_or(1.0);
+        Some(MtoonShading {
+            shade_color: optional_f32_array(object, "shadeColorFactor", context)?.unwrap_or([0.0; 3]),
+            shade_texture: object.get("shadeMultiplyTexture").map(texture_info_from_node).transpose()?,
+            shift: optional_f32(object, "shadingShiftFactor", context)?.unwrap_or(0.0),
+            shift_texture: shift_node.map(texture_info_from_node).transpose()?,
+            shift_scale,
+            toony: optional_f32(object, "shadingToonyFactor", context)?.unwrap_or(0.9),
+        })
+    } else {
+        None
+    };
+    Ok(Mtoon { raw: value.clone(), shading })
+}
+
 fn material_from_node(value: &JsonValueNode) -> Result<Material, Error> {
     let object = parse_object(value, "materials[]")?;
     let extensions = object.get("extensions").map(|v| parse_object(v, "extensions")).transpose()?;
@@ -728,7 +757,7 @@ fn material_from_node(value: &JsonValueNode) -> Result<Material, Error> {
         .map(|v| parse_object(v, "KHR_materials_emissive_strength")).transpose()?;
     Ok(Material {
         unlit: extensions.is_some_and(|ext| ext.get("KHR_materials_unlit").is_some()),
-        mtoon: extensions.is_some_and(|ext| ext.get("VRMC_materials_mtoon").is_some()),
+        mtoon: extensions.and_then(|ext| ext.get("VRMC_materials_mtoon")).map(mtoon_from_node).transpose()?,
         emissive_factor: object.get("emissiveFactor").map(|v| parse_f32_array(v, "emissiveFactor")).transpose()?,
         emissive_texture: match optional_object(object, "emissiveTexture") {
             Some(value) => Some(texture_info_from_node(value)?),

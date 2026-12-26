@@ -448,6 +448,7 @@ fn affected_objects(
                 let uses = [material.texture, material.normal_texture, material.metallic_roughness_texture]
                     .into_iter()
                     .flatten()
+                    .chain(material.mtoon.into_iter().flat_map(crate::MtoonShading::textures))
                     .any(|texture| touched_textures.contains(&u32::from(texture)));
                 if uses {
                     slots.insert(slot as u32);

@@ -147,13 +147,16 @@ pub struct MaterialPose {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emission_color: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv_transform: Option<crate::MaterialUvTransform>,
 }
 
 impl MaterialPose {
     pub(crate) fn validate(self) -> Result<(), Error> {
-        if (self.base_color.is_none() && self.emission_color.is_none() && self.uv_transform.is_none())
+        if (self.base_color.is_none() && self.emission_color.is_none() && self.shade_color.is_none() && self.uv_transform.is_none())
             || self.base_color.into_iter().flatten().chain(self.emission_color.into_iter().flatten())
+                .chain(self.shade_color.into_iter().flatten())
                 .any(|value| !(0.0..=1.0).contains(&value))
             || self.uv_transform.is_some_and(|value| !value.is_finite())
         {

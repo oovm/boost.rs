@@ -140,6 +140,9 @@ pub struct ExchangeDocument {
 /// colour that is not a recognised hex form, or a face with fewer than three
 /// corners.
 pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<ExchangeDocument, Error> {
+    if document.materials().iter().any(|slot| slot.mtoon.is_some()) {
+        return Err(Error::unsupported("binary glTF export cannot preserve MToon materials"));
+    }
     if document.materials().iter().any(|slot| slot.toon_layers.is_some()
         || slot.emission.is_some_and(|layer| layer.mask.is_some() || layer.mode != crate::EmissionMode::GltfAdd))
     {
