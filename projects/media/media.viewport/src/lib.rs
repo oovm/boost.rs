@@ -814,22 +814,7 @@ impl Render {
             }
             let mut rgb = std::array::from_fn(|axis| rgb[axis] * ramp.map_or(intensity, |texel| texel[axis]));
             if let Some(layer) = slot.and_then(|slot| slot.emission.as_ref()) {
-                let sample = |map: &Option<MipSet>| match map {
-                    None => [1.0; 4],
-                    Some(map) => fragment.uv.and_then(|uv| sample_map_base_linear(Some(map), uv, fragment.uv_derivative)).unwrap_or([0.0; 4]),
-                };
-                let texel = sample(&layer.texture);
-                let mask = sample(&layer.mask);
-                for axis in 0..3 {
-                    let emission = texel[axis] * texel[3] * mask[axis] * mask[3] * layer.color[axis] * layer.strength;
-                    rgb[axis] = match layer.mode {
-                        media_mesh::EmissionMode::Add => rgb[axis] + emission,
-                        media_mesh::EmissionMode::Replace => emission,
-                        media_mesh::EmissionMode::Multiply => rgb[axis] * emission,
-                        media_mesh::EmissionMode::Relight => rgb[axis] * (1.0 - emission).max(0.0) + base[axis] * emission,
-                        media_mesh::EmissionMode::Subtract => (rgb[axis] - emission).max(0.0),
-                    };
-                }
+                apply_emission(&mut rgb, base, fragment, layer);
             }
             rgb
         };
@@ -2180,7 +2165,31 @@ fn shade_material_fragment(
             rgb[axis] = albedo + specular * tint;
         }
     }
+    if let Some(layer) = slot.and_then(|slot| slot.emission.as_ref()).filter(|layer| layer.mode == media_mesh::EmissionMode::GltfAdd) {
+        apply_emission(&mut rgb, base, fragment, layer);
+    }
     (rgb, alpha)
+}
+
+fn apply_emission(rgb: &mut [f32; 3], base: [f32; 3], fragment: &MaterialFragment, layer: &EmissionMaps) {
+    use media_mesh::EmissionMode;
+    let sample = |map: &Option<MipSet>| match map {
+        None => [1.0; 4],
+        Some(map) => fragment.uv.and_then(|uv| sample_map_base_linear(Some(map), uv, fragment.uv_derivative)).unwrap_or([0.0; 4]),
+    };
+    let texel = sample(&layer.texture);
+    let mask = sample(&layer.mask);
+    for axis in 0..3 {
+        let alpha = if layer.mode == EmissionMode::GltfAdd { 1.0 } else { texel[3] };
+        let emission = texel[axis] * alpha * mask[axis] * mask[3] * layer.color[axis] * layer.strength;
+        rgb[axis] = match layer.mode {
+            EmissionMode::Add | EmissionMode::GltfAdd => rgb[axis] + emission,
+            EmissionMode::Replace => emission,
+            EmissionMode::Multiply => rgb[axis] * emission,
+            EmissionMode::Relight => rgb[axis] * (1.0 - emission).max(0.0) + base[axis] * emission,
+            EmissionMode::Subtract => (rgb[axis] - emission).max(0.0),
+        };
+    }
 }
 
 /// Decoded maps of one material slot, in the three usages a document names.
@@ -2498,6 +2507,19 @@ mod tests {
         assert_eq!(ortho_review(&project, vec![Pass::ObjectId]), ortho_review(&blue, vec![Pass::ObjectId]));
         assert_ne!(ortho_review(&project, vec![Pass::ObjectId]), ortho_review(&hidden, vec![Pass::ObjectId]));
         assert_eq!(project.to_json().unwrap(), doc.to_json().unwrap());
+    }
+
+    #[test]
+    fn gltf_emission_reads_rgb_even_at_zero_emissive_alpha() {
+        let mut doc = uv_plane();
+        doc.set_material_base_factor(0, Some([0.0, 0.0, 0.0, 1.0])).unwrap();
+        let texture = doc.add_texture("emission", "image/png", encode_png(1, 1, &[0, 255, 0, 0]).unwrap()).unwrap();
+        doc.set_material_emission(0, Some(media_mesh::EmissionLayer {
+            texture: Some(texture), mask: None, color: [1.0; 3], strength: 0.5, mode: media_mesh::EmissionMode::GltfAdd,
+        })).unwrap();
+        for pass in [Pass::Material, Pass::Toon] {
+            assert_eq!(center_pixel(&ortho_review(&doc, vec![pass])), [0, 188, 0]);
+        }
     }
 
     #[test]

@@ -126,6 +126,8 @@ pub struct ToonLayers {
 #[serde(rename_all = "camelCase")]
 pub enum EmissionMode {
     Add,
+    /// Linear glTF emission: the emissive map's alpha is not read.
+    GltfAdd,
     Replace,
     Multiply,
     /// Use the mask to blend the lit surface towards its unlit base colour.

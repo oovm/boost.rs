@@ -141,9 +141,9 @@ pub struct ExchangeDocument {
 /// corners.
 pub fn export_document(document: &MeshDocument, options: &BinaryGltfExportOptions) -> Result<ExchangeDocument, Error> {
     if document.materials().iter().any(|slot| slot.toon_layers.is_some()
-        || slot.emission.is_some_and(|layer| layer.mask.is_some() || layer.mode != crate::EmissionMode::Add))
+        || slot.emission.is_some_and(|layer| layer.mask.is_some() || layer.mode != crate::EmissionMode::GltfAdd))
     {
-        return Err(Error::unsupported("binary glTF cannot represent source Toon or masked/non-additive emission layers"));
+        return Err(Error::unsupported("binary glTF cannot represent source Toon or non-glTF emission layers"));
     }
     let mut builder = Builder::default();
     let mut exported: BTreeMap<(u32, Vec<(u16, u16)>), usize> = BTreeMap::new();
@@ -1242,6 +1242,35 @@ mod tests {
         let (json, _) = parse(&glb);
         assert!(json["materials"][0].get("alphaMode").is_none(), "opaque default is omitted");
         assert!(json["materials"][0].get("alphaCutoff").is_none());
+    }
+
+    #[test]
+    fn gltf_emissive_texture_and_shared_uv_transform_round_trip() {
+        let (mut document, definition) = boxed_document();
+        let mesh = &mut document.definitions.iter_mut().find(|entry| entry.id == definition).unwrap().mesh;
+        let corners: Vec<_> = mesh.faces().flat_map(|face| (0..face.len()).map(move |corner| (face.id, corner))).collect();
+        for (face, corner) in corners {
+            mesh.set_corner_uv(face, corner, [0.25, 0.5]).unwrap();
+        }
+        let texels = data_binary_png::encode_png(1, 1, &[8, 127, 15, 0]).unwrap();
+        let texture = document.add_texture("emission", "image/png", texels).unwrap();
+        let uv = crate::MaterialUvTransform::from_top_left([0.25, 0.5], [0.125, 0.25]);
+        document.set_material_uv_transform(0, uv).unwrap();
+        document.set_material_emission(0, Some(crate::EmissionLayer {
+            texture: Some(texture), mask: None, color: [0.125, 0.5, 1.0], strength: 2.0, mode: crate::EmissionMode::GltfAdd,
+        })).unwrap();
+        let glb = write_binary_gltf(&document, &BinaryGltfExportOptions::default()).unwrap();
+        let (json, _) = parse(&glb);
+        let material = &json["materials"][0];
+        assert_eq!(material["emissiveFactor"], json!([0.125, 0.5, 1.0]));
+        assert_eq!(material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"], json!(2.0));
+        let encoded = &material["emissiveTexture"]["extensions"]["KHR_texture_transform"];
+        assert_eq!(encoded["offset"], json!([0.125, 0.25]));
+        assert_eq!(encoded["scale"], json!([0.25, 0.5]));
+        let (restored, _) = crate::import::import_glb(&glb).unwrap();
+        let restored = restored.materials().iter().find(|slot| slot.emission.is_some()).unwrap();
+        assert_eq!(restored.uv_transform, Some(uv));
+        assert_eq!(restored.emission, document.materials()[0].emission);
     }
 
     #[test]

@@ -255,7 +255,7 @@ impl MeshDocument {
             if let Some(color) = pose.emission_color {
                 let existing = view.materials().get(usize::from(pose.slot)).and_then(|slot| slot.emission);
                 let mut emission = existing.unwrap_or(crate::EmissionLayer {
-                    texture: None, mask: None, color, strength: 1.0, mode: crate::EmissionMode::Add,
+                    texture: None, mask: None, color, strength: 1.0, mode: crate::EmissionMode::GltfAdd,
                 });
                 emission.color = color;
                 view.set_material_emission(pose.slot, Some(emission))?;

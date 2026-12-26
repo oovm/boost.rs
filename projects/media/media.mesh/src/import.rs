@@ -629,7 +629,7 @@ fn import_gltf_document(
                 warnings.push(format!("{label}: material {index} emission names a texture with no embedded PNG"));
             } else if color != [0.0; 3] || texture.is_some() || material.emissive_strength.is_some() {
                 document.set_material_emission(slot, Some(crate::EmissionLayer {
-                    texture, mask: None, color, strength: material.emissive_strength.unwrap_or(1.0), mode: crate::EmissionMode::Add,
+                    texture, mask: None, color, strength: material.emissive_strength.unwrap_or(1.0), mode: crate::EmissionMode::GltfAdd,
                 }))?;
             }
         }
