@@ -1214,6 +1214,9 @@ fn import_mesh(
         if indices.len() % 3 != 0 {
             return Err(Error::invalid_input(format!("glb: mesh {mesh_index} primitive {primitive_index} index count is not a multiple of three")));
         }
+        if primitive.attributes.contains_key("TEXCOORD_1") {
+            warnings.push(format!("glb: mesh {mesh_index} primitive {primitive_index} TEXCOORD_1 is not projected into the editable mesh"));
+        }
         let uvs = match primitive.attributes.get("TEXCOORD_0") {
             Some(&accessor) => {
                 let values = accessor_floats(document, buffers, accessor)?;

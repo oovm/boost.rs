@@ -13,10 +13,11 @@ use crate::{
 
 /// Attribute names this model understands, with the element type and component
 /// types each one allows.
-const ATTRIBUTES: [(&str, AccessorKind, &[u32]); 5] = [
+const ATTRIBUTES: [(&str, AccessorKind, &[u32]); 6] = [
     ("POSITION", AccessorKind::Vec3, &[FLOAT]),
     ("NORMAL", AccessorKind::Vec3, &[FLOAT]),
     ("TEXCOORD_0", AccessorKind::Vec2, &[FLOAT, UNSIGNED_BYTE, UNSIGNED_SHORT]),
+    ("TEXCOORD_1", AccessorKind::Vec2, &[FLOAT, UNSIGNED_BYTE, UNSIGNED_SHORT]),
     ("JOINTS_0", AccessorKind::Vec4, &[UNSIGNED_BYTE, UNSIGNED_SHORT]),
     ("WEIGHTS_0", AccessorKind::Vec4, &[FLOAT, UNSIGNED_BYTE, UNSIGNED_SHORT]),
 ];
@@ -195,6 +196,9 @@ impl Document {
                     format!("mesh {mesh} primitive {slot}"),
                     format!("attribute `{name}` is {:?}/{} but the format requires {:?}", accessor.kind, accessor.component_type, kind),
                 ));
+            }
+            if name == "TEXCOORD_1" && (accessor.normalized.unwrap_or(false) != (accessor.component_type != FLOAT)) {
+                return Err(Error::constraint(&item, "TEXCOORD_1 requires float or normalized unsigned components"));
             }
             match vertices {
                 None => vertices = Some(accessor.count),

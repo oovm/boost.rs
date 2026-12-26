@@ -158,7 +158,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn mtoon_projection_keeps_unrendered_properties_in_gltf_json() {
+    fn mtoon_outline_projects_without_dropping_source_json() {
         let source = r#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"VRMC_materials_mtoon":{
             "specVersion":"1.0","shadingShiftFactor":-0.2,"outlineWidthMode":"worldCoordinates",
             "outlineWidthFactor":0.01}}}]}"#;
@@ -166,6 +166,7 @@ mod tests {
         let payload = doc.materials[0].mtoon.as_ref().unwrap();
         let shade = payload.shading().unwrap();
         assert_eq!((shade.shade_color, shade.shift, shade.toony), ([0.0; 3], -0.2, 0.9));
+        assert_eq!(shade.outline.as_ref().unwrap().width, MtoonOutlineWidth::World(0.01));
         let saved = doc.to_json_string().unwrap();
         assert!(saved.contains("worldCoordinates") && saved.contains("outlineWidthFactor"));
         let reopened = Document::from_json_str(&saved).unwrap();
@@ -203,6 +204,24 @@ mod tests {
         document.scenes.push(Scene { name: None, nodes: vec![0] });
         document.scene = Some(0);
         document
+    }
+
+    #[test]
+    fn secondary_uv_accessors_round_trip_and_validate_independently() {
+        let mut document = triangle();
+        document.buffers[0].byte_length = 60;
+        document.buffer_views.push(BufferView::embedded(36, 24, Some(buffer_target::ARRAY_BUFFER)));
+        document.accessors.push(Accessor::new(1, component_type::FLOAT, 3, AccessorKind::Vec2));
+        document.meshes[0].primitives[0].attributes.insert("TEXCOORD_1".into(), 1);
+        let saved = document.to_json_string().unwrap();
+        let mut reopened = Document::from_json_str(&saved).unwrap();
+        assert_eq!(reopened.meshes[0].primitives[0].attributes["TEXCOORD_1"], 1);
+        reopened.validate().unwrap();
+        reopened.accessors[1].count = 2;
+        assert!(reopened.validate().unwrap_err().to_string().contains("vertex count"));
+        reopened.accessors[1].count = 3;
+        reopened.accessors[1].component_type = component_type::UNSIGNED_SHORT;
+        assert!(reopened.validate().unwrap_err().to_string().contains("normalized"));
     }
 
     #[test]
