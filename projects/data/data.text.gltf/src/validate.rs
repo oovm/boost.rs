@@ -300,9 +300,19 @@ impl Document {
                 return Err(Error::constraint(format!("material {index}"), "non-finite texture transform"));
             }
         }
+        if !pbr.metallic_factor.is_finite()
+            || !(0.0..=1.0).contains(&pbr.metallic_factor)
+            || !pbr.roughness_factor.is_finite()
+            || !(0.0..=1.0).contains(&pbr.roughness_factor)
+        {
+            return Err(Error::constraint(format!("material {index}"), "metallicFactor and roughnessFactor must be finite numbers in [0, 1]"));
+        }
         if let Some(normal) = &material.normal_texture {
             if normal.index >= textures {
                 return Err(Error::constraint(format!("material {index}"), format!("normal names texture {} of {textures}", normal.index)));
+            }
+            if normal.scale.is_some_and(|scale| !scale.is_finite()) {
+                return Err(Error::constraint(format!("material {index}"), "normalTexture.scale must be finite"));
             }
         }
         Ok(())

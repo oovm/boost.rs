@@ -794,6 +794,21 @@ fn import_gltf_document(
             material.double_sided.unwrap_or(false),
         )?;
         document.set_material_base_factor(slot, Some(material.pbr_metallic_roughness.base_color_factor))?;
+        let normal_scale = material.normal_texture.as_ref().and_then(|info| info.scale);
+        if !material.unlit {
+            document
+                .set_material_pbr_factors(
+                    slot,
+                    Some(material.pbr_metallic_roughness.metallic_factor),
+                    Some(material.pbr_metallic_roughness.roughness_factor),
+                    normal_scale,
+                )
+                .map_err(|e| Error::invalid_input(format!("material {index} pbr factors: {e}")))?;
+        } else if normal_scale.is_some() {
+            document
+                .set_material_pbr_factors(slot, None, None, normal_scale)
+                .map_err(|e| Error::invalid_input(format!("material {index} normal scale: {e}")))?;
+        }
         material_slots.push(slot);
         let mut assign = |texture: &Option<data_text_gltf::TextureInfo>, usage: crate::TextureUsage, what: &str| -> Result<(), Error> {
             let Some(info) = texture else {
@@ -2032,6 +2047,73 @@ mod tests {
             for axis in 0..3 {
                 assert!((left.position[axis] - right.position[axis]).abs() < 1e-5);
             }
+        }
+    }
+
+    #[test]
+    fn pbr_factors_validate_ranges_atomically_and_round_trip_through_glb() {
+        let mut doc = MeshDocument::new();
+        assert!(doc.set_material_pbr_factors(0, Some(1.2), None, None).is_err());
+        assert!(doc.set_material_pbr_factors(0, Some(-0.1), None, None).is_err());
+        assert!(doc.set_material_pbr_factors(0, None, Some(2.0), None).is_err());
+        assert!(doc.set_material_pbr_factors(0, Some(f32::NAN), None, None).is_err());
+        assert!(doc.set_material_pbr_factors(0, None, Some(f32::INFINITY), None).is_err());
+        assert!(doc.set_material_pbr_factors(0, None, None, Some(f32::NAN)).is_err());
+        assert!(doc.set_material_pbr_factors(9, Some(0.5), Some(0.5), None).is_err());
+        let after_bad = &doc.materials()[0];
+        assert_eq!((after_bad.metallic_factor, after_bad.roughness_factor, after_bad.normal_scale), (None, None, None));
+
+        let mut mesh = Mesh::from_indexed(&[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]], &[vec![0, 1, 2, 3]])
+            .expect("a quad");
+        let face = mesh.faces().next().expect("one face").id;
+        let corners = (0..4).map(|corner| CornerUv { face, corner, uv: [corner as f32 * 0.25, 1.0 - corner as f32 * 0.25] }).collect::<Vec<_>>();
+        mesh.set_corner_uvs(&corners).expect("corner uvs");
+        let png = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 1, 2, 3, 4];
+        let mr_tex = doc.add_texture("mr", "image/png", png.to_vec()).expect("mr texture");
+        let nm_tex = doc.add_texture("nm", "image/png", png.to_vec()).expect("normal texture");
+        let slot = doc.add_material("metal", "#8899aa").expect("material");
+        doc.set_material_pbr_factors(slot, Some(0.6), Some(0.25), Some(0.4)).expect("valid factors");
+        doc.assign_texture_usage(slot, Some(mr_tex), crate::TextureUsage::MetallicRoughness).expect("mr assign");
+        doc.assign_texture_usage(slot, Some(nm_tex), crate::TextureUsage::Normal).expect("normal assign");
+        doc.set_material_pbr_factors(0, Some(0.35), Some(0.4), None).expect("default slot factors");
+        let definition = doc.add_definition("plate", mesh).expect("definition");
+        doc.add_object("plate", definition, Affine3::IDENTITY).expect("placement");
+
+        let glb = crate::model_exchange::write_binary_gltf(&doc, &crate::model_exchange::BinaryGltfExportOptions::default())
+            .expect("a glb");
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().expect("chunk len")) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).expect("gltf json");
+        let exported_mats = json["materials"].as_array().expect("materials array");
+        for (value, expected) in [
+            (exported_mats[0]["pbrMetallicRoughness"]["metallicFactor"].as_f64().expect("f64"), 0.35_f64),
+            (exported_mats[1]["pbrMetallicRoughness"]["metallicFactor"].as_f64().expect("f64"), 0.6_f64),
+            (exported_mats[1]["pbrMetallicRoughness"]["roughnessFactor"].as_f64().expect("f64"), 0.25_f64),
+            (exported_mats[1]["normalTexture"]["scale"].as_f64().expect("f64"), 0.4_f64),
+        ] {
+            assert!((value - expected).abs() < 1e-5, "exported scalar {value} differs from {expected}");
+        }
+
+        let (reopened, _) = import_glb(&glb).expect("the export imports");
+        let rt = &reopened.materials()[usize::from(slot)];
+        assert_eq!(rt.metallic_factor, Some(0.6));
+        assert_eq!(rt.roughness_factor, Some(0.25));
+        assert_eq!(rt.normal_scale, Some(0.4));
+        assert_eq!(reopened.materials()[0].metallic_factor, Some(0.35));
+
+        // Invalid glTF factors are refused by the parser validator.
+        let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let raw: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+        for bad in [serde_json::json!(1.5), serde_json::json!(-0.1), serde_json::json!(-2.0)] {
+            let text = serde_json::json!({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0}], "buffers": [{"byteLength": 36}],
+                "bufferViews": [{"buffer": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                "materials": [{"pbrMetallicRoughness": {"metallicFactor": bad, "roughnessFactor": 0.5}}]
+            });
+            let bad_glb = data_binary_glb::write(text.to_string().as_bytes(), &raw).expect("bad GLB bytes");
+            assert!(import_glb(&bad_glb).is_err(), "invalid metallicFactor {bad} must be rejected");
         }
     }
 

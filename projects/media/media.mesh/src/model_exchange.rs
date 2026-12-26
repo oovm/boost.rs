@@ -477,8 +477,8 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
             });
             let mut pbr = PbrMetallicRoughness {
                 base_color_factor: rgba,
-                metallic_factor: 0.0,
-                roughness_factor: 0.9,
+                metallic_factor: slot.metallic_factor.unwrap_or(if slot.metallic_roughness_texture.is_some() { 1.0 } else { 0.0 }),
+                roughness_factor: slot.roughness_factor.unwrap_or(0.9),
                 base_color_texture: None,
                 metallic_roughness_texture: None,
             };
@@ -511,7 +511,7 @@ fn material_list(document: &MeshDocument) -> Result<Vec<Material>, Error> {
                 }
             }
             if let Some(texture) = slot.normal_texture {
-                material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: None, transform });
+                material.normal_texture = Some(NormalTextureInfo { index: named(slot, texture, "normal")?, tex_coord: 0, scale: slot.normal_scale, transform });
             }
             Ok(material)
         })

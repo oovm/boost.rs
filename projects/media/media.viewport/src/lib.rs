@@ -796,7 +796,12 @@ impl Render {
             let (base, _) = resolve_base(fragment, surfaces, maps);
             let slot = maps.get(fragment.material as usize);
             if let Some(mtoon) = slot.and_then(|slot| slot.mtoon.as_ref()) {
-                let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), camera_basis);
+                let normal = surface_normal(
+                    fragment,
+                    slot.and_then(|slot| slot.normal.as_ref()),
+                    slot.and_then(|slot| slot.normal_scale).unwrap_or(1.0),
+                    camera_basis,
+                );
                 let mut rgb = shade_mtoon(fragment, mtoon, base, dot3(normal, light));
                 if let (Some(rim), Some(basis)) = (mtoon.inputs.rim, camera_basis) {
                     let v = mtoon_view_ray(self.camera.projection, self.width, self.height, index);
@@ -2275,7 +2280,7 @@ fn shade_mtoon_rim(fragment: &MaterialFragment, maps: &MtoonMaps, rim: media_mes
     std::array::from_fn(|i| (matcap[i] + rim.color[i] * edge) * mask[i])
 }
 
-fn surface_normal(fragment: &MaterialFragment, map: Option<&MipSet>, camera_basis: Option<Affine3>) -> Vec3 {
+fn surface_normal(fragment: &MaterialFragment, map: Option<&MipSet>, normal_scale: f32, camera_basis: Option<Affine3>) -> Vec3 {
     let mut normal = fragment.normal;
     if let Some(texel) = fragment.uv.and_then(|uv| sample_map_linear(map, uv, fragment.uv_derivative)) {
         let tangent = camera_basis.map_or(fragment.tangent, |basis| add3(add3(scale3(basis.m.x, fragment.tangent[0]), scale3(basis.m.y, fragment.tangent[1])), scale3(basis.m.z, fragment.tangent[2])));
@@ -2284,7 +2289,7 @@ fn surface_normal(fragment: &MaterialFragment, map: Option<&MipSet>, camera_basi
         {
             let along_v = cross3(normal, along_u);
             let tilted = add3(
-                add3(scale3(along_u, texel[0] * 2.0 - 1.0), scale3(along_v, texel[1] * 2.0 - 1.0)),
+                add3(scale3(along_u, (texel[0] * 2.0 - 1.0) * normal_scale), scale3(along_v, (texel[1] * 2.0 - 1.0) * normal_scale)),
                 scale3(normal, texel[2] * 2.0 - 1.0),
             );
             normal = normalize3(tilted).unwrap_or(normal);
@@ -2305,15 +2310,20 @@ fn shade_material_fragment(
 ) -> ([f32; 3], f32) {
     let slot = maps.get(fragment.material as usize);
     let (base, alpha) = resolve_base(fragment, surfaces, maps);
-    let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), camera.basis());
+    let normal_scale = slot.and_then(|slot| slot.normal_scale).unwrap_or(1.0);
+    let normal = surface_normal(fragment, slot.and_then(|slot| slot.normal.as_ref()), normal_scale, camera.basis());
     let facing = dot3(normal, light).max(0.0);
     let intensity = ambient + (1.0 - ambient) * facing;
     let mut rgb = [base[0] * intensity, base[1] * intensity, base[2] * intensity];
-    if let (Some(uv), Some(map)) = (fragment.uv, slot.and_then(|slot| slot.metallic_roughness.as_ref()))
-        && let Some(texel) = sample_map_linear(Some(map), uv, fragment.uv_derivative)
-    {
-        let roughness = texel[1].clamp(0.04, 1.0);
-        let metallic = texel[2].clamp(0.0, 1.0);
+    let scalar_factors_set = slot.is_some_and(|slot| slot.metallic_factor.is_some() || slot.roughness_factor.is_some());
+    let mr_sample = match (fragment.uv, slot.and_then(|slot| slot.metallic_roughness.as_ref())) {
+        (Some(uv), Some(map)) => sample_map_linear(Some(map), uv, fragment.uv_derivative),
+        _ => None,
+    };
+    if mr_sample.is_some() || scalar_factors_set {
+        let texel = mr_sample.unwrap_or([1.0; 3]);
+        let roughness = (texel[1] * slot.and_then(|slot| slot.roughness_factor).unwrap_or(1.0)).clamp(0.04, 1.0);
+        let metallic = (texel[2] * slot.and_then(|slot| slot.metallic_factor).unwrap_or(1.0)).clamp(0.0, 1.0);
         let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
         let specular = dot3(normal, half).max(0.0).powf(shininess);
         for axis in 0..3 {
@@ -2356,6 +2366,9 @@ struct SlotMaps {
     base: Option<MipSet>,
     normal: Option<MipSet>,
     metallic_roughness: Option<MipSet>,
+    metallic_factor: Option<f32>,
+    roughness_factor: Option<f32>,
+    normal_scale: Option<f32>,
     toon_ramp: Option<MipSet>,
     sphere: Option<(MipSet, media_mesh::SphereBlend)>,
     emission: Option<EmissionMaps>,
@@ -2417,7 +2430,18 @@ fn slot_maps(document: &MeshDocument, cache: &mut TextureCache) -> (Vec<SlotMaps
             rim_mask: decode_map_with(document, inputs.rim.and_then(|rim| rim.mask), cache, ColorInterpretation::Srgb, false).0,
             outline_mask: decode_map_with(document, inputs.outline.and_then(|outline| outline.mask).map(|mask| mask.texture), cache, ColorInterpretation::Linear, false).0,
         });
-        maps.push(SlotMaps { base, normal, metallic_roughness, toon_ramp, sphere, emission, mtoon });
+        maps.push(SlotMaps {
+            base,
+            normal,
+            metallic_roughness,
+            metallic_factor: slot_def.metallic_factor,
+            roughness_factor: slot_def.roughness_factor,
+            normal_scale: slot_def.normal_scale,
+            toon_ramp,
+            sphere,
+            emission,
+            mtoon,
+        });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Base, status: base_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::Normal, status: normal_status });
         diagnostics.push(TextureDiagnostic { slot, channel: TextureUsage::MetallicRoughness, status: mr_status });
@@ -3088,6 +3112,106 @@ mod tests {
             tilted_image[centre] < plain_image[centre],
             "a tilt towards the shaded side darkens the plane: {} vs {}",
             tilted_image[centre],
+            plain_image[centre]
+        );
+    }
+
+    #[test]
+    fn scalar_pbr_factors_shade_without_a_metallic_map_and_keep_defaults_exact() {
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let plain = uv_plane();
+        let plain_image = review(&plain, &camera, 40, 40, &options).expect("plain").images[&Pass::Material].clone();
+
+        let mut explicit_empty = plain.clone();
+        explicit_empty.set_material_pbr_factors(0, None, None, None).expect("none factors");
+        assert_eq!(
+            review(&explicit_empty, &camera, 40, 40, &options).expect("none review").images[&Pass::Material].as_slice(),
+            plain_image.as_slice(),
+            "cleared factors keep legacy untextured pixels byte-identical"
+        );
+
+        let mut rough_nonmetal = plain.clone();
+        rough_nonmetal.set_material_pbr_factors(0, Some(0.0), Some(0.98), None).expect("rough");
+        let rough_image = review(&rough_nonmetal, &camera, 40, 40, &options).expect("rough review").images[&Pass::Material].clone();
+        assert_ne!(rough_image, plain_image, "scalar roughness alone changes untextured material shading");
+
+        let mut smooth_nonmetal = plain.clone();
+        smooth_nonmetal.set_material_pbr_factors(0, Some(0.0), Some(0.12), None).expect("smooth");
+        let smooth_image = review(&smooth_nonmetal, &camera, 40, 40, &options).expect("smooth review").images[&Pass::Material].clone();
+        assert_ne!(smooth_image, rough_image, "scalar roughness lobe width changes the highlight");
+
+        let mut full_metal = plain.clone();
+        full_metal.set_material_pbr_factors(0, Some(1.0), Some(0.12), None).expect("metal");
+        let metal_image = review(&full_metal, &camera, 40, 40, &options).expect("metal review").images[&Pass::Material].clone();
+        assert_ne!(metal_image, smooth_image, "scalar metallic changes albedo/tint balance without a texture");
+    }
+
+    #[test]
+    fn scalar_factors_multiply_the_metallic_roughness_texture_channels() {
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let mut base = uv_plane();
+        let png = encode_png(1, 1, &[0, 160, 255, 255]).expect("a png");
+        let texture = base.add_texture("mr", "image/png", png).expect("a map");
+        base.assign_texture_usage(0, Some(texture), media_mesh::TextureUsage::MetallicRoughness).expect("mr binding");
+
+        let legacy = review(&base, &camera, 40, 40, &options).expect("legacy").images[&Pass::Material].clone();
+        let mut unity = base.clone();
+        unity.set_material_pbr_factors(0, Some(1.0), Some(1.0), None).expect("unity factors");
+        assert_eq!(
+            review(&unity, &camera, 40, 40, &options).expect("unity review").images[&Pass::Material].as_slice(),
+            legacy.as_slice(),
+            "factors of 1.0 multiply texture G/B unchanged"
+        );
+
+        let mut nonmetal = base.clone();
+        nonmetal.set_material_pbr_factors(0, Some(0.0), Some(1.0), None).expect("zero metallic");
+        let nonmetal_image = review(&nonmetal, &camera, 40, 40, &options).expect("nonmetal review").images[&Pass::Material].clone();
+        assert_ne!(nonmetal_image, legacy, "metallicFactor = 0 overrides the texture blue channel");
+    }
+
+    #[test]
+    fn normal_scale_scales_normal_map_strength_and_zero_restores_flat_normal() {
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0).expect("a camera");
+        let options = ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() };
+        let plain = uv_plane();
+        let plain_image = review(&plain, &camera, 40, 40, &options).expect("plain").images[&Pass::Material].clone();
+
+        let mut tilted = uv_plane();
+        let png = encode_png(1, 1, &[255, 128, 255, 255]).expect("a png");
+        let texture = tilted.add_texture("tilt", "image/png", png).expect("a map");
+        tilted.assign_texture_usage(0, Some(texture), media_mesh::TextureUsage::Normal).expect("normal binding");
+        let default_tilt = review(&tilted, &camera, 40, 40, &options).expect("default tilt").images[&Pass::Material].clone();
+        assert_ne!(default_tilt, plain_image);
+
+        let mut full_strength = tilted.clone();
+        full_strength.set_material_pbr_factors(0, None, None, Some(1.0)).expect("scale 1");
+        assert_eq!(
+            review(&full_strength, &camera, 40, 40, &options).expect("scale 1 review").images[&Pass::Material].as_slice(),
+            default_tilt.as_slice(),
+            "normalScale 1.0 matches omitted normal scale byte-for-byte"
+        );
+
+        let mut zero_strength = tilted.clone();
+        zero_strength.set_material_pbr_factors(0, None, None, Some(0.0)).expect("scale 0");
+        assert_eq!(
+            review(&zero_strength, &camera, 40, 40, &options).expect("scale 0 review").images[&Pass::Material].as_slice(),
+            plain_image.as_slice(),
+            "normalScale 0.0 flattens the normal perturbation back to geometric normal"
+        );
+
+        let mut half_strength = tilted.clone();
+        half_strength.set_material_pbr_factors(0, None, None, Some(0.5)).expect("scale 0.5");
+        let half_image = review(&half_strength, &camera, 40, 40, &options).expect("scale 0.5 review").images[&Pass::Material].clone();
+        assert_ne!(half_image, default_tilt);
+        assert_ne!(half_image, plain_image);
+        let centre = (20 * 40 + 20) * 4;
+        assert!(
+            half_image[centre] < plain_image[centre] && half_image[centre] >= default_tilt[centre].saturating_sub(1),
+            "half strength sits between untilted and full tilt: {} in [{}, {}]",
+            half_image[centre],
+            default_tilt[centre],
             plain_image[centre]
         );
     }

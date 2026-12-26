@@ -315,6 +315,15 @@ pub struct MaterialSlot {
     /// 金属度与粗糙度贴图（glTF 把两者放在同一张图的 B、G 通道）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic_roughness_texture: Option<u16>,
+    /// Scalar metallic multiplier, also driving specular without a texture when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_factor: Option<f32>,
+    /// Scalar roughness multiplier, also driving specular without a texture when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness_factor: Option<f32>,
+    /// Tangent-space normal map XY strength (`1.0` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_scale: Option<f32>,
     /// Alpha visibility mode.
     #[serde(default)]
     pub alpha_mode: MaterialAlphaMode,
@@ -521,6 +530,9 @@ impl MeshDocument {
                 texture: None,
                 normal_texture: None,
                 metallic_roughness_texture: None,
+                metallic_factor: None,
+                roughness_factor: None,
+                normal_scale: None,
                 alpha_mode: MaterialAlphaMode::Opaque,
                 alpha_cutoff: default_alpha_cutoff(),
                 double_sided: false,
@@ -1117,6 +1129,9 @@ impl MeshDocument {
             texture: None,
             normal_texture: None,
             metallic_roughness_texture: None,
+            metallic_factor: None,
+            roughness_factor: None,
+            normal_scale: None,
             alpha_mode: MaterialAlphaMode::Opaque,
             alpha_cutoff: default_alpha_cutoff(),
             double_sided: false,
@@ -1144,6 +1159,43 @@ impl MeshDocument {
             return Err(Error::invalid_input(format!("material `{}` has an invalid linear base factor", existing.name)));
         }
         self.materials[index].base_color_factor = factor;
+        Ok(())
+    }
+
+    /// Sets the scalar metallic, roughness and normal-map strength of one slot.
+    ///
+    /// Metallic and roughness values are multipliers of any bound
+    /// metallic-roughness texture (channel G roughness, channel B metallic) and
+    /// also drive specular highlights without a texture when set. `None` clears
+    /// the corresponding field back to the texture/legacy default.
+    ///
+    /// # Errors
+    /// An unknown slot, a non-finite factor or a metallic/roughness factor outside
+    /// `[0, 1]` is `invalid_input` and leaves every slot unchanged.
+    pub fn set_material_pbr_factors(
+        &mut self,
+        slot: u16,
+        metallic_factor: Option<f32>,
+        roughness_factor: Option<f32>,
+        normal_scale: Option<f32>,
+    ) -> Result<(), Error> {
+        let index = usize::from(slot);
+        let Some(existing) = self.materials.get(index) else {
+            return Err(Error::invalid_input(format!("material slot {slot} does not exist")));
+        };
+        for (label, value) in [("metallic", metallic_factor), ("roughness", roughness_factor)] {
+            if let Some(v) = value
+                && (!v.is_finite() || !(0.0..=1.0).contains(&v))
+            {
+                return Err(Error::invalid_input(format!("material `{}` has an invalid {label} factor (expected finite value in [0, 1])", existing.name)));
+            }
+        }
+        if normal_scale.is_some_and(|scale| !scale.is_finite()) {
+            return Err(Error::invalid_input(format!("material `{}` has a non-finite normal scale", existing.name)));
+        }
+        self.materials[index].metallic_factor = metallic_factor;
+        self.materials[index].roughness_factor = roughness_factor;
+        self.materials[index].normal_scale = normal_scale;
         Ok(())
     }
 
