@@ -796,13 +796,15 @@ fn import_gltf_document(
         document.set_material_base_factor(slot, Some(material.pbr_metallic_roughness.base_color_factor))?;
         let normal_scale = material.normal_texture.as_ref().and_then(|info| info.scale);
         if !material.unlit {
+            let has_mr_map = material.pbr_metallic_roughness.metallic_roughness_texture.is_some();
+            let metallic = material.pbr_metallic_roughness.metallic_factor;
+            let roughness = material.pbr_metallic_roughness.roughness_factor;
+            // Parser fills omitted glTF factors with 1.0. On untextured materials keep legacy
+            // matte shading for the default pair, while honouring non-default scalars or MR maps.
+            let (metallic_factor, roughness_factor) =
+                if has_mr_map || metallic != 1.0 || roughness != 1.0 { (Some(metallic), Some(roughness)) } else { (None, None) };
             document
-                .set_material_pbr_factors(
-                    slot,
-                    Some(material.pbr_metallic_roughness.metallic_factor),
-                    Some(material.pbr_metallic_roughness.roughness_factor),
-                    normal_scale,
-                )
+                .set_material_pbr_factors(slot, metallic_factor, roughness_factor, normal_scale)
                 .map_err(|e| Error::invalid_input(format!("material {index} pbr factors: {e}")))?;
         } else if normal_scale.is_some() {
             document
@@ -2099,6 +2101,31 @@ mod tests {
         assert_eq!(rt.roughness_factor, Some(0.25));
         assert_eq!(rt.normal_scale, Some(0.4));
         assert_eq!(reopened.materials()[0].metallic_factor, Some(0.35));
+
+        // Untextured materials with default glTF factors keep legacy matte (None) slots,
+        // while a non-default metallicFactor activates PBR factors on the new slot.
+        let positions = [0.0f32, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 50.0, 0.0];
+        let raw: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert("mesh.bin".to_owned(), raw);
+        for (mf, expected) in [(None, None), (Some(1.0), None), (Some(0.5), Some(0.5_f32))] {
+            let mut mr = serde_json::Map::new();
+            if let Some(mf) = mf {
+                mr.insert("metallicFactor".to_owned(), serde_json::json!(mf));
+            }
+            let doc_json = serde_json::json!({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0}], "buffers": [{"uri": "mesh.bin", "byteLength": 36}],
+                "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [50, 50, 0]}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+                "materials": [{"name": "untextured", "pbrMetallicRoughness": mr}],
+            });
+            let text = doc_json.to_string();
+            let (imported, _) = import_gltf(&text, &resources).unwrap_or_else(|e| panic!("gltf imports: {e}"));
+            let stored = &imported.materials()[imported.materials().len() - 1];
+            assert_eq!(stored.metallic_factor, expected, "mf={mf:?} on untextured default roughness");
+        }
 
         // Invalid glTF factors are refused by the parser validator.
         let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
