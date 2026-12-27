@@ -66,6 +66,22 @@ jobs:
       - name: Random host entropy
         run: cargo test -p boost-random --all-features
 
+  sparkle:
+    name: sparkle runtime and harness
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - name: Runtime and harness contracts
+        run: cargo test -p sparkle-runtime -p sparkle-harness --locked
+
   # The complete workspace sweep. It stays available for a release branch, a
   # manual run, or a PR labelled `full-test`; it is not the default gate.
   full:
