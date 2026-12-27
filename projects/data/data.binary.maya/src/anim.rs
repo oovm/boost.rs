@@ -1686,6 +1686,16 @@ impl<'a, 'd> FrameCtx<'a, 'd> {
     }
 
     fn compute_scalar(&mut self, node: usize, attr: &str, comp: Option<usize>) -> f64 {
+        // Indexed array outputs (`curveInfo.cp[2]`, `kn[0]`, `wt[1]`) address one entry of an
+        // array plug; reuse the component slot as the array index.
+        if let Some(open) = attr.rfind('[') {
+            if attr.ends_with(']') {
+                if let Ok(idx) = attr[open + 1..attr.len() - 1].parse::<usize>() {
+                    let base = &attr[..open];
+                    return self.eval_scalar(node, base, comp.or(Some(idx)));
+                }
+            }
+        }
         let kind = self.ev.doc.nodes[node].kind.as_str();
         if matches!(kind, "transform" | "joint") {
             if matches!(attr, "rx" | "ry" | "rz" | "jox" | "joy" | "joz") {
@@ -1907,13 +1917,49 @@ impl<'a, 'd> FrameCtx<'a, 'd> {
                 return 0.0;
             }
         }
-        if kind == "curveInfo" && matches!(attr, "al" | "arcLength") {
-            let ic = self.links(node, "ic").to_vec();
-            let cidx = ic.first().map(|x| x.0);
-            if let Some(curve) = cidx.and_then(|c| self.ev.nurbs.get(&c).copied()) {
-                return curve_arc_len(curve, 512);
+        if kind == "curveInfo" {
+            if matches!(attr, "al" | "arcLength") {
+                let ic = self.links(node, "ic").to_vec();
+                let cidx = ic.first().map(|x| x.0);
+                if let Some(curve) = cidx.and_then(|c| self.ev.nurbs.get(&c).copied()) {
+                    return curve_arc_len(curve, 512);
+                }
+                self.mark_unsupported(node, "ic");
+                return 0.0;
             }
-            return 0.0;
+            if matches!(attr, "kn" | "knots" | "wt" | "weights" | "cp" | "controlPoints" | "xv" | "yv" | "zv" | "xValue" | "yValue" | "zValue") {
+                let ic = self.links(node, "ic").to_vec();
+                let cidx = ic.first().map(|x| x.0);
+                if let Some(curve) = cidx.and_then(|c| self.ev.nurbs.get(&c).copied()) {
+                    let idx = comp.unwrap_or(0);
+                    if matches!(attr, "kn" | "knots") {
+                        let fk = full_knots(curve.degree, &curve.knots);
+                        return fk.get(idx).copied().unwrap_or(0.0);
+                    }
+                    if matches!(attr, "wt" | "weights") {
+                        return curve.weights.get(idx).copied().unwrap_or(1.0);
+                    }
+                    // `controlPoints`/`xValue`/`yValue`/`zValue` are world-space control vertex values.
+                    if let Some(local_p) = curve.cvs.get(idx) {
+                        let shape_node = cidx.unwrap_or(node);
+                        let parent_node = self.ev.parent[shape_node];
+                        let wp = self.world_pos(parent_node);
+                        let wr = self.world_rot(parent_node);
+                        let world_p = v_add(wp, mv(&wr, *local_p));
+                        let ci = match attr {
+                            "xv" | "xValue" => 0,
+                            "yv" | "yValue" => 1,
+                            "zv" | "zValue" => 2,
+                            // A double3 array entry coerced to scalar yields its x component.
+                            _ => 0,
+                        };
+                        return world_p[ci];
+                    }
+                    return 0.0;
+                }
+                self.mark_unsupported(node, "ic");
+                return 0.0;
+            }
         }
         if matches!(kind, "pointConstraint" | "parentConstraint") && matches!(attr, "ctx" | "cty" | "ctz") {
             let ci = match attr { "ctx" => 0, "cty" => 1, _ => 2 };

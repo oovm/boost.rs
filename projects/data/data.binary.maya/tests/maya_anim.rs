@@ -337,3 +337,52 @@ connectAttr "poi.pz" "probe.tz";
     // Weighted quad: numerator (0.25*P0 + 0.25*P1 + 0.25*P2) / denominator 0.75 = (1, 2/3, 0).
     assert!((p[0] - 1.0).abs() < 1e-9 && (p[1] - 2.0 / 3.0).abs() < 1e-9 && p[2].abs() < 1e-9, "{p:?}");
 }
+
+#[test]
+fn curve_info_exposes_knots_weights_and_world_control_points() {
+    let doc = parse_ma(
+        r#"
+createNode transform -n "curveTf";
+setAttr ".t" -type "double3" 1 2 3;
+createNode nurbsCurve -n "nc" -p "curveTf";
+setAttr ".cc" -type "nurbsCurve" 1 2 0 no 3 3 0 1 2 3 0 0 0 10 0 0 10 10 0;
+createNode curveInfo -n "ci";
+connectAttr "nc.ws" "ci.ic";
+createNode transform -n "probe";
+connectAttr "ci.xv[1]" "probe.tx";
+connectAttr "ci.yv[1]" "probe.ty";
+connectAttr "ci.zv[1]" "probe.tz";
+createNode transform -n "cpOut";
+connectAttr "ci.cp[1]" "cpOut.tx";
+createNode transform -n "knotOut";
+connectAttr "ci.kn[2]" "knotOut.tx";
+createNode transform -n "weightOut";
+connectAttr "ci.wt[0]" "weightOut.tx";
+createNode transform -n "curveTf2";
+createNode nurbsCurve -n "nc2" -p "curveTf2";
+setAttr ".cc" -type "nurbsCurve" 2 1 0 yes 4 2 0 1 3 0 0 0 1 1 2 0 0.5 2 0 0 1;
+createNode curveInfo -n "ci2";
+connectAttr "nc2.ws" "ci2.ic";
+createNode transform -n "rationalWeightOut";
+connectAttr "ci2.wt[1]" "rationalWeightOut.tx";
+connectAttr "ci2.kn[1]" "rationalWeightOut.ty";
+"#,
+    );
+    let ev = MayaAnimEvaluator::new(&doc);
+    let idx = |n: &str| ev.node_index_by_name(n).unwrap();
+    let names = ["probe", "knotOut", "weightOut", "rationalWeightOut", "cpOut"];
+    let targets: Vec<i64> = names.iter().map(|n| idx(n)).collect();
+    let (s, diag) = ev.evaluate_frame(0.0, &targets);
+    assert!(diag.unsupported.is_empty(), "{:?}", diag.unsupported);
+    let probe = s.world_positions[0];
+    for (k, want) in [(0, 11.0), (1, 2.0), (2, 3.0)] {
+        assert!((probe[k] - want).abs() < 1e-9, "world control point {probe:?}");
+    }
+    // Linear curve knot vector rebuilt as [0, 0, 1, 2, 2]; non-rational weights default to 1.
+    assert!((s.world_positions[1][0] - 1.0).abs() < 1e-9, "knot {:?}", s.world_positions[1]);
+    assert!((s.world_positions[2][0] - 1.0).abs() < 1e-9, "weight {:?}", s.world_positions[2]);
+    assert!((s.world_positions[3][0] - 0.5).abs() < 1e-9, "rational weight {:?}", s.world_positions[3]);
+    // Rational quadratic knot vector is [0, 0, 0, 1, 1, 1]; index 1 is the first interior repeat.
+    assert!(s.world_positions[3][1].abs() < 1e-9, "rational knot {:?}", s.world_positions[3]);
+    assert!((s.world_positions[4][0] - 11.0).abs() < 1e-9, "double3 array entry x {:?}", s.world_positions[4]);
+}
