@@ -4,10 +4,11 @@ mod common;
 
 use common::*;
 use sparkle_harness::{
-    Breakpoint, DebugOutcome, DebugSession, Expectation, FramePlan, HeadlessDriver, HitReason, InputChannel, PendingView, ProbeValue,
-    RunStatus, ScenarioSpec, TestMode, Tolerance, first_divergence, replay::export_recording, replay_recording, run_scenario,
+    Breakpoint, DebugOutcome, DebugSession, Expectation, FramePlan, HarnessError, HeadlessDriver, HitReason, InputChannel, Inspectors,
+    PendingView, ProbeValue, RunStatus, Scenario, ScenarioSpec, TestMode, Tolerance, debug_session_from_report, first_divergence,
+    recording_from_report_json, replay::export_recording, replay_from_report_json, replay_recording, run_scenario,
 };
-use sparkle_runtime::{KEY_SPACE, Phase};
+use sparkle_runtime::{KEY_SPACE, Phase, Runtime};
 
 #[test]
 fn passed_scenario_reports_truth_with_zero_windows() {
@@ -83,6 +84,104 @@ fn assertion_failure_carries_first_diff_timeline_and_rerun_command() {
     assert!(json.contains("\"step\":11"), "{json}");
     assert!(json.contains("\"timeline_tail\":["), "{json}");
     assert!(json.contains(&format!("\"rerun_command\":{}", sparkle_json_escape(&failure.rerun_command))), "{json}");
+}
+
+struct DriftingProbeScenario {
+    spec: ScenarioSpec,
+}
+
+impl Scenario for DriftingProbeScenario {
+    fn spec(&self) -> &ScenarioSpec {
+        &self.spec
+    }
+
+    fn build(&self) -> Result<Runtime, HarnessError> {
+        counter_runtime(self.spec.step_hz, self.spec.max_steps_per_frame)
+    }
+
+    fn register_probes(&self, inspectors: &mut Inspectors) {
+        register_counter_probes(inspectors);
+        inspectors.insert("pressed_edges", |world| ProbeValue::Int(counter_of(world).pressed_edges as i64 + 1));
+    }
+}
+
+#[test]
+fn failure_report_round_trips_into_replay_and_debug() {
+    let mut spec = press_release_spec("recoverable-failure");
+    spec.seed = 77;
+    let mut scenario = CounterScenario::with_spec(spec.clone());
+    scenario.expectations = vec![field_at_step(11, "pressed_edges", ProbeValue::Int(2))];
+    let report = run_scenario(&scenario);
+    assert_eq!(report.status, RunStatus::AssertionFailed);
+    let failure = report.failure.clone().expect("failure bundle");
+    assert!(!failure.observations.is_empty(), "failure bundle keeps recorded observations");
+    assert_eq!(failure.observations.len(), report.observations);
+
+    let report_json = report.to_json();
+    assert!(
+        report_json.contains("\"observations\":[{\"frame\":1"),
+        "failure JSON embeds observations: {}",
+        &report_json[..report_json.len().min(120)]
+    );
+    let recording = recording_from_report_json(&report_json).expect("recover recording from report JSON");
+    assert_eq!(recording.spec, spec);
+    assert_eq!(recording.events.len(), 2, "both delivered inputs recovered");
+    assert_eq!(recording.events[0].step, 10);
+    assert_eq!(recording.events[1].step, 13);
+    assert_eq!(recording.observations, failure.observations, "observations round trip exactly");
+
+    let replayed = replay_from_report_json(&scenario, &report_json).expect("replay from report JSON");
+    assert!(replayed.diff.is_none(), "same build replays without divergence: {:?}", replayed.diff);
+    assert!(replayed.execution_error.is_none());
+    assert_eq!(replayed.observations, recording.observations, "replayed observations match recorded ones");
+    assert_eq!(replayed.report.status, RunStatus::Passed);
+
+    let drift = DriftingProbeScenario { spec: spec.clone() };
+    let drifted = replay_from_report_json(&drift, &report_json).expect("replay drifting build");
+    let diff = drifted.diff.expect("drifting probe produces first diff");
+    assert_eq!(diff.index, 0);
+    assert_eq!(diff.frame, 1);
+    assert_eq!(diff.phase, Phase::Input);
+    assert_eq!(diff.field, "pressed_edges");
+    assert_eq!(diff.expected, ProbeValue::Int(0));
+    assert_eq!(diff.actual, ProbeValue::Int(1));
+
+    let mut session = debug_session_from_report(&scenario, &report_json, vec![Breakpoint::Tick(13)]).expect("debug from failure report");
+    match session.run_until_break(100).expect("run to tick 13") {
+        DebugOutcome::Paused(hit) => {
+            assert_eq!(hit.reason, HitReason::Tick(13));
+            assert_eq!(hit.step, Some(13));
+            assert_eq!(hit.phase, Some(Phase::Input));
+            assert_eq!(hit.committed_step, 12);
+        }
+        other => panic!("expected paused at recovered tick 13, got {other:?}"),
+    }
+    assert_eq!(session.inspect("pressed_edges"), Some(ProbeValue::Int(1)));
+    assert_eq!(session.inspect("held_steps"), Some(ProbeValue::Int(3)));
+    assert_eq!(session.inspect("released_edges"), Some(ProbeValue::Int(0)));
+    assert_eq!(session.driver().runtime().delivered_inputs().len(), 1);
+    assert_eq!(session.driver().runtime().pending_inputs().len(), 1);
+    match session.step_once().expect("step once from recovered tick 13") {
+        DebugOutcome::StepDone { step, pending } => {
+            assert_eq!(step, 13);
+            assert_eq!(pending, Some(PendingView { frame: 13, step: None, phase: Phase::FrameEnd }));
+        }
+        other => panic!("expected step done, got {other:?}"),
+    }
+    assert_eq!(session.inspect("released_edges"), Some(ProbeValue::Int(1)));
+    assert_eq!(session.driver().runtime().delivered_inputs().len(), 2, "recovered inputs delivered exactly once");
+    assert_eq!(session.driver().runtime().pending_inputs().len(), 0);
+
+    let other = CounterScenario::new("other-case");
+    let replay_rejected = replay_from_report_json(&other, &report_json).expect("wrong identity still reports blocked");
+    assert_eq!(replay_rejected.report.status, RunStatus::Blocked);
+    assert!(replay_rejected.report.failure.as_ref().and_then(|bundle| bundle.reason.as_deref()).unwrap_or_default().contains("does not match"));
+    let debug_rejected = debug_session_from_report(&other, &report_json, Vec::new());
+    assert!(matches!(debug_rejected, Err(HarnessError::Scenario(_))), "wrong identity rejected before session");
+
+    let missing_failure = report_json.replace("\"failure\":{", "\"failure\":null,\"ignored\":{");
+    assert!(matches!(recording_from_report_json(&missing_failure), Err(HarnessError::InvalidSpec(_))));
+    assert!(matches!(recording_from_report_json("{broken"), Err(HarnessError::InvalidSpec(_))));
 }
 
 fn sparkle_json_escape(s: &str) -> String {
