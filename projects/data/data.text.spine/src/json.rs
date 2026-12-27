@@ -638,6 +638,7 @@ fn parse_animation(
                     }
                     let norm_kind = match tkind.as_str() {
                         "color" => "rgba",
+                        "twoColor" => "rgba2",
                         other => other,
                     };
                     match norm_kind {
@@ -1079,5 +1080,31 @@ mod tests {
         assert!((p1.mix_x - 0.5).abs() < 1e-6 && (p1.mix_y - 0.5).abs() < 1e-6);
         let att = sk.default_skin().unwrap().find(1, "flower").unwrap();
         assert!(matches!(att, SpineAttachment::Path { constant_speed: true, .. }));
+    }
+
+    #[test]
+    fn two_color_slot_timeline_maps_to_rgba2() {
+        let text = r##"{
+  "skeleton": { "spine": "4.2.43" },
+  "bones": [ { "name": "root" } ],
+  "slots": [ { "name": "s0", "bone": "root", "color": "ffffffff", "dark": "112233" } ],
+  "skins": [ { "name": "default", "attachments": { "s0": { "r": { "width": 10, "height": 10 } } } } ],
+  "animations": { "a": {
+    "slots": { "s0": { "twoColor": [
+      { "time": 0, "light": "ffffffff", "dark": "112233" },
+      { "time": 0.5, "light": "80808080", "dark": "ff8040" }
+    ] } }
+  } }
+}"##;
+        let sk = parse_json(text).expect("twoColor json parse");
+        assert_eq!(sk.slots[0].dark_color, Some([0x11 as f32 / 255.0, 0x22 as f32 / 255.0, 0x33 as f32 / 255.0]));
+        let anim = sk.animation("a").unwrap();
+        let tl = anim.slot_timelines.iter().find(|t| t.kind == "rgba2").expect("twoColor mapped to rgba2");
+        assert_eq!(tl.frames.len(), 2);
+        assert_eq!(tl.frames[1].values.len(), 7);
+        assert!((tl.frames[1].values[3] - 0x80 as f32 / 255.0).abs() < 1e-4, "light alpha preserved");
+        assert!((tl.frames[1].values[4] - 1.0).abs() < 1e-4, "dark red preserved");
+        assert!((tl.frames[1].values[5] - 0x80 as f32 / 255.0).abs() < 1e-4, "dark green preserved");
+        assert!((tl.frames[1].values[6] - 0x40 as f32 / 255.0).abs() < 1e-4, "dark blue preserved");
     }
 }
