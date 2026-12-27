@@ -51,7 +51,12 @@ impl AtlasRegion {
         let v = self.y as f32 / page_height;
         let u2 = u + self.u_span(page_width);
         let v2 = v + self.v_span(page_height);
-        if self.degrees == 90 { [u2, v2, u, v2, u, v, u2, v] } else { [u, v2, u, v, u2, v, u2, v2] }
+        match self.degrees % 360 {
+            90 => [u2, v2, u, v2, u, v, u2, v],
+            180 => [u2, v, u2, v2, u, v2, u, v],
+            270 => [u, v, u2, v, u2, v2, u, v2],
+            _ => [u, v2, u, v, u2, v, u2, v2],
+        }
     }
 
     /// Extracts the upright unrotated RGBA image (`width * height`) from a decoded page buffer.
@@ -68,7 +73,7 @@ impl AtlasRegion {
         }
         let (w, h) = (self.width as usize, self.height as usize);
         let mut out = vec![0u8; w * h * 4];
-        match self.degrees {
+        match self.degrees % 360 {
             0 => {
                 for row in 0..h {
                     let src = ((y + row) * pw + x) * 4;
@@ -83,6 +88,31 @@ impl AtlasRegion {
                     for j in 0..h {
                         let px = x + j;
                         let py = y + (w - 1 - i);
+                        let src = (py * pw + px) * 4;
+                        let dst = (j * w + i) * 4;
+                        out[dst..dst + 4].copy_from_slice(&page_rgba[src..src + 4]);
+                    }
+                }
+            }
+            180 => {
+                // 180-degree rotation: upright (i, j) comes from page (x + (w - 1 - i), y + (h - 1 - j)).
+                for i in 0..w {
+                    for j in 0..h {
+                        let px = x + (w - 1 - i);
+                        let py = y + (h - 1 - j);
+                        let src = (py * pw + px) * 4;
+                        let dst = (j * w + i) * 4;
+                        out[dst..dst + 4].copy_from_slice(&page_rgba[src..src + 4]);
+                    }
+                }
+            }
+            270 => {
+                // 270-degree rotation: upright (i, j) comes from page (x + (h - 1 - j), y + i),
+                // i.e. upright top-left comes from the packed page's top-right corner.
+                for i in 0..w {
+                    for j in 0..h {
+                        let px = x + (h - 1 - j);
+                        let py = y + i;
                         let src = (py * pw + px) * 4;
                         let dst = (j * w + i) * 4;
                         out[dst..dst + 4].copy_from_slice(&page_rgba[src..src + 4]);
@@ -106,8 +136,8 @@ impl AtlasRegion {
             return upright_rgba.to_vec();
         }
         let mut canvas = vec![0u8; ow * oh * 4];
-        let left = self.offset_x.clamp(0, ow as i32 - rw as i32) as usize;
-        let top = self.top_whitespace().clamp(0, oh as i32 - rh as i32) as usize;
+        let left = self.offset_x.clamp(0, (ow as i32 - rw as i32).max(0)) as usize;
+        let top = self.top_whitespace().clamp(0, (oh as i32 - rh as i32).max(0)) as usize;
         for row in 0..rh {
             if top + row >= oh || left + rw > ow {
                 continue;
@@ -212,6 +242,7 @@ pub fn parse_atlas(text: &str) -> Result<SpineAtlas, AtlasError> {
 
     let flush_region = |page: &mut AtlasPage, region: &mut Option<AtlasRegion>| {
         if let Some(mut r) = region.take() {
+            r.degrees %= 360;
             if r.original_width == 0 && r.original_height == 0 {
                 r.original_width = r.width;
                 r.original_height = r.height;

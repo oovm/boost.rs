@@ -1,4 +1,4 @@
-//! Native reader for Spine `.skel` binary skeletons (4.0, 4.1, 4.2).
+//! Native reader for Spine `.skel` binary skeletons (3.7, 4.0, 4.1, 4.2).
 //!
 //! Format identification follows the binary header's embedded version string rather than
 //! the file extension (so `.skel`, `.skel.bytes`, or a renamed `.bin` all parse identically).
@@ -39,18 +39,34 @@ impl Default for SpineBinaryOptions {
 
 /// Reads the version string from the header without full parsing. Returns `None` when bytes
 /// do not look like a Spine `.skel` file (used for content-based probing regardless of extension).
+fn plausible_skel_version(version: &str) -> bool {
+    (version.starts_with("3.") || version.starts_with("4."))
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+}
+
 pub fn probe_version(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 12 {
         return None;
     }
-    let mut r = Reader::new(bytes);
-    let _low = r.i32().ok()?;
-    let _high = r.i32().ok()?;
-    let version = r.string().ok()??;
-    if (version.starts_with("4.") || version.starts_with("3."))
-        && version.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-        && version.contains('.')
+    // 4.x header: two i32 hash words followed by a length-prefixed version string.
     {
+        let mut r4 = Reader::new(bytes);
+        let found4 = (|| {
+            let _low = r4.i32().ok()?;
+            let _high = r4.i32().ok()?;
+            r4.string().ok().flatten()
+        })();
+        if let Some(version) = found4 {
+            if plausible_skel_version(&version) {
+                return Some(version);
+            }
+        }
+    }
+    // 3.x (and earlier) header: length-prefixed hash string followed by version string.
+    let mut r = Reader::new(bytes);
+    let _hash = r.string().ok()?;
+    let version = r.string().ok()??;
+    if plausible_skel_version(&version) {
         return Some(version);
     }
     None
@@ -61,6 +77,11 @@ pub fn parse(bytes: &[u8]) -> Result<SpineSkeleton, SpineBinaryError> {
 }
 
 pub fn parse_with_options(bytes: &[u8], options: &SpineBinaryOptions) -> Result<SpineSkeleton, SpineBinaryError> {
+    if let Some(probed) = probe_version(bytes)
+        && probed.starts_with("3.7")
+    {
+        return parse_37(bytes, options);
+    }
     let mut r = Reader::new(bytes);
     let low = r.i32()? as u32;
     let high = r.i32()? as u32;
@@ -73,7 +94,7 @@ pub fn parse_with_options(bytes: &[u8], options: &SpineBinaryOptions) -> Result<
     } else if version.starts_with("4.2") {
         Family::V42
     } else {
-        return Err(SpineBinaryError(format!("unsupported Spine binary version `{version}` (supported: 4.0, 4.1, 4.2)")));
+        return Err(SpineBinaryError(format!("unsupported Spine binary version `{version}` (supported: 3.7, 4.0, 4.1, 4.2)")));
     };
     let scale = options.scale;
     let x = r.f32()?;
@@ -660,6 +681,579 @@ fn read_vertex_payload(r: &mut Reader<'_>, vertex_count: usize, weighted: bool, 
 fn read_vertices_40_41(r: &mut Reader<'_>, vertex_count: usize, scale: f32) -> Result<SpineVertices, SpineBinaryError> {
     let weighted = r.boolean()?;
     read_vertex_payload(r, vertex_count, weighted, scale)
+}
+
+
+fn read_vertices_37(r: &mut Reader<'_>, vertex_count: usize, scale: f32) -> Result<SpineVertices, SpineBinaryError> {
+    read_vertices_40_41(r, vertex_count, scale)
+}
+
+/// Parses a Spine 3.7 `.skel` stream (official 3.7 `SkeletonBinary` binary contract).
+fn parse_37(bytes: &[u8], options: &SpineBinaryOptions) -> Result<SpineSkeleton, SpineBinaryError> {
+    let mut r = Reader::new(bytes);
+    let hash = r.string()?.unwrap_or_default();
+    let version = r.string()?.ok_or_else(|| SpineBinaryError("skeleton version must not be null".into()))?;
+    if !version.starts_with("3.7") {
+        return Err(SpineBinaryError(format!("expected Spine 3.7 binary header, got `{version}`")));
+    }
+    let scale = options.scale;
+    let width = r.f32()?;
+    let height = r.f32()?;
+    let nonessential = r.boolean()?;
+    let mut fps = 30.0_f32;
+    let mut images_path = None;
+    let mut audio_path = None;
+    if nonessential {
+        fps = r.f32()?;
+        images_path = r.string()?;
+        audio_path = r.string()?;
+    }
+
+    // Bones (3.7 has no skinRequired boolean in the binary bone record).
+    let bone_count = r.int(true)?;
+    if bone_count > bytes.len() {
+        return Err(SpineBinaryError(format!("bone count {bone_count} exceeds input size")));
+    }
+    let mut bones = Vec::with_capacity(bone_count);
+    for i in 0..bone_count {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("bone name must not be null".into()))?;
+        let parent = if i == 0 { None } else { Some(r.int(true)?) };
+        if let Some(p) = parent {
+            if p >= i {
+                return Err(SpineBinaryError(format!("bone `{name}` parent index {p} out of range")));
+            }
+        }
+        let rotation = r.f32()?;
+        let bx = r.f32()? * scale;
+        let by = r.f32()? * scale;
+        let scale_x = r.f32()?;
+        let scale_y = r.f32()?;
+        let shear_x = r.f32()?;
+        let shear_y = r.f32()?;
+        let length = r.f32()? * scale;
+        let transform_mode = BoneTransformMode::from_index(r.int(true)? as u8);
+        let color = if nonessential { Some(r.i32()? as u32) } else { None };
+        bones.push(SpineBone {
+            name, parent, length, x: bx, y: by, rotation, scale_x, scale_y, shear_x, shear_y,
+            transform_mode, skin_required: false, color, inherit_label: None, icon: None, visible: true,
+        });
+    }
+
+    // Slots
+    let slot_count = r.int(true)?;
+    if slot_count > bytes.len() {
+        return Err(SpineBinaryError(format!("slot count {slot_count} exceeds input size")));
+    }
+    let mut slots = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("slot name must not be null".into()))?;
+        let bone = r.int(true)?;
+        let color = rgba(r.i32()? as u32);
+        let dark_raw = r.i32()?;
+        let dark_color = if dark_raw == -1 {
+            None
+        } else {
+            let u = dark_raw as u32;
+            Some([((u >> 16) & 0xff) as f32 / 255.0, ((u >> 8) & 0xff) as f32 / 255.0, (u & 0xff) as f32 / 255.0])
+        };
+        let attachment = r.string()?;
+        let blend_idx = r.int(true)?;
+        let blend_mode = match blend_idx {
+            0 => "normal",
+            1 => "additive",
+            2 => "multiply",
+            3 => "screen",
+            _ => "normal",
+        }
+        .to_owned();
+        slots.push(SpineSlot { name, bone, color, dark_color, attachment, blend_mode, visible: true });
+    }
+
+    // IK constraints (3.7: mix, bendDirection sbyte, compress, stretch, uniform; no softness field).
+    let mut ik_constraints = Vec::new();
+    for _ in 0..r.int(true)? {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("IK name must not be null".into()))?;
+        let order = r.int(true)?;
+        let bones = read_index_list(&mut r)?;
+        let target = r.int(true)?;
+        let mix = r.f32()?;
+        let bend = r.byte()?;
+        let compress = r.boolean()?;
+        let stretch = r.boolean()?;
+        let uniform = r.boolean()?;
+        ik_constraints.push(SpineIkConstraint {
+            name, order, skin_required: false, bones, target, mix, softness: 0.0,
+            bend_positive: bend > 0, compress, stretch, uniform,
+        });
+    }
+
+    // Transform constraints (3.7: single scaleMix and 4 mixes total).
+    let mut transform_constraints = Vec::new();
+    for _ in 0..r.int(true)? {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("transform name must not be null".into()))?;
+        let order = r.int(true)?;
+        let bones = read_index_list(&mut r)?;
+        let target = r.int(true)?;
+        let local = r.boolean()?;
+        let relative = r.boolean()?;
+        let offset_rotation = r.f32()?;
+        let offset_x = r.f32()? * scale;
+        let offset_y = r.f32()? * scale;
+        let offset_scale_x = r.f32()?;
+        let offset_scale_y = r.f32()?;
+        let offset_shear_y = r.f32()?;
+        let mix_rotate = r.f32()?;
+        let mix_x = r.f32()?;
+        let mix_scale = r.f32()?;
+        let mix_shear_y = r.f32()?;
+        transform_constraints.push(SpineTransformConstraint {
+            name, order, skin_required: false, bones, target, local, relative,
+            offset_rotation, offset_x, offset_y, offset_scale_x, offset_scale_y, offset_shear_y,
+            mix_rotate, mix_x, mix_y: mix_x, mix_scale_x: mix_scale, mix_scale_y: mix_scale, mix_shear_y,
+        });
+    }
+
+    // Path constraints (3.7: no skinRequired bool; mixRotate + translateMix only).
+    let mut path_constraints = Vec::new();
+    for _ in 0..r.int(true)? {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("path name must not be null".into()))?;
+        let order = r.int(true)?;
+        let bones = read_index_list(&mut r)?;
+        let target_slot = r.int(true)?;
+        let position_mode = r.int(true)?;
+        let spacing_mode = r.int(true)?;
+        let rotate_mode = r.int(true)?;
+        let offset_rotation = r.f32()?;
+        let mut position = r.f32()?;
+        if position_mode == 0 {
+            position *= scale;
+        }
+        let mut spacing = r.f32()?;
+        if spacing_mode == 0 || spacing_mode == 1 {
+            spacing *= scale;
+        }
+        let mix_rotate = r.f32()?;
+        let mix_x = r.f32()?;
+        path_constraints.push(SpinePathConstraint {
+            name, order, skin_required: false, bones, target_slot, position_mode, spacing_mode,
+            rotate_mode, offset_rotation, position, spacing, mix_rotate, mix_x, mix_y: 0.0,
+        });
+    }
+
+    // Skins: 3.7 skins carry only slot/attachment maps (no constraint index lists or color).
+    let mut skins: Vec<SpineSkin> = Vec::new();
+    let default_slot_count = r.int(true)?;
+    {
+        let mut skin = SpineSkin::new("default");
+        if default_slot_count > 0 {
+            read_skin_slots_37(&mut r, &mut skin, default_slot_count, nonessential, scale)?;
+        }
+        skins.push(skin);
+    }
+    for _ in 0..r.int(true)? {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("skin name must not be null".into()))?;
+        let slot_count = r.int(true)?;
+        let mut skin = SpineSkin::new(name);
+        read_skin_slots_37(&mut r, &mut skin, slot_count, nonessential, scale)?;
+        skins.push(skin);
+    }
+    resolve_linked_meshes(&mut skins).map_err(SpineBinaryError)?;
+
+    // Events
+    let mut events = Vec::new();
+    for _ in 0..r.int(true)? {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("event name must not be null".into()))?;
+        let int_value = r.int_signed(false)?;
+        let float_value = r.f32()?;
+        let string_value = r.string()?.unwrap_or_default();
+        let audio_path = r.string()?;
+        let (volume, balance) = if audio_path.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+            (r.f32()?, r.f32()?)
+        } else {
+            (1.0, 0.0)
+        };
+        events.push(SpineEventDef { name, int_value, float_value, string_value, audio_path, volume, balance });
+    }
+
+    // Animations
+    let mut animations = Vec::new();
+    let anim_count = r.int(true)?;
+    for _ in 0..anim_count {
+        let name = r.string()?.ok_or_else(|| SpineBinaryError("animation name must not be null".into()))?;
+        let anim = read_animation_37(&mut r, name, &skins, &slots, &path_constraints, &events, scale)?;
+        animations.push(anim);
+    }
+
+    Ok(SpineSkeleton {
+        version, hash, x: 0.0, y: 0.0, width, height, fps, images_path, audio_path,
+        reference_scale: None, bones, slots, ik_constraints, transform_constraints, path_constraints,
+        physics_constraints: Vec::new(), skins, events, animations,
+    })
+}
+
+fn read_skin_slots_37(
+    r: &mut Reader<'_>,
+    skin: &mut SpineSkin,
+    slot_count: usize,
+    nonessential: bool,
+    scale: f32,
+) -> Result<(), SpineBinaryError> {
+    for _ in 0..slot_count {
+        let slot_index = r.int(true)?;
+        let nn = r.int(true)?;
+        for _ in 0..nn {
+            let key = r.string()?.ok_or_else(|| SpineBinaryError("attachment key must not be null".into()))?;
+            let att = read_attachment_37(r, &key, nonessential, scale)?;
+            skin.slots.entry(slot_index).or_default().insert(key, att);
+        }
+    }
+    Ok(())
+}
+
+fn read_attachment_37(
+    r: &mut Reader<'_>,
+    attachment_name: &str,
+    nonessential: bool,
+    scale: f32,
+) -> Result<SpineAttachment, SpineBinaryError> {
+    let name = r.string()?.unwrap_or_else(|| attachment_name.to_owned());
+    let ty = r.byte()?;
+    match ty {
+        0 => {
+            let path = r.string()?.unwrap_or_else(|| name.clone());
+            let rotation = r.f32()?;
+            let x = r.f32()? * scale;
+            let y = r.f32()? * scale;
+            let scale_x = r.f32()?;
+            let scale_y = r.f32()?;
+            let width = r.f32()? * scale;
+            let height = r.f32()? * scale;
+            let color = rgba(r.i32()? as u32);
+            Ok(SpineAttachment::Region { name, path, rotation, x, y, scale_x, scale_y, width, height, color, sequence: None })
+        }
+        1 => {
+            let vertex_count = r.int(true)?;
+            let vertices = read_vertices_37(r, vertex_count, scale)?;
+            let color = if nonessential { rgba(r.i32()? as u32) } else { [1.0; 4] };
+            Ok(SpineAttachment::BoundingBox { name, vertices, color })
+        }
+        2 => {
+            let path = r.string()?.unwrap_or_else(|| name.clone());
+            let color = rgba(r.i32()? as u32);
+            let vertex_count = r.int(true)?;
+            let uvs = r.floats(vertex_count * 2, 1.0)?;
+            let triangles = r.short_array()?;
+            let vertices = read_vertices_37(r, vertex_count, scale)?;
+            let hull_length = r.int(true)?;
+            let mut edges = Vec::new();
+            let mut width = 0.0;
+            let mut height = 0.0;
+            if nonessential {
+                edges = r.short_array()?;
+                width = r.f32()? * scale;
+                height = r.f32()? * scale;
+            }
+            Ok(SpineAttachment::Mesh(SpineMesh {
+                name, path, color, vertex_count, uvs, triangles, hull_length, vertices, edges,
+                width, height, sequence: None, linked_parent: None, linked_skin: None, inherit_timelines: true,
+            }))
+        }
+        3 => {
+            let path = r.string()?.unwrap_or_else(|| name.clone());
+            let color = rgba(r.i32()? as u32);
+            let skin_name = r.string()?.unwrap_or_else(|| "default".to_owned());
+            let parent = r.string()?.ok_or_else(|| SpineBinaryError("linked parent mesh name must not be null".into()))?;
+            let inherit_timelines = r.boolean()?;
+            let mut width = 0.0;
+            let mut height = 0.0;
+            if nonessential {
+                width = r.f32()? * scale;
+                height = r.f32()? * scale;
+            }
+            Ok(SpineAttachment::Mesh(SpineMesh {
+                name, path, color, vertex_count: 0, uvs: Vec::new(), triangles: Vec::new(),
+                hull_length: 0, vertices: SpineVertices::default(), edges: Vec::new(), width, height, sequence: None,
+                linked_parent: Some(parent), linked_skin: Some(skin_name), inherit_timelines,
+            }))
+        }
+        4 => {
+            let closed = r.boolean()?;
+            let constant_speed = r.boolean()?;
+            let vertex_count = r.int(true)?;
+            let vertices = read_vertices_37(r, vertex_count, scale)?;
+            let lengths = r.floats(vertex_count / 3, scale)?;
+            let color = if nonessential { rgba(r.i32()? as u32) } else { [1.0; 4] };
+            Ok(SpineAttachment::Path { name, closed, constant_speed, vertices, lengths, color })
+        }
+        5 => {
+            let rotation = r.f32()?;
+            let x = r.f32()? * scale;
+            let y = r.f32()? * scale;
+            let color = if nonessential { rgba(r.i32()? as u32) } else { [1.0; 4] };
+            Ok(SpineAttachment::Point { name, x, y, rotation, color })
+        }
+        6 => {
+            let end_slot_index = r.int(true)?;
+            let vertex_count = r.int(true)?;
+            let vertices = read_vertices_37(r, vertex_count, scale)?;
+            let color = if nonessential { rgba(r.i32()? as u32) } else { [1.0; 4] };
+            Ok(SpineAttachment::Clipping { name, end_slot: Some(end_slot_index), vertices, color })
+        }
+        other => Err(SpineBinaryError(format!("unknown 3.7 attachment type {other}"))),
+    }
+}
+
+// 3.7 per-frame curve block (CurveTimeline.SetCurve): 1 byte type, bezier carries shared cx1, cy1, cx2, cy2.
+fn read_curve_37(r: &mut Reader<'_>, comp_count: usize) -> Result<SpineCurve, SpineBinaryError> {
+    let curve_type = r.byte()?;
+    Ok(match curve_type {
+        1 => SpineCurve::Stepped,
+        2 => {
+            let p = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+            SpineCurve::Bezier(vec![p; comp_count.max(1)])
+        }
+        _ => SpineCurve::Linear,
+    })
+}
+
+fn read_timeline_37(
+    r: &mut Reader<'_>,
+    frame_count: usize,
+    comp_count: usize,
+    scale_for_component: &[f32],
+) -> Result<Vec<SpineCurveFrame>, SpineBinaryError> {
+    let mut frames = Vec::with_capacity(frame_count);
+    for frame in 0..frame_count {
+        let time = r.f32()?;
+        let mut values = Vec::with_capacity(comp_count);
+        for i in 0..comp_count {
+            let sc = scale_for_component.get(i).copied().unwrap_or(1.0);
+            values.push(r.f32()? * sc);
+        }
+        let curve = if frame + 1 < frame_count { read_curve_37(r, comp_count)? } else { SpineCurve::Linear };
+        frames.push(SpineCurveFrame { time, values, curve });
+    }
+    Ok(frames)
+}
+
+fn read_animation_37(
+    r: &mut Reader<'_>,
+    name: String,
+    skins: &[SpineSkin],
+    slots: &[SpineSlot],
+    path_constraints: &[SpinePathConstraint],
+    events: &[SpineEventDef],
+    scale: f32,
+) -> Result<SpineAnimation, SpineBinaryError> {
+    let mut out = SpineAnimation { name, ..Default::default() };
+    let slot_count = slots.len();
+    let default_skin_idx = skins.iter().position(|s| s.name == "default").unwrap_or(0);
+
+    // Slot timelines (3.7 types: 0 attachment, 1 color, 2 two-color; per-frame curve blocks).
+    for _ in 0..r.int(true)? {
+        let slot_index = r.int(true)?;
+        for _ in 0..r.int(true)? {
+            let timeline_type = r.byte()?;
+            let frame_count = r.int(true)?;
+            match timeline_type {
+                0 => {
+                    let mut times = Vec::with_capacity(frame_count);
+                    let mut names = Vec::with_capacity(frame_count);
+                    for _ in 0..frame_count {
+                        times.push(r.f32()?);
+                        names.push(r.string()?);
+                    }
+                    let frames = times.iter().map(|&t| SpineCurveFrame { time: t, values: Vec::new(), curve: SpineCurve::Stepped }).collect();
+                    out.slot_timelines.push(SpineSlotTimeline {
+                        slot_index, kind: "attachment".into(), frames, attachment_names: names, sequence_frames: Vec::new(),
+                    });
+                }
+                1 | 2 => {
+                    let mut frames = Vec::with_capacity(frame_count);
+                    for frame in 0..frame_count {
+                        let time = r.f32()?;
+                        let u = r.i32()? as u32;
+                        let c = [
+                            ((u >> 24) & 0xff) as f32 / 255.0,
+                            ((u >> 16) & 0xff) as f32 / 255.0,
+                            ((u >> 8) & 0xff) as f32 / 255.0,
+                            (u & 0xff) as f32 / 255.0,
+                        ];
+                        let (values, comp) = if timeline_type == 2 {
+                            let u2 = r.i32()? as u32;
+                            (vec![
+                                c[0], c[1], c[2], c[3],
+                                ((u2 >> 16) & 0xff) as f32 / 255.0,
+                                ((u2 >> 8) & 0xff) as f32 / 255.0,
+                                (u2 & 0xff) as f32 / 255.0,
+                            ], 7usize)
+                        } else {
+                            (c.to_vec(), 4usize)
+                        };
+                        let curve = if frame + 1 < frame_count { read_curve_37(r, comp)? } else { SpineCurve::Linear };
+                        frames.push(SpineCurveFrame { time, values, curve });
+                    }
+                    out.slot_timelines.push(SpineSlotTimeline {
+                        slot_index, kind: if timeline_type == 2 { "rgba2" } else { "rgba" }.into(),
+                        frames, attachment_names: Vec::new(), sequence_frames: Vec::new(),
+                    });
+                }
+                other => return Err(SpineBinaryError(format!("unknown 3.7 slot timeline type {other}"))),
+            }
+        }
+    }
+
+    // Bone timelines (3.7 types: 0 rotate, 1 translate, 2 scale, 3 shear).
+    for _ in 0..r.int(true)? {
+        let bone_index = r.int(true)?;
+        for _ in 0..r.int(true)? {
+            let ty = r.byte()?;
+            let frame_count = r.int(true)?;
+            let (kind, comp, sc): (BoneTimelineKind, usize, Vec<f32>) = match ty {
+                0 => (BoneTimelineKind::Rotate, 1, vec![1.0]),
+                1 => (BoneTimelineKind::Translate, 2, vec![scale, scale]),
+                2 => (BoneTimelineKind::Scale, 2, vec![1.0, 1.0]),
+                3 => (BoneTimelineKind::Shear, 2, vec![1.0, 1.0]),
+                other => return Err(SpineBinaryError(format!("unknown 3.7 bone timeline type {other}"))),
+            };
+            let frames = read_timeline_37(r, frame_count, comp, &sc)?;
+            out.bone_timelines.push(SpineBoneTimeline { bone_index, kind, frames, inherit_modes: Vec::new() });
+        }
+    }
+
+    // IK constraint timelines
+    for _ in 0..r.int(true)? {
+        let index = r.int(true)?;
+        let frame_count = r.int(true)?;
+        let mut frames = Vec::with_capacity(frame_count);
+        let mut bend_positive = Vec::with_capacity(frame_count);
+        let mut compress = Vec::with_capacity(frame_count);
+        let mut stretch = Vec::with_capacity(frame_count);
+        for frame in 0..frame_count {
+            let time = r.f32()?;
+            let mix = r.f32()?;
+            let bend = r.byte()?;
+            let compress_v = r.boolean()?;
+            let stretch_v = r.boolean()?;
+            bend_positive.push(bend > 0);
+            compress.push(compress_v);
+            stretch.push(stretch_v);
+            let curve = if frame + 1 < frame_count { read_curve_37(r, 2)? } else { SpineCurve::Linear };
+            frames.push(SpineCurveFrame { time, values: vec![mix, 0.0], curve });
+        }
+        out.ik_timelines.push(SpineConstraintTimeline {
+            index, kind: "ik".into(), frames, bend_positive, compress, stretch,
+        });
+    }
+
+    // Transform constraint timelines (time, rotateMix, translateMix, scaleMix, shearMix).
+    for _ in 0..r.int(true)? {
+        let index = r.int(true)?;
+        let frame_count = r.int(true)?;
+        let frames = read_timeline_37(r, frame_count, 4, &[1.0; 4])?;
+        out.transform_timelines.push(SpineConstraintTimeline {
+            index, kind: "transform".into(), frames, bend_positive: Vec::new(), compress: Vec::new(), stretch: Vec::new(),
+        });
+    }
+
+    // Path constraint timelines
+    for _ in 0..r.int(true)? {
+        let index = r.int(true)?;
+        let pos_scale = path_constraints.get(index).map(|p| if p.position_mode == 0 { scale } else { 1.0 }).unwrap_or(1.0);
+        let sp_scale = path_constraints.get(index).map(|p| if p.spacing_mode == 0 || p.spacing_mode == 1 { scale } else { 1.0 }).unwrap_or(1.0);
+        for _ in 0..r.int(true)? {
+            let ty = r.byte()?;
+            let frame_count = r.int(true)?;
+            let (kind, comp, sc) = match ty {
+                0 => ("path-position", 1usize, vec![pos_scale]),
+                1 => ("path-spacing", 1, vec![sp_scale]),
+                2 => ("path-mix", 2, vec![1.0, 1.0]),
+                other => return Err(SpineBinaryError(format!("unknown 3.7 path timeline type {other}"))),
+            };
+            let frames = read_timeline_37(r, frame_count, comp, &sc)?;
+            out.path_timelines.push(SpineConstraintTimeline { index, kind: kind.into(), frames, bend_positive: Vec::new(), compress: Vec::new(), stretch: Vec::new() });
+        }
+    }
+
+    // Deform timelines (3.7: skinIndex -> slotIndex -> attachmentName string -> frameCount -> (time, count[, start], floats) -> curve).
+    for _ in 0..r.int(true)? {
+        let skin_index = r.int(true)?;
+        let skin_name = skins.get(skin_index).map(|s| s.name.clone()).unwrap_or_default();
+        for _ in 0..r.int(true)? {
+            let slot_index = r.int(true)?;
+            for _ in 0..r.int(true)? {
+                let attachment_name = r.string()?.ok_or_else(|| SpineBinaryError("deform attachment name must not be null".into()))?;
+                let vsrc = find_attachment_vertices(skins, default_skin_idx, skin_index, slot_index, &attachment_name)
+                    .ok_or_else(|| SpineBinaryError(format!("deform attachment `{skin_name}/{slot_index}/{attachment_name}` not found")))?;
+                let frame_count = r.int(true)?;
+                let base_xy = vsrc.base_deform_xy();
+                let deform_len = base_xy.len();
+                let weighted = vsrc.weighted;
+                let mut frames = Vec::with_capacity(frame_count);
+                for frame in 0..frame_count {
+                    let time = r.f32()?;
+                    let end = r.int(true)?;
+                    let mut offsets = vec![0.0_f32; deform_len];
+                    if end != 0 {
+                        let start = r.int(true)?;
+                        let end_idx = start.checked_add(end).ok_or_else(|| SpineBinaryError("deform offset overflow".into()))?;
+                        if end_idx > deform_len {
+                            return Err(SpineBinaryError(format!("deform range {start}..{end_idx} exceeds {deform_len}")));
+                        }
+                        for slot_val in offsets.iter_mut().take(end_idx).skip(start) {
+                            *slot_val = r.f32()? * scale;
+                        }
+                    }
+                    let positions: Vec<f32> = base_xy.iter().zip(offsets.iter()).map(|(b, o)| b + o).collect();
+                    let curve = if frame + 1 < frame_count { read_curve_37(r, 1)? } else { SpineCurve::Linear };
+                    frames.push(SpineDeformFrame { time, curve, positions });
+                }
+                out.deform_timelines.push(SpineDeformTimeline {
+                    skin_name: skin_name.clone(),
+                    slot_index,
+                    attachment_name: attachment_name.clone(),
+                    weighted,
+                    pair_to_vertex_and_bone: vsrc.pair_to_vertex_and_bone(),
+                    frames,
+                });
+            }
+        }
+    }
+
+    // Draw order timeline
+    for _ in 0..r.int(true)? {
+        let time = r.f32()?;
+        let offset_count = r.int(true)?;
+        let mut offsets = Vec::with_capacity(offset_count);
+        for _ in 0..offset_count {
+            let slot_index = r.int(true)?;
+            let offset = r.int_signed(true)?;
+            offsets.push((slot_index, offset));
+        }
+        out.draw_order.push(SpineDrawOrderFrame { time, draw_order: expand_draw_order(slot_count, &offsets) });
+    }
+
+    // Event timeline (3.7: stringValue has bool presence flag, audio volume/balance if event def has audio).
+    let event_count = r.int(true)?;
+    for _ in 0..event_count {
+        let time = r.f32()?;
+        let event_index = r.int(true)?;
+        let def = events.get(event_index).cloned().unwrap_or(SpineEventDef {
+            name: String::new(), int_value: 0, float_value: 0.0, string_value: String::new(),
+            audio_path: None, volume: 1.0, balance: 0.0,
+        });
+        let int_value = r.int_signed(false)?;
+        let float_value = r.f32()?;
+        let string_value = if r.boolean()? { r.string()?.unwrap_or_default() } else { def.string_value.clone() };
+        let (volume, balance) = if def.audio_path.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+            (r.f32()?, r.f32()?)
+        } else {
+            (def.volume, def.balance)
+        };
+        out.events.push(SpineEventFrame { time, event_name: def.name, int_value, float_value, string_value, volume, balance });
+    }
+
+    Ok(out)
 }
 
 /// 4.2 `readVertices(input, weighted)`: reads `vertexCount` varint inside, weighted comes from flags.
@@ -1743,5 +2337,126 @@ mod tests {
         let err = parse(&wrong).unwrap_err();
         assert!(err.0.contains("unsupported Spine binary version"));
         assert_eq!(probe_version(&wrong).as_deref(), Some("3.8.99"));
+    }
+
+    struct W37 { buf: Vec<u8> }
+    impl W37 {
+        fn u8(&mut self, v: u8) { self.buf.push(v); }
+        fn bool(&mut self, v: bool) { self.buf.push(u8::from(v)); }
+        fn i32(&mut self, v: i32) { self.buf.extend_from_slice(&v.to_be_bytes()); }
+        fn f32(&mut self, v: f32) { self.buf.extend_from_slice(&v.to_be_bytes()); }
+        fn varint(&mut self, mut v: u32) {
+            loop {
+                if v & !0x7f == 0 { self.buf.push(v as u8); break; }
+                self.buf.push(((v & 0x7f) | 0x80) as u8);
+                v >>= 7;
+            }
+        }
+        fn string(&mut self, s: Option<&str>) {
+            match s {
+                None => self.varint(0),
+                Some("") => self.varint(1),
+                Some(s) => { self.varint((s.len() + 1) as u32); self.buf.extend_from_slice(s.as_bytes()); }
+            }
+        }
+        fn curve_bezier(&mut self) { self.u8(2); self.f32(0.25); self.f32(0.1); self.f32(0.75); self.f32(0.9); }
+    }
+
+    fn build_37_fixture() -> Vec<u8> {
+        let mut w = W37 { buf: Vec::new() };
+        w.string(Some("hash123"));
+        w.string(Some("3.7.93"));
+        w.f32(200.0); w.f32(300.0);
+        w.bool(true);
+        w.f32(30.0);
+        w.string(Some("images/"));
+        w.string(Some("audio/"));
+        // bones: root + child
+        w.varint(2);
+        w.string(Some("root"));
+        w.f32(0.0); w.f32(0.0); w.f32(10.0); w.f32(1.0); w.f32(1.0); w.f32(0.0); w.f32(0.0); w.f32(50.0);
+        w.varint(0); w.i32(-1); // transformMode varint, nonessential color
+        w.string(Some("child"));
+        w.varint(0);
+        w.f32(45.0); w.f32(20.0); w.f32(0.0); w.f32(1.0); w.f32(1.0); w.f32(0.0); w.f32(0.0); w.f32(30.0);
+        w.varint(0); w.i32(-1);
+        // slots: 1 slot on bone 1
+        w.varint(1);
+        w.string(Some("bodySlot")); w.varint(1); w.i32(0xffffffffu32 as i32); w.i32(-1);
+        w.string(Some("body")); w.varint(0);
+        // IK, transform, path counts = 0
+        w.varint(0); w.varint(0); w.varint(0);
+        // default skin: 1 slot entry, region "body"
+        w.varint(1);
+        w.varint(0); w.varint(1);
+        w.string(Some("body")); // key
+        w.string(None); // name null -> use key
+        w.u8(0); // Region type
+        w.string(None); // path null -> name
+        w.f32(10.0); w.f32(2.0); w.f32(3.0); w.f32(1.0); w.f32(1.0); w.f32(64.0); w.f32(32.0); w.i32(0xffffffffu32 as i32);
+        // named skins count = 0
+        w.varint(0);
+        // events: 1 with audio
+        w.varint(1);
+        w.string(Some("hit")); w.int_signed_for_test(-3); w.f32(2.5); w.string(Some("str")); w.string(Some("hit.wav")); w.f32(0.8); w.f32(-0.2);
+        // animations: 1
+        w.varint(1);
+        w.string(Some("idle"));
+        // slot timelines: 1 slot with 1 attachment timeline (2 frames)
+        w.varint(1);
+        w.varint(0);
+        w.varint(1);
+        w.u8(0); w.varint(2);
+        w.f32(0.0); w.string(Some("body"));
+        w.f32(1.0); w.string(None);
+        // bone timelines: 1 bone (index 1) with 1 rotate timeline (2 frames + bezier)
+        w.varint(1);
+        w.varint(1);
+        w.varint(1);
+        w.u8(0); w.varint(2);
+        w.f32(0.0); w.f32(5.0); w.curve_bezier();
+        w.f32(1.0); w.f32(25.0);
+        // IK/transform/path timelines = 0
+        w.varint(0); w.varint(0); w.varint(0);
+        // deform = 0, draw order = 0
+        w.varint(0); w.varint(0);
+        // event timeline: 1 frame
+        w.varint(1);
+        w.f32(0.5); w.varint(0); w.int_signed_for_test(9); w.f32(3.0); w.bool(true); w.string(Some("custom")); w.f32(0.5); w.f32(0.1);
+        w.buf
+    }
+
+    trait W37Extra { fn int_signed_for_test(&mut self, v: i32); }
+    impl W37Extra for W37 {
+        fn int_signed_for_test(&mut self, v: i32) {
+            let u = ((v as u32) << 1) ^ ((v >> 31) as u32);
+            self.varint(u);
+        }
+    }
+
+    #[test]
+    fn parses_spine_37_binary_header_skin_timelines_and_eof() {
+        let bytes = build_37_fixture();
+        assert_eq!(probe_version(&bytes).as_deref(), Some("3.7.93"));
+        let sk = parse(&bytes).expect("3.7 fixture parses");
+        assert_eq!(sk.version, "3.7.93");
+        assert_eq!(sk.bones.len(), 2);
+        assert_eq!(sk.slots.len(), 1);
+        assert_eq!(sk.slots[0].attachment.as_deref(), Some("body"));
+        assert_eq!(sk.animations.len(), 1);
+        let anim = &sk.animations[0];
+        assert_eq!(anim.bone_timelines.len(), 1);
+        assert_eq!(anim.slot_timelines.len(), 1);
+        assert_eq!(anim.events.len(), 1);
+        assert_eq!(anim.events[0].string_value, "custom");
+        assert!((anim.events[0].volume - 0.5).abs() < 1e-5);
+        match &anim.bone_timelines[0].frames[0].curve {
+            SpineCurve::Bezier(c) => assert!((c[0][0] - 0.25).abs() < 1e-6 && (c[0][3] - 0.9).abs() < 1e-6),
+            other => panic!("expected bezier curve, got {other:?}"),
+        }
+        // Truncations must fail without panicking.
+        for cut in [1usize, 4, 20, 80, bytes.len() / 2, bytes.len() - 3] {
+            assert!(parse(&bytes[..cut]).is_err(), "expected error at cut {cut}");
+        }
     }
 }
