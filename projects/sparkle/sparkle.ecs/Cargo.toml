@@ -1,0 +1,12 @@
+[package]
+name = "sparkle-ecs"
+description = "Sparkle ECS: archetype storage, generational entities, resources, and systems"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+sparkle-types = { workspace = true }
