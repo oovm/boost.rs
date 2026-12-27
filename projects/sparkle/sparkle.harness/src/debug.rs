@@ -6,7 +6,12 @@ use std::collections::BTreeMap;
 
 use sparkle_runtime::{Advance, Phase, RuntimeError, RuntimeStatus, ScriptEvent};
 
-use crate::{driver::HeadlessDriver, observe::ProbeValue, scenario::HarnessError};
+use crate::{
+    driver::HeadlessDriver,
+    observe::ProbeValue,
+    replay::recording_from_report_json,
+    scenario::{HarnessError, Scenario},
+};
 
 /// 断点条件。全部按相位边界判定；暂停在安全点，不抢占正在执行的系统。
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +178,51 @@ pub struct DebugSession {
     previous_fields: BTreeMap<String, ProbeValue>,
     skip_point: Option<(u64, Option<u64>, Phase)>,
     last_hit: Option<BreakHit>,
+}
+
+/// 从失败报告 JSON 恢复现场并建立调试会话。
+///
+/// 使用报告中记录的规格与实际交付输入重建运行时，已交付输入不会重复注入。当前场景的产品或
+/// 用例身份与报告不一致时返回 [`HarnessError::Scenario`]，不创建会话。
+pub fn debug_session_from_report(
+    scenario: &dyn Scenario,
+    report_json: &str,
+    breakpoints: Vec<Breakpoint>,
+) -> Result<DebugSession, HarnessError> {
+    let recording = recording_from_report_json(report_json)?;
+    if scenario.spec().product != recording.spec.product || scenario.spec().case != recording.spec.case {
+        return Err(HarnessError::Scenario(format!(
+            "failure report identity {}/{} does not match current scenario {}/{}",
+            recording.spec.product,
+            recording.spec.case,
+            scenario.spec().product,
+            scenario.spec().case
+        )));
+    }
+    let runtime = scenario.build()?;
+    if runtime.clock().hz() != recording.spec.step_hz || runtime.clock().max_steps_per_frame() != recording.spec.max_steps_per_frame {
+        return Err(HarnessError::Scenario(format!(
+            "runtime clock ({} Hz, max {}) does not match failure report ({} Hz, max {})",
+            runtime.clock().hz(),
+            runtime.clock().max_steps_per_frame(),
+            recording.spec.step_hz,
+            recording.spec.max_steps_per_frame
+        )));
+    }
+    let mut driver = HeadlessDriver::new(runtime);
+    driver.runtime_mut().enable_trace(8192);
+    scenario.register_probes(driver.inspectors_mut());
+    for event in &recording.events {
+        driver
+            .runtime_mut()
+            .push_input_at_step(event.step, event.kind.clone())
+            .map_err(|err| HarnessError::Scenario(format!("recorded input rejected: {err}")))?;
+    }
+    let mut session = DebugSession::new(driver);
+    for breakpoint in breakpoints {
+        session.add_breakpoint(breakpoint);
+    }
+    Ok(session)
 }
 
 impl DebugSession {

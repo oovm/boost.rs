@@ -7,7 +7,7 @@ use sparkle_runtime::Phase;
 use crate::{
     driver::HeadlessDriver,
     json,
-    observe::ProbeValue,
+    observe::{Observation, ProbeValue},
     replay::{FirstDiff, RecordedInput},
     scenario::{Expectation, ScenarioSpec},
 };
@@ -80,6 +80,8 @@ pub struct FailureBundle {
     pub spec: ScenarioSpec,
     /// 失败前实际交付的输入序列，可直接用于复跑与调试。
     pub inputs: Vec<RecordedInput>,
+    /// 失败前保留的逐相位观测；用于回放首差比较与调试现场检查。
+    pub observations: Vec<Observation>,
     /// `product/case`。
     pub scenario: String,
     /// 随机种子。
@@ -169,9 +171,10 @@ impl TestReport {
             .join(",");
         let failure = match &self.failure {
             Some(f) => format!(
-                "{{\"spec\":{},\"inputs\":{},\"scenario\":{},\"seed\":{},\"last_committed_step\":{},\"last_phase\":{},\"first_diff\":{},\"timeline_tail\":{},\"rerun_command\":{},\"reason\":{}}}",
+                "{{\"spec\":{},\"inputs\":{},\"observations\":{},\"scenario\":{},\"seed\":{},\"last_committed_step\":{},\"last_phase\":{},\"first_diff\":{},\"timeline_tail\":{},\"rerun_command\":{},\"reason\":{}}}",
                 f.spec.to_json(),
                 recorded_inputs_json(&f.inputs),
+                observations_json(&f.observations),
                 json::escape(&f.scenario),
                 f.seed,
                 f.last_committed_step,
@@ -211,6 +214,11 @@ fn recorded_inputs_json(inputs: &[RecordedInput]) -> String {
         .map(|input| format!("{{\"step\":{},\"seq\":{},\"kind\":{}}}", input.step, input.seq, crate::scenario::input_kind_to_json(&input.kind)))
         .collect::<Vec<_>>()
         .join(",");
+    format!("[{items}]")
+}
+
+fn observations_json(observations: &[Observation]) -> String {
+    let items = observations.iter().map(Observation::to_json).collect::<Vec<_>>().join(",");
     format!("[{items}]")
 }
 
@@ -354,6 +362,7 @@ pub fn failure_bundle(
             .map(|event| RecordedInput { step: event.step, seq: event.seq, kind: event.kind.clone() })
             .collect(),
         scenario: format!("{}/{}", spec.product, spec.case),
+        observations: driver.observations().iter().cloned().collect(),
         seed: spec.seed,
         last_committed_step: driver.runtime().counters().steps_committed,
         last_phase: observations.back().map(|o| o.phase),

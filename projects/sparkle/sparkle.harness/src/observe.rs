@@ -219,7 +219,127 @@ pub struct Observation {
     pub script_query_refreshes: u64,
 }
 
+/// 从 JSON 值恢复探针值；文本 `"NaN"`、`"Infinity"`、`"-Infinity"` 恢复为浮点特殊值。
+pub(crate) fn probe_value_from_json(value: &json::Value) -> Result<ProbeValue, String> {
+    match value {
+        json::Value::Null => Ok(ProbeValue::Null),
+        json::Value::Bool(raw) => Ok(ProbeValue::Bool(*raw)),
+        json::Value::String(raw) => match raw.as_str() {
+            "NaN" => Ok(ProbeValue::Float(f64::NAN)),
+            "Infinity" => Ok(ProbeValue::Float(f64::INFINITY)),
+            "-Infinity" => Ok(ProbeValue::Float(f64::NEG_INFINITY)),
+            _ => Ok(ProbeValue::Text(raw.clone())),
+        },
+        json::Value::Number(raw) => {
+            if raw.contains(|ch: char| matches!(ch, '.' | 'e' | 'E')) {
+                raw.parse::<f64>().map(ProbeValue::Float).map_err(|_| format!("invalid float `{raw}`"))
+            }
+            else if let Ok(int) = raw.parse::<i64>() {
+                Ok(ProbeValue::Int(int))
+            }
+            else {
+                raw.parse::<f64>().map(ProbeValue::Float).map_err(|_| format!("invalid number `{raw}`"))
+            }
+        }
+        _ => Err("probe value must be null, boolean, number, string or special float".to_string()),
+    }
+}
+
+fn phase_from_name(name: &str) -> Option<Phase> {
+    match name {
+        "input" => Some(Phase::Input),
+        "systems" => Some(Phase::Systems),
+        "script_events" => Some(Phase::ScriptEvents),
+        "command_commit" => Some(Phase::CommandCommit),
+        "frame_end" => Some(Phase::FrameEnd),
+        "draw_prepare" => Some(Phase::DrawPrepare),
+        _ => None,
+    }
+}
+
+fn u64_array_json(items: &[KeyCode]) -> String {
+    let inner = items.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    format!("[{inner}]")
+}
+
 impl Observation {
+    /// 导出为紧凑 JSON；字段快照按字段名有序。
+    pub fn to_json(&self) -> String {
+        let fields =
+            self.fields.iter().map(|(name, value)| format!("{}:{}", json::escape(name), value.to_json())).collect::<Vec<_>>().join(",");
+        format!(
+            "{{\"frame\":{},\"step\":{},\"phase\":{},\"committed_step\":{},\"fields\":{{{fields}}},\"pressed\":{},\"released\":{},\"script_events\":{},\"commands\":{},\"frame_end_runs\":{},\"script_query_refreshes\":{}}}",
+            self.frame,
+            json::opt_u64(self.step),
+            json::escape(self.phase.as_str()),
+            self.committed_step,
+            u64_array_json(&self.pressed),
+            u64_array_json(&self.released),
+            json::string_array(&self.script_events),
+            json::string_array(&self.commands),
+            self.frame_end_runs,
+            self.script_query_refreshes
+        )
+    }
+
+    /// 从 JSON 值恢复观测记录。
+    pub(crate) fn from_value(value: &json::Value) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| "observation must be an object".to_string())?;
+        let u64_field = |key: &str| -> Result<u64, String> {
+            object.get(key).and_then(json::Value::as_u64).ok_or_else(|| format!("observation field `{key}` must be an unsigned integer"))
+        };
+        let frame = u64_field("frame")?;
+        let step = match object.get("step") {
+            None | Some(json::Value::Null) => None,
+            Some(value) => Some(value.as_u64().ok_or_else(|| "observation field `step` must be an unsigned integer or null".to_string())?),
+        };
+        let phase_name =
+            object.get("phase").and_then(json::Value::as_str).ok_or_else(|| "observation field `phase` must be a string".to_string())?;
+        let phase = phase_from_name(phase_name).ok_or_else(|| format!("unknown observation phase `{phase_name}`"))?;
+        let committed_step = u64_field("committed_step")?;
+        let fields_object =
+            object.get("fields").and_then(json::Value::as_object).ok_or_else(|| "observation field `fields` must be an object".to_string())?;
+        let mut fields = BTreeMap::new();
+        for (name, raw) in fields_object {
+            fields.insert(name.clone(), probe_value_from_json(raw).map_err(|err| format!("observation field `{name}`: {err}"))?);
+        }
+        let key_array = |key: &str| -> Result<Vec<KeyCode>, String> {
+            object
+                .get(key)
+                .and_then(json::Value::as_array)
+                .ok_or_else(|| format!("observation field `{key}` must be an array"))?
+                .iter()
+                .map(|item| {
+                    item.as_u64()
+                        .and_then(|code| KeyCode::try_from(code).ok())
+                        .ok_or_else(|| format!("observation field `{key}` entries must be key codes"))
+                })
+                .collect()
+        };
+        let string_array = |key: &str| -> Result<Vec<String>, String> {
+            object
+                .get(key)
+                .and_then(json::Value::as_array)
+                .ok_or_else(|| format!("observation field `{key}` must be an array"))?
+                .iter()
+                .map(|item| item.as_str().map(str::to_string).ok_or_else(|| format!("observation field `{key}` entries must be strings")))
+                .collect()
+        };
+        Ok(Self {
+            frame,
+            step,
+            phase,
+            committed_step,
+            fields,
+            pressed: key_array("pressed")?,
+            released: key_array("released")?,
+            script_events: string_array("script_events")?,
+            commands: string_array("commands")?,
+            frame_end_runs: u64_field("frame_end_runs")?,
+            script_query_refreshes: u64_field("script_query_refreshes")?,
+        })
+    }
+
     /// 单行摘要，用于失败包时间线尾部。
     pub fn summary_line(&self) -> String {
         let step = match (self.step, self.phase) {
