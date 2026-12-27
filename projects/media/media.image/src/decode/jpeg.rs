@@ -56,7 +56,7 @@ pub fn decode_jpeg(bytes: &[u8], limits: DecodeLimits) -> Result<DecodedImage, D
                 pos = payload_end;
                 let reader = ScanReader::new(&bytes[payload_end..]);
                 let frame = frame.as_mut().ok_or(DecodeError::Malformed("SOS before SOF"))?;
-                let reader = decode_scan(reader, frame, &scan, &quant, &dc_tables, &ac_tables)?;
+                let reader = decode_scan(reader, frame, &scan, &quant, &dc_tables, &ac_tables, restart_interval)?;
                 scan_done = true;
                 pos += reader.pos;
                 break;
@@ -482,6 +482,7 @@ fn decode_scan<'a>(
     quant: &[[u16; 64]; 4],
     dc_tables: &[Option<HuffmanTable>; 4],
     ac_tables: &[Option<HuffmanTable>; 4],
+    restart_interval: usize,
 ) -> Result<ScanReader<'a>, DecodeError> {
     let cos = cosine_table();
     let mcu_w = 8 * frame.max_h;
@@ -495,6 +496,21 @@ fn decode_scan<'a>(
     let mut done = false;
 
     for index in 0..total {
+        if restart_interval > 0 && index > 0 && index % restart_interval == 0 {
+            // T.81 F.2.5: at each restart interval boundary discard the current
+            // byte's padding bits and consume the RSTm marker, then reset DC predictors.
+            reader.bit = -1;
+            while reader.marker.is_none() {
+                reader.ensure_byte()?;
+            }
+            match reader.marker {
+                Some(m) if (0xD0..=0xD7).contains(&m) => {
+                    reader.marker = None;
+                    predictors.fill(0);
+                }
+                _ => return Err(DecodeError::Malformed("expected restart marker at restart interval boundary")),
+            }
+        }
         if reader.marker.is_some() {
             match reader.marker {
                 Some(m) if (0xD0..=0xD7).contains(&m) => {
