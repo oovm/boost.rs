@@ -6,7 +6,8 @@ use std::{env, fs, process::exit, thread::sleep, time::Duration};
 
 use sparkle_ecs::World;
 use sparkle_harness::{
-    Expectation, FramePlan, HarnessError, Inspectors, ProbeValue, RunStatus, Scenario, ScenarioSpec, TestMode, Tolerance, run_scenario,
+    Expectation, FramePlan, HarnessError, Inspectors, PROTOCOL_VERSION, ProbeValue, RunStatus, Scenario, ScenarioSpec, TestMode, Tolerance,
+    WorkerRequest, run_scenario,
 };
 use sparkle_runtime::{InputEventKind, InputSnapshot, KEY_SPACE, Runtime};
 
@@ -88,6 +89,16 @@ fn build_worker_scenario(case: &str, seed: u64) -> Option<WorkerScenario> {
                 expectations: vec![expect_end("pressed_edges", 1), expect_end("held_steps", 3), expect_end("released_edges", 1)],
             })
         }
+        "requires_env" => {
+            let mut spec = ScenarioSpec::new("counter", "requires_env", TestMode::Sim);
+            spec.seed = seed;
+            spec.plan = FramePlan::Steps(20);
+            spec.inputs = vec![(3, press()), (6, release())];
+            Some(WorkerScenario {
+                spec,
+                expectations: vec![expect_end("pressed_edges", 1), expect_end("held_steps", 3), expect_end("released_edges", 1)],
+            })
+        }
         "assertion_fail" => {
             let mut spec = ScenarioSpec::new("counter", "assertion_fail", TestMode::Sim);
             spec.seed = seed;
@@ -111,8 +122,99 @@ fn build_worker_scenario(case: &str, seed: u64) -> Option<WorkerScenario> {
     }
 }
 
+struct RequirementFailureScenario {
+    spec: ScenarioSpec,
+    missing: String,
+}
+
+impl Scenario for RequirementFailureScenario {
+    fn spec(&self) -> &ScenarioSpec {
+        &self.spec
+    }
+
+    fn build(&self) -> Result<Runtime, HarnessError> {
+        Err(HarnessError::Scenario(format!("missing required input `{}`", self.missing)))
+    }
+}
+
+fn requirement_met(requirement: &str) -> bool {
+    if let Some(name) = requirement.strip_prefix("env:") {
+        return env::var_os(name).is_some_and(|value| !value.is_empty());
+    }
+    if let Some(path) = requirement.strip_prefix("file:") {
+        return std::path::Path::new(path).exists();
+    }
+    // 未知前置要求由用例自行判定，不在通用入口猜测。
+    true
+}
+
+fn finish(scenario: &dyn Scenario, report_path: &str) -> ! {
+    let report = run_scenario(scenario);
+    if let Err(err) = fs::write(report_path, report.to_json()) {
+        eprintln!("cannot write report `{report_path}`: {err}");
+        exit(5);
+    }
+    let code = match report.status {
+        RunStatus::Passed => 0,
+        RunStatus::AssertionFailed => 1,
+        RunStatus::Blocked => 3,
+        RunStatus::Unsupported => 4,
+        _ => 2,
+    };
+    exit(code);
+}
+
+fn worker_scenario(case: &str, seed: u64) -> Option<WorkerScenario> {
+    build_worker_scenario(case, seed)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--request") {
+        let Some(request_path) = args.get(2)
+        else {
+            eprintln!("usage: sparkle-harness-worker --request <request-path>");
+            exit(64);
+        };
+        let text = match fs::read_to_string(request_path) {
+            Ok(text) => text,
+            Err(err) => {
+                eprintln!("cannot read request `{request_path}`: {err}");
+                exit(64);
+            }
+        };
+        let request = match WorkerRequest::from_json(&text) {
+            Ok(request) => request,
+            Err(err) => {
+                eprintln!("rejected worker request: {err}");
+                exit(if matches!(err, HarnessError::Unsupported(_)) { 4 } else { 64 });
+            }
+        };
+        if request.protocol_version != PROTOCOL_VERSION || request.product != "counter" {
+            eprintln!("rejected worker request for product `{}` protocol {}", request.product, request.protocol_version);
+            exit(64);
+        }
+        match request.case.as_str() {
+            "crash" => std::process::abort(),
+            "timeout" => {
+                sleep(Duration::from_secs(60));
+                exit(0);
+            }
+            _ => {}
+        }
+        if let Some(missing) = request.requires.iter().find(|requirement| !requirement_met(requirement)) {
+            let mut spec = ScenarioSpec::new(request.product, request.case, request.mode);
+            spec.seed = request.seed;
+            let scenario = RequirementFailureScenario { spec, missing: missing.clone() };
+            finish(&scenario, &request.report_path);
+        }
+        let Some(scenario) = worker_scenario(&request.case, request.seed)
+        else {
+            eprintln!("unknown worker case `{}`", request.case);
+            exit(64);
+        };
+        finish(&scenario, &request.report_path);
+    }
     if args.len() < 4 {
         eprintln!("usage: sparkle-harness-worker <case> <report-path> <seed>");
         exit(64);
@@ -132,22 +234,10 @@ fn main() {
         }
         _ => {}
     }
-    let Some(scenario) = build_worker_scenario(case, seed)
+    let Some(scenario) = worker_scenario(case, seed)
     else {
         eprintln!("unknown worker case `{case}`");
         exit(64);
     };
-    let report = run_scenario(&scenario);
-    if let Err(err) = fs::write(report_path, report.to_json()) {
-        eprintln!("cannot write report `{report_path}`: {err}");
-        exit(5);
-    }
-    let code = match report.status {
-        RunStatus::Passed => 0,
-        RunStatus::AssertionFailed => 1,
-        RunStatus::Blocked => 3,
-        RunStatus::Unsupported => 4,
-        _ => 2,
-    };
-    exit(code);
+    finish(&scenario, report_path);
 }

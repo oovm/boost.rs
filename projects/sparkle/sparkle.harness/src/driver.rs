@@ -347,6 +347,8 @@ fn unsupported_report(spec: &ScenarioSpec, rerun: &str, reason: String) -> TestR
         frames_completed: 0,
         first_diff: None,
         failure: Some(FailureBundle {
+            spec: spec.clone(),
+            inputs: Vec::new(),
             scenario: format!("{}/{}", spec.product, spec.case),
             seed: spec.seed,
             last_committed_step: 0,
@@ -382,6 +384,8 @@ pub(crate) fn blocked_report(spec: &ScenarioSpec, rerun: &str, reason: String) -
         frames_completed: 0,
         first_diff: None,
         failure: Some(FailureBundle {
+            spec: spec.clone(),
+            inputs: Vec::new(),
             scenario: format!("{}/{}", spec.product, spec.case),
             seed: spec.seed,
             last_committed_step: 0,

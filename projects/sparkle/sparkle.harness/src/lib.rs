@@ -5,9 +5,11 @@
 
 #![forbid(missing_docs)]
 
+pub mod catalog;
 pub mod debug;
 pub mod driver;
 pub mod observe;
+pub mod protocol;
 pub mod replay;
 pub mod report;
 pub mod scenario;
@@ -15,9 +17,11 @@ pub mod schedule;
 
 mod json;
 
+pub use catalog::{CATALOG_SCHEMA, CURRENT_PROTOCOL_VERSION, CaseManifest, Catalog, CatalogLauncher, PlanRequest, ProductManifest, task_id};
 pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView};
 pub use driver::{HeadlessDriver, PlanExecution};
 pub use observe::{Inspectors, Observation, ProbeValue};
+pub use protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest};
 pub use replay::{FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, replay_recording};
 pub use report::{AssertionOutcome, FailureBundle, RunStatus, TestReport};
 pub use scenario::{
