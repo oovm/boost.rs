@@ -153,6 +153,17 @@ fn curve_spec(key_frame: &Value, components: usize) -> SpineCurve {
     }
 }
 
+/// Maps a 4-channel 3.x transform-timeline curve (rotate, translate, scale, shear)
+/// onto the 6-channel 4.x value order (rotate, x, y, scaleX, scaleY, shearY).
+fn expand_four_channel_curve(curve: SpineCurve) -> SpineCurve {
+    match curve {
+        SpineCurve::Bezier(controls) if controls.len() >= 4 => {
+            SpineCurve::Bezier(vec![controls[0], controls[1], controls[1], controls[2], controls[2], controls[3]])
+        }
+        other => other,
+    }
+}
+
 fn bone_transform_from_json(obj: &Value) -> (BoneTransformMode, Option<String>) {
     if let Some(inherit) = obj.get("inherit").and_then(Value::as_str) {
         let mode = BoneTransformMode::from_name(inherit);
@@ -438,12 +449,14 @@ pub fn parse_value(root: &Value) -> Result<SpineSkeleton, SpineJsonError> {
                 offset_scale_x: num(c, "scaleX", num(c, "offsetScaleX", 0.0)),
                 offset_scale_y: num(c, "scaleY", num(c, "offsetScaleY", 0.0)),
                 offset_shear_y: num(c, "shearY", num(c, "offsetShearY", 0.0)),
-                mix_rotate: num(c, "mixRotate", 1.0),
-                mix_x: num(c, "mixX", 1.0),
-                mix_y: num(c, "mixY", 1.0),
-                mix_scale_x: num(c, "mixScaleX", 1.0),
-                mix_scale_y: num(c, "mixScaleY", 1.0),
-                mix_shear_y: num(c, "mixShearY", 1.0),
+                // 4.x: mixRotate/mixX/mixY/mixScaleX/mixScaleY/mixShearY.
+                // 3.x: rotateMix/translateMix/scaleMix/shearMix (omitted = 1.0).
+                mix_rotate: num(c, "mixRotate", num(c, "rotateMix", 1.0)),
+                mix_x: num(c, "mixX", num(c, "translateMix", 1.0)),
+                mix_y: num(c, "mixY", num(c, "mixX", num(c, "translateMix", 1.0))),
+                mix_scale_x: num(c, "mixScaleX", num(c, "scaleMix", 1.0)),
+                mix_scale_y: num(c, "mixScaleY", num(c, "mixScaleX", num(c, "scaleMix", 1.0))),
+                mix_shear_y: num(c, "mixShearY", num(c, "shearMix", 1.0)),
             });
         }
     }
@@ -753,15 +766,38 @@ fn parse_animation(
             let index = find_transform_idx(transform, cname)?;
             if let Some(arr) = raw.as_array() {
                 if arr.is_empty() { continue; }
-                let frames = arr.iter().map(|f| {
-                    let mx = num(f, "mixX", 1.0);
-                    let msx = num(f, "mixScaleX", 1.0);
-                    SpineCurveFrame {
-                        time: num(f, "time", 0.0),
-                        values: vec![num(f, "mixRotate", 1.0), mx, num(f, "mixY", mx), msx, num(f, "mixScaleY", msx), num(f, "mixShearY", 1.0)],
-                        curve: curve_spec(f, 6),
-                    }
-                }).collect();
+                let uses_4x_names = arr.iter().any(|f| {
+                    f.get("mixRotate").is_some()
+                        || f.get("mixX").is_some()
+                        || f.get("mixY").is_some()
+                        || f.get("mixScaleX").is_some()
+                        || f.get("mixScaleY").is_some()
+                        || f.get("mixShearY").is_some()
+                });
+                let frames = if uses_4x_names {
+                    arr.iter().map(|f| {
+                        let mx = num(f, "mixX", 1.0);
+                        let msx = num(f, "mixScaleX", 1.0);
+                        SpineCurveFrame {
+                            time: num(f, "time", 0.0),
+                            values: vec![num(f, "mixRotate", 1.0), mx, num(f, "mixY", mx), msx, num(f, "mixScaleY", msx), num(f, "mixShearY", 1.0)],
+                            curve: curve_spec(f, 6),
+                        }
+                    }).collect()
+                } else {
+                    // Spine 3.x writes four mixes (rotateMix, translateMix, scaleMix, shearMix); 1.0 when omitted.
+                    arr.iter().map(|f| {
+                        let rotate = num(f, "rotateMix", 1.0);
+                        let translate = num(f, "translateMix", 1.0);
+                        let scale = num(f, "scaleMix", 1.0);
+                        let shear = num(f, "shearMix", 1.0);
+                        SpineCurveFrame {
+                            time: num(f, "time", 0.0),
+                            values: vec![rotate, translate, translate, scale, scale, shear],
+                            curve: expand_four_channel_curve(curve_spec(f, 4)),
+                        }
+                    }).collect()
+                };
                 out.transform_timelines.push(SpineConstraintTimeline { index, kind: "transform".into(), frames, bend_positive: Vec::new(), compress: Vec::new(), stretch: Vec::new() });
             }
         }
@@ -986,5 +1022,28 @@ mod tests {
         let bt = &sk38.animation("a").unwrap().bone_timelines[0];
         assert_eq!(bt.kind, BoneTimelineKind::Rotate);
         assert!(matches!(bt.frames[0].curve, SpineCurve::Bezier(_)));
+
+        // 3.8 transform constraints use rotateMix/translateMix/scaleMix/shearMix in setup and timelines.
+        let text38_transform = r##"{
+  "skeleton": { "spine": "3.8.75" },
+  "bones": [ { "name": "root" }, { "name": "b1", "parent": "root" } ],
+  "slots": [ { "name": "s0", "bone": "b1" } ],
+  "skins": { "default": { "s0": { "r": { "width": 10, "height": 20 } } } },
+  "transform": [ { "name": "tc", "order": 1, "bones": ["b1"], "target": "root", "rotateMix": 0.04, "translateMix": 0.3, "scaleMix": 0, "shearMix": 0.6 } ],
+  "animations": { "a": { "transform": { "tc": [ { "time": 0.5 }, { "time": 1, "rotateMix": 0.2, "translateMix": 0.4, "scaleMix": 0.6, "shearMix": 0.8 } ] } } }
+}"##;
+        let sk_t = parse_json(text38_transform).expect("json 3.8 transform parse");
+        let tc = &sk_t.transform_constraints[0];
+        assert!((tc.mix_rotate - 0.04).abs() < 1e-6);
+        assert!((tc.mix_x - 0.3).abs() < 1e-6 && (tc.mix_y - 0.3).abs() < 1e-6);
+        assert!(tc.mix_scale_x.abs() < 1e-6 && tc.mix_scale_y.abs() < 1e-6);
+        assert!((tc.mix_shear_y - 0.6).abs() < 1e-6);
+        let tt = &sk_t.animation("a").unwrap().transform_timelines[0];
+        assert_eq!(tt.frames.len(), 2);
+        assert!(tt.frames[0].values.iter().all(|v| (*v - 1.0).abs() < 1e-6));
+        assert!((tt.frames[1].values[0] - 0.2).abs() < 1e-6);
+        assert!((tt.frames[1].values[1] - 0.4).abs() < 1e-6 && (tt.frames[1].values[2] - 0.4).abs() < 1e-6);
+        assert!((tt.frames[1].values[3] - 0.6).abs() < 1e-6 && (tt.frames[1].values[4] - 0.6).abs() < 1e-6);
+        assert!((tt.frames[1].values[5] - 0.8).abs() < 1e-6);
     }
 }
