@@ -316,20 +316,31 @@ pub fn merge_aggregate_layouts(consumer: &MirModule, dependencies: &[MirModule])
             };
             local_to_merged.insert(layout.id, merged_id);
         }
+        let mut normalized_by_spelling = BTreeMap::new();
+        for layout in &merged.layouts {
+            normalized_by_spelling.insert(layout_spelling(layout), layout.id);
+        }
+        for layout in &module.aggregate_layouts.layouts {
+            if let Some(merged_id) = local_to_merged.get(&layout.id) {
+                normalized_by_spelling.insert(layout_spelling(layout), *merged_id);
+            }
+        }
         for layout in &module.aggregate_layouts.layouts {
             let merged_id = local_to_merged.get(&layout.id).copied().ok_or_else(|| ParseError::Invalid {
                 message: format!("布局 `{}` 本地身份未登记", layout_diagnostic_label(layout)),
                 span: None,
             })?;
-            let normalized = normalize_layout_references(layout, &local_to_merged)?;
-            if let Some(existing) = merged.layouts.iter().find(|candidate| candidate.id == merged_id) {
-                if layout_contract_differs(existing, &normalized) {
+            let normalized = canonicalize_named_layout_references(&normalize_layout_references(layout, &local_to_merged)?, &normalized_by_spelling);
+            if let Some(index) = merged.layouts.iter().position(|candidate| candidate.id == merged_id) {
+                let existing = canonicalize_named_layout_references(&merged.layouts[index], &normalized_by_spelling);
+                if layout_contract_differs(&existing, &normalized) {
                     let label = match layout.key.as_ref() {
                         Some(key) => format!("布局键 `{key:?}`"),
                         None => format!("布局 `{}`", layout_diagnostic_label(layout)),
                     };
                     return Err(ParseError::Invalid { message: format!("{label} 合同冲突"), span: None });
                 }
+                merged.layouts[index] = existing;
                 continue;
             }
             let owner = declaration_for_layout(module, layout);
@@ -368,6 +379,50 @@ fn layout_contract_differs(existing: &AggregateLayout, incoming: &AggregateLayou
 
 fn layout_diagnostic_label(layout: &AggregateLayout) -> String {
     if layout.namespace.is_empty() { layout.name.clone() } else { format!("{}.{}", layout.namespace, layout.name) }
+}
+
+fn layout_spelling(layout: &AggregateLayout) -> String {
+    if layout.namespace.is_empty() { layout.name.clone() } else { format!("{}::{}", layout.namespace, layout.name) }
+}
+
+fn canonicalize_named_layout_references(
+    layout: &AggregateLayout,
+    spellings: &BTreeMap<String, LayoutId>,
+) -> AggregateLayout {
+    let mut normalized = layout.clone();
+    for field in &mut normalized.fields {
+        field.ty = canonicalize_named_type(&field.ty, spellings);
+    }
+    normalized
+}
+
+fn canonicalize_named_type(ty: &SemanticType, spellings: &BTreeMap<String, LayoutId>) -> SemanticType {
+    match ty {
+        SemanticType::Named(identifier) => match spellings.get(identifier.as_str()) {
+            Some(layout) => SemanticType::Nominal { layout: *layout, spelling: identifier.clone() },
+            None => ty.clone(),
+        },
+        SemanticType::Apply(base, arguments) => SemanticType::Apply(
+            Box::new(canonicalize_named_type(base, spellings)),
+            arguments.iter().map(|argument| canonicalize_named_type(argument, spellings)).collect(),
+        ),
+        SemanticType::Function(function) => SemanticType::Function(Box::new(FunctionType {
+            params: function.params.iter().map(|param| canonicalize_named_type(param, spellings)).collect(),
+            return_type: canonicalize_named_type(&function.return_type, spellings),
+        })),
+        SemanticType::Tuple(items) => SemanticType::Tuple(items.iter().map(|item| canonicalize_named_type(item, spellings)).collect()),
+        SemanticType::Array(element) => SemanticType::Array(Box::new(canonicalize_named_type(element, spellings))),
+        SemanticType::FixedArray { element, length } => {
+            SemanticType::FixedArray { element: Box::new(canonicalize_named_type(element, spellings)), length: *length }
+        }
+        SemanticType::TraitObject(witness) => SemanticType::TraitObject(WitnessObject {
+            trait_path: witness.trait_path.clone(),
+            type_arguments: witness.type_arguments.iter().map(|argument| canonicalize_named_type(argument, spellings)).collect(),
+        }),
+        SemanticType::Nullable(inner) => SemanticType::Nullable(Box::new(canonicalize_named_type(inner, spellings))),
+        SemanticType::Union(items) => SemanticType::Union(items.iter().map(|item| canonicalize_named_type(item, spellings)).collect()),
+        other => other.clone(),
+    }
 }
 
 /// 把依赖模块本地 `LayoutId` 重写为合并后的布局身份。

@@ -284,18 +284,23 @@ impl MemberSelector {
 
     /// 调用点请求（`self`）是否选中该声明选择条件（`declaration`）。
     ///
-    /// - 普通名请求只命中同名普通成员，或词素相同的运算符成员（显式 ``a.`-(…)`` 调用按词素
-    ///   指向运算符声明，再由重载决议按实参形状区分前后缀）。
-    /// - 运算符请求只命中同 fixity 同词素的运算符成员，不回落到普通成员。
+    /// 选择条件只按结构字段匹配：普通名请求只命中同名普通成员；显式词素运算符调用在 HIR
+    /// 下降期已形成 [`Self::Operator`] 请求，不在这里按拼写回落或猜 fixity。
     pub fn selects(&self, declaration: &Self) -> bool {
         match (self, declaration) {
             (Self::Named(request), Self::Named(declared)) => unquote_lexeme(request) == unquote_lexeme(declared),
-            (Self::Named(request), Self::Operator { fixity: OperatorFixity::DerefRead, .. }) => unquote_lexeme(request) == "deref_read",
-            (Self::Named(request), Self::Operator { lexeme, .. }) => unquote_lexeme(request) == lexeme,
             (Self::Operator { fixity: left, lexeme: left_lexeme }, Self::Operator { fixity: right, lexeme: right_lexeme }) => {
                 left == right && left_lexeme == right_lexeme
             }
-            (Self::Operator { .. }, Self::Named(_)) => false,
+            (Self::Named(_), Self::Operator { .. }) | (Self::Operator { .. }, Self::Named(_)) => false,
+        }
+    }
+
+    /// 调用点请求是否选中声明侧未携带结构化选择条件时按符号末段回落的普通名。
+    pub fn selects_fallback_name(&self, name: &str) -> bool {
+        match self {
+            Self::Named(request) => unquote_lexeme(request) == unquote_lexeme(name),
+            Self::Operator { .. } => false,
         }
     }
 }

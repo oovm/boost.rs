@@ -166,6 +166,27 @@ pub fn prefix_selector(operator: &ValkyrieTokenType) -> Option<MemberSelector> {
     Some(MemberSelector::operator(OperatorFixity::Prefix, lexeme))
 }
 
+/// 显式词素调用 ``a.`-(b)`` 的选择条件：按源码词素的语法形式恢复 fixity，
+/// 与对应运算符语法糖生成同一个结构化选择条件，不再用普通名按词素回退。
+///
+/// 只有已知语法的运算符词素（中缀标点、前后缀与下标括号）才返回选择条件；
+/// 普通方法名（含反引号普通标识符）保持 `None`，走普通成员选择。
+pub fn explicit_operator_selector(lexeme: &str, arg_count: usize) -> Option<MemberSelector> {
+    match lexeme {
+        "[ ]" => Some(subscript_selector()),
+        "[ ]=" => Some(subscript_assign_selector()),
+        "⁅ ⁆" => Some(cardinal_subscript_selector()),
+        "⁅ ⁆=" => Some(cardinal_subscript_assign_selector()),
+        "!" => Some(MemberSelector::operator(OperatorFixity::Prefix, "!")),
+        "-" if arg_count == 0 => Some(MemberSelector::operator(OperatorFixity::Prefix, "-")),
+        "+" | "++" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "<<" | ">>" | "&" | "|" | "^"
+        | ".." | "..=" | "<=>" | "===" | "=!=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => {
+            Some(MemberSelector::operator(OperatorFixity::Infix, lexeme))
+        }
+        _ => None,
+    }
+}
+
 /// 选择条件是否为有序/相等比较运算符（`infix ==`、`infix <` 等）。
 ///
 /// 诊断路径按此判定是否给出混合标量提示；语义路径使用 [`MemberSelector::selects`]。
@@ -227,7 +248,7 @@ micro negate(a: i32) -> i32 { return -a }
     /// 前端闭环：`[infix] micro \`+\`` 是普通成员声明；调用点解析到该声明，
     /// 目标绑定注解在 lane 共享上下文里成为 operator 导入链接（不是 Unfrozen，也不是宿主导入）。
     /// 显式词素调用 ``a.`-(a)`` 与中缀糖 `a - a` 必须解析到同一声明：
-    /// 声明侧选择条件为 `Operator { Infix, "-" }`，显式调用请求 `Named("-")` 按词素选中它。
+    /// 声明侧与调用侧选择条件都为 `Operator { Infix, "-" }`，显式调用不再用普通名按词素回落。
     #[test]
     fn explicit_lexeme_operator_call_resolves_to_same_declaration_as_infix_sugar() {
         let source = r#"

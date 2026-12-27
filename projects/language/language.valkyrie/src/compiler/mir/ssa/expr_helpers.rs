@@ -334,27 +334,6 @@ pub(super) fn qualify_instance_method_symbol(resolved: Option<&HirResolvedCall>)
     (call.symbol.clone(), Some(call.return_type.clone()))
 }
 
-fn callee_surface_simple_name(kind: &HirExprKind) -> Option<&str> {
-    match kind {
-        HirExprKind::Variable(ident) => Some(ident.name.as_str()),
-        HirExprKind::Path(path) => path.parts().last().map(|identifier| identifier.as_str()),
-        _ => None,
-    }
-}
-
-/// 判断 callee 名称是否匹配预期。
-/// 同时支持 `HirExprKind::Path`（多部分路径）和 `HirExprKind::Variable`（单部分名称），
-/// 因为 `lower_name_expression` 会将单部分名称降级为 `Variable`。
-pub(super) fn callee_name_matches(kind: &HirExprKind, expected: &str) -> bool {
-    callee_surface_simple_name(kind).is_some_and(|name| name == expected)
-}
-
-/// 结合 overload 合同与单段符号，匹配 `option_none` / `Some` 等全局解析结果。
-pub(super) fn callee_matches_name(callee: &HirExpr, resolved: Option<&crate::compiler::types::hir::HirResolvedCall>, expected: &str) -> bool {
-    callee_name_matches(&callee.kind, expected)
-        || resolved.is_some_and(|call| matches!(call.symbol.parts(), [name] if name.as_str() == expected))
-}
-
 fn callee_binding_name(kind: &HirExprKind) -> Option<&str> {
     match kind {
         HirExprKind::Variable(identifier) => Some(identifier.name.as_str()),

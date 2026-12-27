@@ -1,0 +1,69 @@
+#[cfg(windows)]
+fn compile_shaders() {
+    use std::{ffi::{c_char, c_void}, path::PathBuf, ptr, slice};
+
+    #[repr(C)]
+    struct Blob {
+        vtable: *const BlobVtable,
+    }
+    #[repr(C)]
+    struct BlobVtable {
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut Blob) -> u32,
+        pointer: unsafe extern "system" fn(*mut Blob) -> *const u8,
+        size: unsafe extern "system" fn(*mut Blob) -> usize,
+    }
+    #[repr(C)]
+    struct Define { name: *const c_char, definition: *const c_char }
+    #[link(name = "d3dcompiler")]
+    unsafe extern "system" {
+        fn D3DCompile(
+            source: *const u8, length: usize, name: *const c_char, defines: *const c_void,
+            include: *const c_void, entry: *const c_char, target: *const c_char,
+            flags: u32, flags2: u32, code: *mut *mut Blob, diagnostics: *mut *mut Blob,
+        ) -> i32;
+    }
+    let source = include_bytes!("src/preview.hlsl");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let msaa = [Define { name: c"MSAA".as_ptr(), definition: c"1".as_ptr() }, Define { name: ptr::null(), definition: ptr::null() }];
+    for (entry, target, artifact, multi) in [
+        (c"vs_shadow", c"vs_5_1", "preview.shadowvs", false),
+        (c"ps_shadow", c"ps_5_1", "preview.shadowps", false),
+        (c"vs_main", c"vs_5_1", "preview.vs", false),
+        (c"vs_triangle", c"vs_5_1", "preview.fullscreen", false),
+        (c"ps_main", c"ps_5_1", "preview.ps", false),
+        (c"ps_main", c"ps_5_1", "preview.msps", true),
+        (c"ps_composite", c"ps_5_1", "preview.mix", false),
+        (c"ps_composite", c"ps_5_1", "preview.msmix", true),
+        (c"ps_background", c"ps_5_1", "preview.background", false),
+        (c"ps_post", c"ps_5_1", "preview.post", false),
+    ] {
+        let (mut code, mut log) = (ptr::null_mut(), ptr::null_mut());
+        let defines = if multi { msaa.as_ptr().cast() } else { ptr::null() };
+        unsafe {
+            let hr = D3DCompile(source.as_ptr(), source.len(), c"preview.hlsl".as_ptr(), defines, ptr::null(), entry.as_ptr(), target.as_ptr(), 1 << 11, 0, &mut code, &mut log);
+            let diagnostic = if log.is_null() { String::new() } else {
+                let v = &*(*log).vtable;
+                let diagnostic = String::from_utf8_lossy(slice::from_raw_parts((v.pointer)(log), (v.size)(log))).into_owned();
+                (v.release)(log);
+                diagnostic
+            };
+            assert!(hr >= 0 && !code.is_null(), "D3DCompile {entry:?}: {hr:#x} {diagnostic}");
+            let v = &*(*code).vtable;
+            let bytes = slice::from_raw_parts((v.pointer)(code), (v.size)(code));
+            assert!(bytes.starts_with(b"DXBC"));
+            let result = std::fs::write(out.join(artifact), bytes);
+            (v.release)(code);
+            result.expect("write preview shader");
+        }
+    }
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=src/preview.hlsl");
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        compile_shaders();
+    }
+}

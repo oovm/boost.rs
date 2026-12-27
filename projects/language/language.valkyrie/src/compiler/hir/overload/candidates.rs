@@ -416,3 +416,97 @@ fn collect_declared_candidates(module: &HirModule, trait_view: &TraitModuleView)
     }
     candidates
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct OperatorSelectorKey {
+    fixity: compiler_types::compiler_input::OperatorFixity,
+    lexeme: String,
+}
+
+/// 模块候选表的只读名字索引：候选集合在整模块解析期间不变，按符号末段名与
+/// 运算符结构选择条件分桶，避免每个调用点重新扫描全部候选或遍历无关运算符。
+pub struct CandidatePool<'a> {
+    candidates: &'a [OverloadCandidate],
+    by_last_name: std::collections::HashMap<String, Vec<usize>>,
+    by_operator_selector: std::collections::HashMap<OperatorSelectorKey, Vec<usize>>,
+}
+
+fn normalized_lookup_key(name: &str) -> &str {
+    name.strip_prefix('`').and_then(|rest| rest.strip_suffix('`')).filter(|inner| !inner.is_empty()).unwrap_or(name)
+}
+
+impl<'a> CandidatePool<'a> {
+    pub fn new(candidates: &'a [OverloadCandidate]) -> Self {
+        let mut by_last_name: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        let mut by_operator_selector: std::collections::HashMap<OperatorSelectorKey, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, candidate) in candidates.iter().enumerate() {
+            if let Some(last) = candidate.symbol.parts().last() {
+                by_last_name
+                    .entry(normalized_lookup_key(last.as_str()).to_string())
+                    .or_default()
+                    .push(index);
+            }
+            if let Some(crate::compiler::semantic::operator_members::MemberSelector::Operator { fixity, lexeme }) =
+                &candidate.member_selector
+            {
+                by_operator_selector
+                    .entry(OperatorSelectorKey {
+                        fixity: *fixity,
+                        lexeme: normalized_lookup_key(lexeme).to_string(),
+                    })
+                    .or_default()
+                    .push(index);
+            }
+        }
+        Self { candidates, by_last_name, by_operator_selector }
+    }
+
+    pub fn as_slice(&self) -> &'a [OverloadCandidate] {
+        self.candidates
+    }
+
+    /// 符号末段名与给定名字（去引号等价）相同的候选，保持原候选表顺序。
+    pub fn by_symbol_last_name(&self, name: &str) -> Vec<&'a OverloadCandidate> {
+        let key = normalized_lookup_key(name);
+        match self.by_last_name.get(key) {
+            Some(indices) => indices.iter().map(|&index| &self.candidates[index]).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// 可能被给定成员选择条件选中的候选：普通名只取符号同名桶（结构化选择条件
+    /// 不再让普通名匹配运算符成员）；运算符请求只取同 fixity + 词素桶。
+    pub fn by_member_selector(&self, selector: &crate::compiler::semantic::operator_members::MemberSelector) -> Vec<&'a OverloadCandidate> {
+        use crate::compiler::semantic::operator_members::MemberSelector;
+        match selector {
+            MemberSelector::Named(name) => match self.by_last_name.get(normalized_lookup_key(name)) {
+                Some(indices) => indices.iter().map(|&index| &self.candidates[index]).collect(),
+                None => Vec::new(),
+            },
+            MemberSelector::Operator { fixity, lexeme } => {
+                let key = OperatorSelectorKey { fixity: *fixity, lexeme: normalized_lookup_key(lexeme).to_string() };
+                match self.by_operator_selector.get(&key) {
+                    Some(indices) => indices.iter().map(|&index| &self.candidates[index]).collect(),
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// 成员字段名调用的预筛：只取该名字对应的候选桶；调用方仍以
+    /// `candidate_owned_method_matches` 做精确结构过滤。
+    pub fn by_member_name(&self, name: &Identifier) -> Vec<&'a OverloadCandidate> {
+        match self.by_last_name.get(normalized_lookup_key(name.as_str())) {
+            Some(indices) => indices.iter().map(|&index| &self.candidates[index]).collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+impl<'a> std::ops::Deref for CandidatePool<'a> {
+    type Target = [OverloadCandidate];
+    fn deref(&self) -> &Self::Target {
+        self.candidates
+    }
+}

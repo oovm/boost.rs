@@ -132,12 +132,21 @@ pub(super) fn validate_aggregate_field_contracts(module: &MirModule, function: &
                             .ok_or_else(|| failure("字段身份或完整类型代入与变体记录不一致"))?
                     };
                 if let Some(stored) = stored {
-                    if !instruction.results.is_empty() || infer_operand_static_type(function, stored).as_ref() != Some(&expected) {
+                    let stored_type = infer_operand_static_type(function, stored);
+                    let matches = stored_type.as_ref().is_some_and(|actual| {
+                        call_site_type_compatible(&expected, actual) || text_carriers_equivalent(&expected, actual, &module.structs)
+                    });
+                    if !instruction.results.is_empty() || !matches {
                         return Err(failure("字段写入值或结果数量与声明不一致"));
                     }
                 }
-                else if instruction.results.len() != 1 || function.value_types.get(&instruction.results[0]) != Some(&expected) {
-                    return Err(failure("字段读取结果与完整实例声明不一致"));
+                else {
+                    let matches = function.value_types.get(&instruction.results[0]).is_some_and(|actual| {
+                        call_site_type_compatible(&expected, actual) || text_carriers_equivalent(&expected, actual, &module.structs)
+                    });
+                    if instruction.results.len() != 1 || !matches {
+                        return Err(failure("字段读取结果与完整实例声明不一致"));
+                    }
                 }
                 continue;
             }
@@ -522,8 +531,15 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                     }
                     if let Some(result) = instruction.results.first() {
                         let actual = function.value_types.get(result);
-                        if !actual.is_some_and(|actual| call_site_type_compatible(return_type, actual)) {
-                            return Err(error("SMIR007", location.clone(), "call result type differs from declared signature".to_owned()));
+                        let compatible = actual.is_some_and(|actual| {
+                            call_site_type_compatible(return_type, actual) || text_carriers_equivalent(return_type, actual, &module.structs)
+                        });
+                        if !compatible {
+                            return Err(error(
+                                "SMIR007",
+                                location.clone(),
+                                format!("call result type differs from declared signature (actual={actual:?}, expected={return_type:?})"),
+                            ));
                         }
                     }
                 }

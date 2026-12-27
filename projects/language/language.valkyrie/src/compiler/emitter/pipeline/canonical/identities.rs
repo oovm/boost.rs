@@ -301,6 +301,11 @@ pub fn intern_variant_record_types(
             if *instance_declaration != declaration {
                 continue;
             }
+            // 与 `register_sum_nominal_instances` 同口径：开放泛型声明/实例没有
+            // 可登记的多字段变体记录；只保留声明与已闭合的实例记录。
+            if (arguments.is_empty() && !sum.generics.is_empty()) || arguments.iter().any(contains_open_generic) {
+                continue;
+            }
             for variant in &sum.variants {
                 if variant.fields.len() < 2 {
                     continue;
@@ -371,8 +376,32 @@ fn intern_type(ids: &mut BTreeMap<ValkyrieType, TypeId>, ty: &ValkyrieType, next
         return Ok(());
     }
     match ty {
-        ValkyrieType::Nominal { arguments, .. }
-        | ValkyrieType::Tuple(arguments)
+        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => {
+            let declaration_ty = ValkyrieType::Nominal {
+                declaration: *declaration,
+                arguments: Vec::new(),
+                primitive_identity: primitive_identity.clone(),
+            };
+            if type_id(ids, &declaration_ty).is_err() {
+                // 零实参名义声明键自身就是 canonical kind 的 declaration 引用；
+                // 必须先把自身登记进表，再让 `canonical_type_kind` 能查到它。
+                let id = TypeId::from_index(*next).ok_or_else(|| error_without_module("CAN014", format!("实例字段类型 identity 溢出: {ty:?}")))?;
+                *next = (*next).checked_add(1).ok_or_else(|| error_without_module("CAN014", format!("实例字段类型 identity 溢出: {ty:?}")))?;
+                ids.insert(declaration_ty, id);
+            }
+            for argument in arguments {
+                intern_type(ids, argument, next)?;
+            }
+            if arguments.is_empty() {
+                return Ok(());
+            }
+            canonical_type_kind(ty, ids)?;
+            let id = TypeId::from_index(*next).ok_or_else(|| error_without_module("CAN014", format!("实例字段类型 identity 溢出: {ty:?}")))?;
+            *next = (*next).checked_add(1).ok_or_else(|| error_without_module("CAN014", format!("实例字段类型 identity 溢出: {ty:?}")))?;
+            ids.insert(ty.clone(), id);
+            return Ok(());
+        }
+        ValkyrieType::Tuple(arguments)
         | ValkyrieType::Union(arguments)
         | ValkyrieType::Intersection(arguments) => {
             for argument in arguments {
@@ -571,6 +600,8 @@ fn register_variant_record(
     }
     let declaration =
         variant.declaration.ok_or_else(|| error_without_module("CAN018", format!("变体 `{}` 缺少 declaration ItemId", variant.name)))?;
+    let declaration_ty = ValkyrieType::Nominal { declaration, arguments: Vec::new(), primitive_identity: None };
+    let declaration_type = type_id(type_values, &declaration_ty)?;
     let record_ty = ValkyrieType::Nominal { declaration, arguments: arguments.to_vec(), primitive_identity: None };
     let record_type = type_id(type_values, &record_ty)?;
     let field_types = sum
@@ -579,7 +610,7 @@ fn register_variant_record(
     let record =
         NominalInstanceId::from_index(*next_nominal).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
     *next_nominal = (*next_nominal).checked_add(1).ok_or_else(|| error_without_module("CAN020", "变体记录 instance identity 溢出"))?;
-    nominals.insert(record, (record_type, NominalValueSemantics::Value));
+    nominals.insert(record, (declaration_type, NominalValueSemantics::Value));
     let layout_id = layout_id_for_type(&record_ty, &linked.aggregate_layouts);
     let mut ids = Vec::with_capacity(variant.fields.len());
     for (index, (field, ty)) in variant.fields.iter().zip(field_types.iter()).enumerate() {
@@ -596,7 +627,7 @@ fn register_variant_record(
     }
     linked.nominal_instances.insert(
         record,
-        NominalInstanceRecord { declaration: record_type, ty: record_type, semantics: NominalValueSemantics::Value, fields: ids },
+        NominalInstanceRecord { declaration: declaration_type, ty: record_type, semantics: NominalValueSemantics::Value, fields: ids },
     );
     if let Some(layout_id) = layout_id {
         linked.aggregate_layout_by_type.insert(record_type, layout_id);
@@ -729,7 +760,9 @@ pub fn register_sum_nominal_instances(
             let instantiated = sum
                 .instantiate_payload(variant, arguments)
                 .ok_or_else(|| error_without_module("CAN018", format!("sum `{}` 实例化 payload 失败", sum.name)))?;
-            let payload_type = instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()?;
+            // 开放泛型实例与声明级开放泛型同口径：不携带未代入 payload 的记录类型，
+            // 否则会把带自由形参的变体记录强行送入 canonical 类型表。
+            let payload_type = if open_generic { None } else { instantiated.as_ref().map(|ty| type_id(type_values, ty)).transpose()? };
             linked.variants.insert((nominal, variant.id), VariantRecord { payload_type });
             if open_generic {
                 continue;

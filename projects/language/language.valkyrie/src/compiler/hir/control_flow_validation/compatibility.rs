@@ -45,6 +45,39 @@ pub fn control_flow_value_type_compatible_with_primitives(
         || nullable_return_compatible(expected, actual)
         || nominal_apply_types_compatible(expected, actual)
         || state.is_some_and(|state| primitive_boolean_compatible(expected, actual, state))
+        || state.is_some_and(|state| text_carrier_declarations_compatible(expected, actual, state))
+        || state.is_some_and(|state| nested_types_compatible_with_state(expected, actual, state))
+}
+
+fn nested_types_compatible_with_state(expected: &ValkyrieType, actual: &ValkyrieType, state: &HirValidationState) -> bool {
+    match (expected, actual) {
+        (ValkyrieType::Array(left), ValkyrieType::Array(right)) => {
+            control_flow_value_type_compatible_with_primitives(left, right, Some(state))
+        }
+        (ValkyrieType::Nullable(left), ValkyrieType::Nullable(right)) => {
+            control_flow_value_type_compatible_with_primitives(left, right, Some(state))
+        }
+        (ValkyrieType::Tuple(left), ValkyrieType::Tuple(right)) if left.len() == right.len() => left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| control_flow_value_type_compatible_with_primitives(left, right, Some(state))),
+        _ => false,
+    }
+}
+
+fn text_carrier_declarations_compatible(expected: &ValkyrieType, actual: &ValkyrieType, state: &HirValidationState) -> bool {
+    fn anchors(builtin: &ValkyrieType, nominal: &ValkyrieType, state: &HirValidationState) -> bool {
+        match (builtin, nominal) {
+            (ValkyrieType::Utf8, ValkyrieType::Nominal { declaration, arguments, .. }) if arguments.is_empty() => {
+                state.text_declarations.get(declaration) == Some(&crate::compiler::types::hir::HirTextEncoding::Utf8)
+            }
+            (ValkyrieType::Utf16, ValkyrieType::Nominal { declaration, arguments, .. }) if arguments.is_empty() => {
+                state.text_declarations.get(declaration) == Some(&crate::compiler::types::hir::HirTextEncoding::Utf16)
+            }
+            _ => false,
+        }
+    }
+    anchors(expected, actual, state) || anchors(actual, expected, state)
 }
 
 /// 检查两个类型是否是同一个 primitive 的不同表示形式：

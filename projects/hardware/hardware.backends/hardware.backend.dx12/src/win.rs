@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "win_preview.rs"]
+mod preview;
+pub use preview::{PreviewBatch, PreviewFrame, PreviewRegion, PreviewRequest, PreviewVertex};
+
 use hardware_capability::{Feature, FeatureSet, WiredStrategies};
 use hardware_emitter::{
     CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_probe3d_dxbc, emit_scene_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc, encode_program,
@@ -162,6 +166,8 @@ impl Dx12Backend {
 
 /// DirectX 12 backend with device-resident buffers and compute dispatch.
 pub struct Dx12Backend {
+    adapter_name: String,
+    preview_pipelines: BTreeMap<u32, preview::Pipelines>,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
     allocator: ID3D12CommandAllocator,
@@ -321,6 +327,9 @@ impl Dx12Backend {
             enable_debug_layer_if_requested();
             let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(dx_err)?;
             let adapter = Self::pick_adapter(&factory, allow_software)?;
+            let description = adapter.GetDesc1().map_err(dx_err)?;
+            let length = description.Description.iter().position(|&v| v == 0).unwrap_or(description.Description.len());
+            let adapter_name = String::from_utf16_lossy(&description.Description[..length]);
             let mut device: Option<ID3D12Device> = None;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_1, &mut device)
                 .or_else(|_| D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device))
@@ -348,6 +357,8 @@ impl Dx12Backend {
             let raster_samples = probe_raster_samples(&device);
 
             Ok(Self {
+                adapter_name,
+                preview_pipelines: BTreeMap::new(),
                 device,
                 queue,
                 allocator,

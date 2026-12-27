@@ -7,7 +7,7 @@ use crate::compiler::{
 };
 
 use crate::compiler::mir::ssa::{
-    MirBuilder, MirConstant, MirInstruction, MirOperand, MirOperation, MirValueOrigin, callee_name_matches,
+    MirBuilder, MirConstant, MirInstruction, MirOperand, MirOperation, MirValueOrigin,
     expr_helpers::{is_array_shaped_valkyrie_type, lower_resolved_callee, named_type_name, peel_generic_apply},
     infer_builder_operand_type, lower_callee_operand,
     value_semantics::{layout_id_for_type, value_copy_supported},
@@ -144,11 +144,6 @@ impl MirBuilder {
                         }
                     }
                 }
-                // 禁止按 callee 名 `tuple` 补结构语义；须等真实 Tuple AST/HIR/类型身份落地。
-                if callee_name_matches(&callee.kind, "tuple") {
-                    self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnresolvedCallableIdentity { symbol: "tuple".to_string() });
-                    return MirOperand::Constant(MirConstant::Unit);
-                }
                 if let Some((receiver_operand, _method_name)) =
                     self.extract_method_call(callee).filter(|_| resolved.as_ref().is_some_and(|call| call.has_receiver))
                 {
@@ -258,16 +253,9 @@ impl MirBuilder {
                     // `unit` ?????? value ??BPHYS001???
                     return self.push_call_returning(callee, arguments, return_type);
                 }
-                // 前缀 `!` 以结构化选择条件识别；仅为未携带 selector 的手写 HIR 保留成员名回退。
-                let is_prefix_not = match selector.as_ref() {
-                    Some(selector) => {
-                        selector.fixity() == Some(crate::compiler::semantic::operator_members::OperatorFixity::Prefix)
-                            && selector.lexeme() == "!"
-                    }
-                    None => callee_name_matches(&callee.kind, "prefix !"),
-                };
                 let param_types = resolved.as_ref().map(|call| call.parameter_types.as_slice());
                 // Lower args before unite constructor paths so `Some(v)` keeps payload hints.
+                // 参数提示只来自已绑定调用的签名；运算符类型、数组元素形状不得在 MIR 回推。
                 let mut arguments = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
                     let hint_owned: Option<ValkyrieType> = param_types
@@ -276,17 +264,6 @@ impl MirBuilder {
                             (param_types.is_none() && expected_type.is_some() && matches!(arg.value.kind, HirExprKind::Call { .. }))
                                 .then(|| expected_type.cloned())
                                 .flatten()
-                        })
-                        .or_else(|| is_prefix_not.then_some(ValkyrieType::Boolean))
-                        .or_else(|| {
-                            if index == 0 || arguments.is_empty() {
-                                return None;
-                            }
-                            let first_ty = infer_builder_operand_type(&arguments[0], &self.value_types)?;
-                            match first_ty {
-                                ValkyrieType::Array(inner) => Some(*inner),
-                                _ => None,
-                            }
                         });
                     arguments.push(self.lower_expr_to_operand_with_hint(&arg.value, hint_owned.as_ref()));
                 }

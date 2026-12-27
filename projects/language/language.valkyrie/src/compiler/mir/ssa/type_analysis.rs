@@ -86,9 +86,19 @@ pub fn type_identity_table(
     /// - `strict=false`：宽松模式，同样允许带 binder 的 Generic。用于函数签名。
     fn collect(set: &mut BTreeSet<ValkyrieType>, ty: &ValkyrieType, strict: bool) {
         match ty {
-            ValkyrieType::Nominal { arguments, .. } => {
+            ValkyrieType::Nominal { declaration, arguments, primitive_identity } => {
                 for arg in arguments {
                     collect(set, arg, strict);
+                }
+                // 名义类型的声明键是 canonical `Nominal{declaration, arguments}` 的
+                // 必有引用；只出现实例/字段类型时也要把零实参声明键纳入类型事实表。
+                let declaration_ty = ValkyrieType::Nominal {
+                    declaration: *declaration,
+                    arguments: Vec::new(),
+                    primitive_identity: primitive_identity.clone(),
+                };
+                if !contains_unresolved_type_ref(&declaration_ty) {
+                    set.insert(normalize_named_primitive(declaration_ty));
                 }
             }
             ValkyrieType::Apply(base, args) => {

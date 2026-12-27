@@ -62,6 +62,7 @@ pub fn try_resolve_constructor_call(
 ) -> Option<HirResolvedCall> {
     let (explicit_generic_arguments, callee) = peel_explicit_generic_arguments(callee);
     let callee_name = extract_callable_name(callee)?;
+    let debug_ctor = std::env::var_os("VALKYRIE_DEBUG_CTOR").is_some() && callee_name.as_str() == "UnknownField";
     let callee_path = NamePath::new(vec![callee_name.clone()]);
 
     // 同名构造按上下文名义头收窄（与 `try_resolve_constructor` 同形纪律）：
@@ -135,6 +136,13 @@ pub fn try_resolve_constructor_call(
         Some(matching) if !matching.is_empty() => matching,
         _ => free_name_matched.clone(),
     };
+    if debug_ctor {
+        eprintln!("CTOR DEBUG context={contextual_type:?} head={context_head:?} owned_name={} owned_pool={} owned_matched={} free_name={} free_pool={}",
+            owned_name_matched.len(), owned_pool.len(), owned_variant_constructors.len(), free_name_matched.len(), free_pool.len());
+        for c in owned_name_matched.iter().chain(free_name_matched.iter()) {
+            eprintln!("CTOR CAND owner={:?} ret={:?} params={:?} domain={:?} auto={}", c.owner, c.signature.return_type, c.signature.params, c.domain, c.is_auto_constructor);
+        }
+    }
     let free_constructors = free_pool
         .iter()
         .filter_map(|candidate| {

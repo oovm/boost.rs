@@ -274,6 +274,7 @@ mod tests {
                 kind: DeclarationKind::Micro,
                 owner: None,
                 name: "f64_add".into(),
+                member_selector: None,
             },
             source_file: std::path::PathBuf::from("arithmetic.v"),
             line: 1,

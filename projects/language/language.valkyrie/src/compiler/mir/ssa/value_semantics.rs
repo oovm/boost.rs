@@ -229,8 +229,10 @@ fn bind_host_projection_layout(plan: &mut AggregateLayoutPlan, structure: &HirSt
 /// 推送 [`MirDiagnostic::UnresolvedValueType`] 并跳过该声明的登记，由下游按失败处理。
 pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<MirDiagnostic>) -> AggregateLayoutPlan {
     let mut plan = AggregateLayoutPlan::default();
-    let mut structs = Vec::new();
-    collect_module_structs(module, &mut structs);
+    let mut local_structs = Vec::new();
+    collect_module_structs(module, &mut local_structs);
+    let local_struct_declarations = local_structs.iter().filter_map(|item| item.constructor_declaration).collect::<BTreeSet<_>>();
+    let mut structs = local_structs;
     structs.extend(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
     // 纯类型级标记字段（零字段值类型 + 泛型实参）不进入运行时布局，与 MIR 字段事实同口径。
     let markers = type_level_marker_declarations(module);
@@ -327,7 +329,15 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
                 register_declared_layout(&mut plan, hir_struct, layout);
                 bind_host_projection_layout(&mut plan, hir_struct);
             }
-            Err(reason) => diagnostics.push(unresolved_layout_diagnostic(hir_struct, &reason)),
+            Err(reason) => {
+                // 导入聚合的布局由声明它的依赖组生成，链接期合并后才成为本模块字段
+                // 引用的布局身份；其字段可能指向本模块未直接导入的传递依赖类型，
+                // 本地拼写事实缺项不代表声明错误。只有本模块声明的聚合缺字段事实
+                // 才在这里失败闭合。
+                if hir_struct.constructor_declaration.is_some_and(|declaration| local_struct_declarations.contains(&declaration)) {
+                    diagnostics.push(unresolved_layout_diagnostic(hir_struct, &reason));
+                }
+            }
         }
     }
     for hir_struct in &singleton_structs {

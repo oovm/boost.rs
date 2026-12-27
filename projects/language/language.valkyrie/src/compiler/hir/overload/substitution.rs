@@ -359,7 +359,7 @@ pub fn unify_call_type_binders(
                 return (expected == actual).then_some(());
             }
             match substitutions.get(&binder) {
-                Some(bound) if bound != actual => None,
+                Some(bound) if bound != actual && !type_relations.text_carriers_equivalent(bound, actual) => None,
                 Some(_) => Some(()),
                 None => {
                     substitutions.insert(binder, actual.clone());
@@ -572,7 +572,7 @@ pub fn member_call_argument_contexts(
     callee: &crate::compiler::types::hir::HirExpr,
     call_selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -631,8 +631,13 @@ pub fn member_call_argument_contexts(
     let mut contexts = Vec::new();
     let mut conflicted = Vec::new();
     let mut applicable = false;
-    for candidate in candidates
-        .iter()
+    let prefiltered = match (call_selector, field.as_ref()) {
+        (Some(selector), _) => candidates.by_member_selector(selector),
+        (None, Some(field)) => candidates.by_member_name(field),
+        (None, None) => Vec::new(),
+    };
+    for candidate in prefiltered
+        .into_iter()
         .filter(|candidate| matches!(candidate.domain, crate::compiler::hir::overload::diagnostics::OverloadDomain::Function))
         .filter(|candidate| candidate_has_receiver_parameter(candidate))
         .filter(|candidate| match (call_selector, field.as_ref()) {
@@ -707,7 +712,7 @@ pub fn member_call_argument_contexts(
 /// 宽度（`Option<i32>`）。代入只消费已冻结的候选签名与调用点上下文，不猜名字。
 pub fn free_call_argument_contexts(
     callee: &crate::compiler::types::hir::HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     singleton_names: &std::collections::BTreeSet<Identifier>,
@@ -740,7 +745,7 @@ pub fn free_call_argument_contexts(
     let mut contexts: Vec<Option<ValkyrieType>> = Vec::new();
     let mut conflicted: Vec<bool> = Vec::new();
     let mut applicable = false;
-    for candidate in candidates.iter().filter(|candidate| {
+    for candidate in candidates.by_symbol_last_name(callee_name.as_str()).into_iter().filter(|candidate| {
         let free_function = matches!(candidate.domain, OverloadDomain::Function)
             && candidate.owner.is_none()
             && free_name.as_ref().is_some_and(|name| {

@@ -75,13 +75,25 @@ impl TestMirBuilder {
     }
 
     /// 降低整数/常量相等比较谓词，便于测试未绑定 callable 的失败形状。
-    pub fn lower_eq_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
-        self.inner.lower_eq_constant_operand(lhs, rhs, ty)
+    pub fn lower_eq_constant_operand(
+        &mut self,
+        lhs: MirOperand,
+        rhs: MirConstant,
+        comparison: Option<&crate::compiler::types::hir::HirResolvedCall>,
+        ty: &ValkyrieType,
+    ) -> MirOperand {
+        self.inner.lower_eq_constant_operand(lhs, rhs, comparison, ty)
     }
 
     /// 降低范围比较所需的 `<` 谓词。
-    pub fn lower_lt_operands(&mut self, lhs: MirOperand, rhs: MirOperand, ty: &ValkyrieType) -> MirOperand {
-        self.inner.lower_lt_operands(lhs, rhs, ty)
+    pub fn lower_lt_operands(
+        &mut self,
+        lhs: MirOperand,
+        rhs: MirOperand,
+        comparison: Option<&crate::compiler::types::hir::HirResolvedCall>,
+        ty: &ValkyrieType,
+    ) -> MirOperand {
+        self.inner.lower_lt_operands(lhs, rhs, comparison, ty)
     }
 
     /// 登记成员分派表项，供模式比较测试使用。

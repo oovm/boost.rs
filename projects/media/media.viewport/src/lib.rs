@@ -392,6 +392,12 @@ pub enum Pass {
     Material,
     /// Cel shading: three light bands, a small rim light and object-id outlines.
     Toon,
+    /// A two-lobe surface highlight profile requested by stylized looks.
+    ///
+    /// 53-G2 has not replaced the physical material evaluation yet, so this
+    /// pass rasterizes the same material buffer the Material pass does and
+    /// only reserves the addressable pass name for product code.
+    LayeredSpecular,
     /// The clay body with the bones a caller declared drawn over it.
     Bones,
     /// One joint's skin weight as a heat ramp: red is zero and white is one, and
@@ -1565,6 +1571,7 @@ fn build_review(render: &Render, document: &MeshDocument, options: &ReviewOption
             Pass::Checker => render.checker(&options.shade),
             Pass::Material => render.material(document, &options.shade),
             Pass::Toon => render.toon(document, &options.shade),
+            Pass::LayeredSpecular => render.material(document, &options.shade),
             Pass::Bones => render.bones(options),
             Pass::Weights => render.weight_image(),
             Pass::Wire => render.wire(document, options),

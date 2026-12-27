@@ -1,4 +1,8 @@
 //! TGrammar 编译期常量求值（`arch` 谓词、字面量、整数范围）。
+//!
+//! 这里求值的是模板指令的元表达式（`[if ...]` / `[expand ...]` / `[...]` 片段），
+//! 不是 Valkyrie 源码或 HIR/MIR 运算符语义：不会进入运行期表达式求值，也不回查
+//! 用户声明的运算符。元表达式比较只接受同类型常量，不做隐式跨类型转换。
 
 use super::{
     errors::{TemplateConstruct, TemplateFailure},
@@ -298,12 +302,6 @@ fn values_equal(left: &ConstantValue, right: &ConstantValue) -> Option<bool> {
         (ConstantValue::Boolean(lhs), ConstantValue::Boolean(rhs)) => Some(lhs == rhs),
         (ConstantValue::Integer64(lhs), ConstantValue::Integer64(rhs)) => Some(lhs == rhs),
         (ConstantValue::Utf8(lhs), ConstantValue::Utf8(rhs)) => Some(lhs == rhs),
-        (ConstantValue::Integer64(lhs), ConstantValue::Utf8(rhs)) | (ConstantValue::Utf8(rhs), ConstantValue::Integer64(lhs)) => {
-            Some(lhs.to_string() == *rhs)
-        }
-        (ConstantValue::Boolean(lhs), ConstantValue::Integer64(rhs)) | (ConstantValue::Integer64(rhs), ConstantValue::Boolean(lhs)) => {
-            Some((*lhs && *rhs != 0) || (!*lhs && *rhs == 0))
-        }
         _ => None,
     }
 }

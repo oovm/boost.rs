@@ -186,7 +186,7 @@ fn describe_pattern(pattern: &HirPattern) -> String {
         HirPattern::Wildcard => "_".to_string(),
         HirPattern::Else => "else".to_string(),
         HirPattern::Variable(name) => format!("var({})", name.name),
-        HirPattern::Literal(lit) => format!("lit({lit:?})"),
+        HirPattern::Literal { literal: lit, .. } => format!("lit({lit:?})"),
         HirPattern::Name(name) | HirPattern::Type { path: name, .. } => {
             format!("name({})", name.parts().iter().map(|p| p.as_str()).collect::<Vec<_>>().join("."))
         }
@@ -246,7 +246,7 @@ fn is_pattern_covered(pattern: &HirPattern, covered: &CoveredSet) -> bool {
             // 仅当已出现无条件 wildcard 时才视为被覆盖。
             covered.wildcard_seen
         }
-        HirPattern::Literal(lit) => literal_key(lit).map(|key| covered.literals.contains(&key)).unwrap_or(false),
+        HirPattern::Literal { literal: lit, .. } => literal_key(lit).map(|key| covered.literals.contains(&key)).unwrap_or(false),
         HirPattern::Or(items) => {
             // 空 Or pattern 不报不可达；非空时所有子 pattern 均被覆盖才不可达。
             !items.is_empty() && items.iter().all(|item| is_pattern_covered(item, covered))
@@ -279,7 +279,7 @@ fn add_pattern_to_covered(pattern: &HirPattern, covered: &mut CoveredSet) {
         HirPattern::Wildcard | HirPattern::Else | HirPattern::Variable(_) => {
             covered.wildcard_seen = true;
         }
-        HirPattern::Literal(lit) => {
+        HirPattern::Literal { literal: lit, .. } => {
             if let Some(key) = literal_key(lit) {
                 covered.literals.insert(key);
             }

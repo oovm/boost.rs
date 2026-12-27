@@ -181,12 +181,21 @@ pub fn try_resolve_constructor(
     contextual_type: Option<&ValkyrieType>,
 ) -> Option<HirResolvedCall> {
     let name = path.parts().last()?.clone();
+    let debug_ctor = std::env::var_os("VALKYRIE_DEBUG_CTOR").is_some() && (name.as_str() == "UnknownField" || name.as_str() == "ValkyrieAnalyzer" || name.as_str() == "Let");
     if singleton_names.contains(&name) {
         return None;
     }
     let bound_values = if args.iter().all(|arg| matches!(arg.kind, HirExprKind::FieldInit { .. })) {
         if let Some(fields) = struct_fields.fields_of(&ValkyrieType::Named(name.clone())) {
-            bind_construct_fields(fields, args).ok()?
+            match bind_construct_fields(fields, args) {
+                Ok(values) => values,
+                Err(error) => {
+                    if debug_ctor {
+                        eprintln!("HELPER FIELD BIND ERROR {error:?} fields={:?} args={:?}", fields.iter().map(|f| (f.name.to_string(), f.ty.clone())).collect::<Vec<_>>(), args.iter().filter_map(|a| match &a.kind { HirExprKind::FieldInit { name, .. } => Some(name.to_string()), _ => None }).collect::<Vec<_>>());
+                    }
+                    return None;
+                }
+            }
         }
         else {
             // Unite/enum variant arms (`Field { owner, name }` for `MsilInstructionOperand`)
@@ -241,7 +250,29 @@ pub fn try_resolve_constructor(
             match_call_candidate(candidate, &arguments, explicit_generic_arguments, type_relations, locals, struct_fields, singleton_names)
         })
         .collect::<Vec<_>>();
-    let resolved = crate::compiler::hir::overload::diagnostics::resolve_overload(&filtered).ok()?;
+    let resolved_result = crate::compiler::hir::overload::diagnostics::resolve_overload(&filtered);
+    if debug_ctor {
+        eprintln!("HELPER CTOR {name} context={contextual_type:?} head={context_head:?} name_matched={} pool={} filtered={} args={}",
+            name_matched.len(), pool.len(), filtered.len(), arguments.len());
+        for c in &name_matched {
+            eprintln!("HELPER CAND {name} owner={:?} ret={:?} params={:?} domain={:?} auto={} sum={:?}/{:?}", c.owner, c.signature.return_type, c.signature.params, c.domain, c.is_auto_constructor, c.sum_owner, c.sum_variant);
+        }
+        if filtered.is_empty() {
+            for (index, arg) in arguments.iter().enumerate() {
+                eprintln!("HELPER ARG {name} {index}: {:?}", arg.value.kind);
+                if let HirExprKind::Variable(identifier) = &arg.value.kind {
+                    eprintln!("HELPER ARGVAR {name} {index} {}: {:?}", identifier.name, locals.get(identifier.name.as_str()));
+                }
+            }
+            for key in ["field", "bad_value", "value"] {
+                if let Some(ty) = locals.get(key) {
+                    eprintln!("HELPER LOCAL {name} {key}: {ty:?}");
+                }
+            }
+        }
+        eprintln!("HELPER RESOLVED {name} {resolved_result:?}");
+    }
+    let resolved = resolved_result.ok()?;
     if !paired_sum_identity_facts(resolved.sum_owner, resolved.sum_variant) {
         return None;
     }

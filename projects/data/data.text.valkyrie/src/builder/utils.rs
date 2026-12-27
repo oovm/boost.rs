@@ -78,7 +78,10 @@ pub(crate) fn build_identifier<S: Source + ?Sized>(
     let mut name = String::new();
     for child in node.children() {
         if let RedTree::Leaf(t) = child {
-            if t.kind.is_soft_identifier() || t.kind == ValkyrieTokenType::Keyword(crate::lexer::ValkyrieKeywords::SelfType) {
+            if t.kind.is_soft_identifier()
+                || t.kind == ValkyrieTokenType::Keyword(crate::lexer::ValkyrieKeywords::SelfType)
+                || t.kind == ValkyrieTokenType::Keyword(crate::lexer::ValkyrieKeywords::Raise)
+            {
                 name = crate::builder::identifier_text(source, t.span);
                 return Ok(Identifier { name, span: t.span });
             }

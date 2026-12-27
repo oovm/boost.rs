@@ -13,7 +13,7 @@ use crate::compiler::{
     mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
     semantic::closure::{DeclarationKey, DeclarationKind},
     syntax::surface::ParseError,
-    types::hir::{HirFunction, HirModule, ValkyrieType},
+    types::hir::{FunctionType, HirFunction, HirModule, HirTupleField, PrimitiveIdentity, ValkyrieType},
 };
 
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
@@ -58,6 +58,7 @@ fn unselected_host_provider_instances(
                 None,
                 function.name.as_str(),
                 &function.span,
+                None,
             );
             // 精确匹配：键的 `source_path` 与 Resolver 绑定键同源于声明所在文件。
             let is_selected = selected_providers.contains(&key);
@@ -175,25 +176,39 @@ pub fn resolve_host_provider_bindings(
             if host_signature_is_open(signature) {
                 continue;
             }
-            let mut matched: Option<ItemInstanceId> = None;
-            for provider_instance in &provider_family.instances {
-                let Some(provider_signature) = provider_family.signatures.get(provider_instance)
-                else {
-                    continue;
-                };
-                if provider_signature != signature {
-                    continue;
-                }
-                if matched.is_some() {
+            // 先按原始冻结签名精确配对；精确同签名优先，避免文本载体等价关系把
+            // `[utf8]` 与 `[Utf8Text]` 两条单态化实例都算成同一合同的候选。
+            let mut exact_matches = provider_family
+                .instances
+                .iter()
+                .filter(|provider_instance| provider_family.signatures.get(provider_instance) == Some(signature));
+            let mut matched: Option<ItemInstanceId> = exact_matches.next().copied();
+            if let Some(second) = exact_matches.next() {
+                return Err(ParseError::Invalid {
+                    message: format!(
+                        "host provider 声明 `{}` 存在多个与合同实例 `{contract_instance}` 同签名的实例（`{matched:?}` 与 `{second}`）",
+                        binding.provider.encoded()
+                    ),
+                    span: None,
+                });
+            }
+            if matched.is_none() {
+                let mut equivalent_matches = provider_family.instances.iter().filter(|provider_instance| {
+                    provider_family
+                        .signatures
+                        .get(provider_instance)
+                        .is_some_and(|provider_signature| host_signatures_equivalent(provider_signature, signature))
+                });
+                matched = equivalent_matches.next().copied();
+                if let Some(second) = equivalent_matches.next() {
                     return Err(ParseError::Invalid {
                         message: format!(
-                            "host provider 声明 `{}` 存在多个与合同实例 `{contract_instance}` 同签名的实例",
+                            "host provider 声明 `{}` 存在多个与合同实例 `{contract_instance}` 文本载体等价的实例（`{matched:?}` 与 `{second}`）",
                             binding.provider.encoded()
                         ),
                         span: None,
                     });
                 }
-                matched = Some(*provider_instance);
             }
             let Some(provider_instance) = matched
             else {
@@ -231,6 +246,65 @@ fn family_by_binding_key(instances: &BTreeMap<DeclarationKey, CallableFamily>, k
     instances.get(key).cloned().unwrap_or_default()
 }
 
+/// 宿主签名比较：文本载体按声明身份与内建 carrier 归一为同一值空间。
+///
+/// `type utf8 = Utf8Text` 在导入别名的模块里冻结为 `Nominal{primitive_identity=Utf8}`，
+/// 在未导入别名的合同模块里回落到内建 `Utf8`；两者由 `text_carriers_equivalent`
+/// 判定等价，宿主 provider 配对也必须采用同一口径，而不是原始结构相等。
+fn host_signatures_equivalent(
+    left: &(Vec<ValkyrieType>, ValkyrieType),
+    right: &(Vec<ValkyrieType>, ValkyrieType),
+) -> bool {
+    left.0.len() == right.0.len()
+        && left.0.iter().zip(&right.0).all(|(left, right)| host_signature_type_key(left) == host_signature_type_key(right))
+        && host_signature_type_key(&left.1) == host_signature_type_key(&right.1)
+}
+
+fn host_signature_type_key(ty: &ValkyrieType) -> ValkyrieType {
+    match ty {
+        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => {
+            if arguments.is_empty() {
+                match primitive_identity.as_deref() {
+                    Some(PrimitiveIdentity::Utf8) => return ValkyrieType::Utf8,
+                    Some(PrimitiveIdentity::Utf16) => return ValkyrieType::Utf16,
+                    _ => {}
+                }
+            }
+            ValkyrieType::Nominal {
+                declaration: *declaration,
+                arguments: arguments.iter().map(host_signature_type_key).collect(),
+                primitive_identity: primitive_identity.clone(),
+            }
+        }
+        ValkyrieType::Apply(base, arguments) => ValkyrieType::Apply(
+            Box::new(host_signature_type_key(base)),
+            arguments.iter().map(host_signature_type_key).collect(),
+        ),
+        ValkyrieType::Function(function) => ValkyrieType::Function(Box::new(FunctionType {
+            params: function.params.iter().map(host_signature_type_key).collect(),
+            return_type: host_signature_type_key(&function.return_type),
+        })),
+        ValkyrieType::Tuple(elements) => ValkyrieType::Tuple(elements.iter().map(host_signature_type_key).collect()),
+        ValkyrieType::Array(element) => ValkyrieType::Array(Box::new(host_signature_type_key(element))),
+        ValkyrieType::FixedArray { element, length } => {
+            ValkyrieType::FixedArray { element: Box::new(host_signature_type_key(element)), length: *length }
+        }
+        ValkyrieType::Nullable(inner) => ValkyrieType::Nullable(Box::new(host_signature_type_key(inner))),
+        ValkyrieType::RawPointer { mutable, pointee } => {
+            ValkyrieType::RawPointer { mutable: *mutable, pointee: Box::new(host_signature_type_key(pointee)) }
+        }
+        ValkyrieType::Union(members) => ValkyrieType::Union(members.iter().map(host_signature_type_key).collect()),
+        ValkyrieType::Intersection(members) => ValkyrieType::Intersection(members.iter().map(host_signature_type_key).collect()),
+        ValkyrieType::LabeledTuple(fields) => ValkyrieType::LabeledTuple(
+            fields
+                .iter()
+                .map(|field| HirTupleField { name: field.name.clone(), ty: host_signature_type_key(&field.ty) })
+                .collect(),
+        ),
+        _ => ty.clone(),
+    }
+}
+
 /// 实例签名是否仍含未代入的泛型 binder（开放签名不得承接闭合调用，也不参与配对）。
 fn host_signature_is_open(signature: &(Vec<ValkyrieType>, ValkyrieType)) -> bool {
     signature.0.iter().chain(std::iter::once(&signature.1)).any(has_unresolved_generic_arguments)
@@ -260,6 +334,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
                     None,
                     function.name.as_str(),
                     &function.span,
+                    None,
                 ),
                 function,
                 None,
@@ -275,7 +350,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in &structure.methods {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::Method, &namespace, Some(structure.name.as_str()), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::Method, &namespace, Some(structure.name.as_str()), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     owner.as_ref(),
                 );
@@ -286,7 +361,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in trait_decl.methods.iter().chain(trait_decl.default_methods.iter()) {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::Method, &namespace, Some(trait_decl.name.as_str()), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::Method, &namespace, Some(trait_decl.name.as_str()), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     None,
                 );
@@ -301,7 +376,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             for method in &implementation.methods {
                 collect_callable_instance(
                     &mut collected,
-                    declaration_key(module, DeclarationKind::ImplyMethod, &namespace, Some(owner), method.name.as_str(), &method.span),
+                    declaration_key(module, DeclarationKind::ImplyMethod, &namespace, Some(owner), method.name.as_str(), &method.span, Some(&method.member_selector)),
                     method,
                     Some(&implementation.target),
                 );
@@ -415,7 +490,15 @@ fn host_callable_signature(function: &HirFunction, owner: Option<&ValkyrieType>)
     (params, function.return_type.clone())
 }
 
-fn declaration_key(module: &HirModule, kind: DeclarationKind, namespace: &[String], owner: Option<&str>, name: &str, span: &SourceSpan) -> DeclarationKey {
+fn declaration_key(
+    module: &HirModule,
+    kind: DeclarationKind,
+    namespace: &[String],
+    owner: Option<&str>,
+    name: &str,
+    span: &SourceSpan,
+    member_selector: Option<&compiler_types::compiler_input::MemberSelector>,
+) -> DeclarationKey {
     DeclarationKey {
         dependency_key: module.dependency_key.clone(),
         source_path: declaration_source_path(module, span),
@@ -423,7 +506,7 @@ fn declaration_key(module: &HirModule, kind: DeclarationKind, namespace: &[Strin
         kind,
         owner: owner.map(str::to_string),
         name: name.to_string(),
-        member_selector: None,
+        member_selector: member_selector.cloned(),
     }
 }
 
@@ -642,6 +725,13 @@ fn remap_bound_host_contracts(
     // 从已链接模块的真实调用点出发求闭包；安装的 provider 体内部的调用会把
     // 下一层绑定一并拉入，直到不再增长。
     let mut called = collect_called_instances(module.functions.iter());
+    // 调用闭包必须沿被调函数体继续展开：provider 可能经依赖侧 helper 间接调用
+    // 下一层宿主合同，只扫描直接 callee 会把这类合同留到二次链接才暴露。
+    let mut scanned = BTreeSet::new();
+    let mut pending = called.iter().copied().collect::<Vec<_>>();
+    while let Some(instance) = pending.pop() {
+        extend_called_closure(instance, &modules, &mut called, &mut scanned, &mut pending);
+    }
     let mut selected = vec![false; bindings.len()];
     loop {
         let mut changed = false;
@@ -653,7 +743,15 @@ fn remap_bound_host_contracts(
             changed = true;
             for provider_instance in binding.provider_pairs.values() {
                 if let Some(function) = find_function(&modules, *provider_instance) {
-                    called.extend(collect_called_instances(std::iter::once(function)));
+                    let callees = collect_called_instances(std::iter::once(function));
+                    for callee in callees {
+                        if called.insert(callee) {
+                            pending.push(callee);
+                        }
+                    }
+                    while let Some(instance) = pending.pop() {
+                        extend_called_closure(instance, &modules, &mut called, &mut scanned, &mut pending);
+                    }
                 }
             }
         }
@@ -764,6 +862,10 @@ fn retire_bound_host_contracts(module: &mut MirModule, retired_contracts: &BTree
         // 若不在此移除，它们将作为孤儿定义留在模块中并进入后端校验（其聚合字段指令
         // 与 provider 表示不一致即被拒绝）。
         module.functions.retain(|function| function.instance != Some(*contract_instance));
+        // 出口/入口根同样不能继续引用已退役合同：否则后续依赖链接以这些根做可达 BFS，
+        // 会把依赖原件里的合同声明体重新拉回最终模块，后端随后把无体合同当可执行函数降级。
+        module.exports.retain(|export| export.instance != Some(*contract_instance));
+        module.entries.retain(|entry| entry.instance != Some(*contract_instance));
     }
 }
 
@@ -788,6 +890,29 @@ fn collect_called_instances<'a>(functions: impl IntoIterator<Item = &'a MirFunct
         }
     }
     called
+}
+
+/// 沿被调函数体继续展开调用闭包：把 `instance` 体内的直接 callee 并入 `called`，
+/// 新出现的实例压入 `pending` 继续扫描；每个实例只扫一次。
+fn extend_called_closure(
+    instance: ItemInstanceId,
+    modules: &[&MirModule],
+    called: &mut BTreeSet<ItemInstanceId>,
+    scanned: &mut BTreeSet<ItemInstanceId>,
+    pending: &mut Vec<ItemInstanceId>,
+) {
+    if !scanned.insert(instance) {
+        return;
+    }
+    let Some(function) = find_function(modules, instance)
+    else {
+        return;
+    };
+    for callee in collect_called_instances(std::iter::once(function)) {
+        if called.insert(callee) {
+            pending.push(callee);
+        }
+    }
 }
 
 fn callable_present(modules: &[&MirModule], instance: ItemInstanceId) -> bool {

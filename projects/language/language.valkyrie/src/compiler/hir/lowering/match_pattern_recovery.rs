@@ -150,7 +150,7 @@ fn parse_recovered_field_pattern(text: &str, span: &SourceSpan) -> Option<HirPat
         return parse_recovered_object_pattern(text, span);
     }
     if let Some(literal) = parse_hir_literal(text) {
-        return Some(HirPattern::Literal(literal));
+        return Some(HirPattern::Literal { literal, comparison: None });
     }
     if is_plain_identifier(text) {
         let name = Identifier::new(text);
@@ -434,7 +434,7 @@ pub fn range_pattern_from_text(text: &str) -> Option<HirPattern> {
     let (start, end, inclusive_end) = parse_range_pattern(text)?;
     let start = parse_range_endpoint(start)?;
     let end = parse_range_endpoint(end)?;
-    Some(HirPattern::Range { start, end, inclusive_end })
+    Some(HirPattern::Range { start, end, inclusive_end, less_than: None })
 }
 
 fn parse_recovered_pattern(text: &str) -> Option<HirPattern> {
@@ -452,9 +452,9 @@ fn parse_recovered_pattern(text: &str) -> Option<HirPattern> {
         // 区间端点与 HIR lowering 同一契约：只接受整数形态，否则整体恢复失败。
         let start = parse_range_endpoint(start)?;
         let end = parse_range_endpoint(end)?;
-        return Some(HirPattern::Range { start, end, inclusive_end });
+        return Some(HirPattern::Range { start, end, inclusive_end, less_than: None });
     }
-    parse_hir_literal(text).map(HirPattern::Literal)
+    parse_hir_literal(text).map(|literal| HirPattern::Literal { literal, comparison: None })
 }
 
 fn parse_range_endpoint(text: Option<&str>) -> Option<Option<HirLiteral>> {

@@ -483,6 +483,14 @@ pub(crate) fn parse_primary_expression<S: data_text_core::Source + ?Sized>(state
                 }
                 Ok(())
             }
+            ValkyrieTokenType::Keyword(ValkyrieKeywords::Raise) if state.peek_kind_at(1) == Some(ValkyrieTokenType::ParenthesisL) => {
+                // 紧邻调用括号的 `raise(...)` 是普通调用点：是否属于错误通道由调用解析
+                // 按已声明 callee 身份决定，不能仅凭关键字拼写抢走普通函数调用。
+                let cp = state.sink.checkpoint();
+                state.bump();
+                state.sink.finish_node(cp, ValkyrieElementType::IdentifierExpression);
+                Ok(())
+            }
             ValkyrieTokenType::IntegerLiteral | ValkyrieTokenType::FloatLiteral => {
                 let cp = state.sink.checkpoint();
                 state.bump();

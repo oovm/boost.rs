@@ -14,6 +14,8 @@ pub fn impl_nominal_type_name(ty: &ValkyrieType) -> Option<&str> {
         ValkyrieType::Float64 => Some("f64"),
         ValkyrieType::Boolean => Some("bool"),
         ValkyrieType::Character => Some("char"),
+        ValkyrieType::Utf8 => Some("Utf8Text"),
+        ValkyrieType::Utf16 => Some("Utf16Text"),
         ValkyrieType::Integer8 { signed: true } => Some("i8"),
         ValkyrieType::Integer8 { signed: false } => Some("u8"),
         ValkyrieType::Integer16 { signed: true } => Some("i16"),

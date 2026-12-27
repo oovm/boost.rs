@@ -359,7 +359,14 @@ pub fn match_call_candidate(
         .zip(expected_params.iter())
         .map(|(actual, expected)| actual.clone().unwrap_or_else(|| expected.clone()))
         .collect::<Vec<_>>();
-    let match_kind = compute_call_match_kind(type_relations, &matched_actual_types, &expected_params)?;
+    let mut match_kind = compute_call_match_kind(type_relations, &matched_actual_types, &expected_params)?;
+    let literal_converted = actual_types
+        .iter()
+        .zip(matched_actual_types.iter())
+        .any(|(original, matched)| original.as_ref().is_some_and(|ty| ty == &ValkyrieType::Character) && matched != &ValkyrieType::Character);
+    if literal_converted {
+        match_kind = crate::compiler::hir::overload::diagnostics::OverloadMatchKind::LiteralConversion;
+    }
     // 只携带该候选自己的 binder；值可能是刚性泛型体里的开放 binder，实例化侧代入后才可用。
     let associated_binder_solutions = candidate
         .generic_binders
@@ -419,7 +426,7 @@ fn record_method_resolution_failure(span: &SourceSpan, callee: String, error: Ov
 pub fn try_resolve_call(
     callee: &HirExpr,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -439,6 +446,43 @@ pub fn try_resolve_call(
         }
         if locals.contains_key(local_name) {
             return None;
+        }
+    }
+    if let Some(selector) = call_selector
+        && let Some(first) = args.first()
+    {
+        // 运算符语法糖与显式词素调用由 HIR 携带结构化选择条件（fixity + 词素），
+        // 先于普通成员/自由函数解析进入唯一实例方法派发，不回落到同词素普通成员。
+        let unary = matches!(selector.fixity(), Some(operator_members::OperatorFixity::Prefix));
+        let method_args = if unary && args.len() == 1 {
+            &[]
+        }
+        else if args.len() > 1 {
+            &args[1..]
+        }
+        else {
+            &[]
+        };
+        match try_resolve_instance_method_for_selector(
+            &first.value,
+            selector,
+            method_args,
+            candidates,
+            type_relations,
+            locals,
+            struct_fields,
+            singleton_names,
+            contextual_type,
+        ) {
+            Ok(resolved) => return Some(resolved),
+            // 运算符成员同为方法派发：同具体度并列必须按调用点冻结成结构化歧义。
+            Err(error @ OverloadResolutionError::Ambiguous { .. }) => {
+                record_method_resolution_failure(call_span, callee.kind.callable_label(), error);
+                return None;
+            }
+            // 已携带结构化选择条件的调用不得再回落到普通成员、自由函数或构造器；
+            // 由 HIR 调用合同以结构化 `UnresolvedCall` 失败闭合。
+            Err(OverloadResolutionError::NoMatch) => return None,
         }
     }
     if let HirExprKind::Path(path) = &callee.kind {
@@ -651,48 +695,6 @@ pub fn try_resolve_call(
         return Some(resolved);
     }
 
-    if let Some(selector) = call_selector
-        && let Some(first) = args.first()
-    {
-        // 运算符语法糖由 HIR 携带结构化选择条件（fixity + 词素），按结构进入普通实例方法派发：
-        // 前缀运算符以 args[0] 为 receiver、无额外实参；中缀/后缀/解引用把 args[0] 当 receiver、
-        // 余下作方法实参。不再从成员名文本前缀反解析运算符身份。
-        let unary = matches!(selector.fixity(), Some(operator_members::OperatorFixity::Prefix));
-        let method_args = if unary && args.len() == 1 {
-            &[]
-        }
-        else if args.len() > 1 {
-            &args[1..]
-        }
-        else {
-            &[]
-        };
-        match try_resolve_instance_method_for_selector(
-            &first.value,
-            selector,
-            method_args,
-            candidates,
-            type_relations,
-            locals,
-            struct_fields,
-            singleton_names,
-            contextual_type,
-        ) {
-            Ok(resolved) => return Some(resolved),
-            // 运算符成员同为方法派发：同具体度并列必须按调用点冻结成结构化歧义，
-            // 不继续回落到自由函数，也不在这里补造实现。
-            Err(error @ OverloadResolutionError::Ambiguous { .. }) => {
-                record_method_resolution_failure(call_span, callee.kind.callable_label(), error);
-                return None;
-            }
-            Err(OverloadResolutionError::NoMatch) => {}
-        }
-        // operator 成员必须由显式声明（`imply` / `trait`）及其已选 provider 驱动。
-        // 此处解析不出候选时保持 `resolved: None`，由 HIR 调用合同验证阶段以
-        // `HirError::UnresolvedCall`（selector / 上下文 / source / span）结构化失败，
-        // 编译器不补造目标实现，也不按类型类别 + 运算符名推导 opcode。
-    }
-
     let enclosing_module = type_relations.enclosing_module();
     // 裸无载荷变体实参（`f(None)`）没有自足类型，其身份只能由实参槽上下文收窄。
     // 同名候选在该槽给出不同形参类型时上下文已置空：此时按任一候选的形参收窄
@@ -719,14 +721,16 @@ pub fn try_resolve_call(
             _ => return false,
         };
         candidates
-            .iter()
+            .by_symbol_last_name(name.as_str())
+            .into_iter()
             .any(|candidate| candidate.signature.params.get(index).is_some_and(|expected| type_relations.is_unit_variant_of(expected, name)))
     });
     if conflicted_unit_variant_argument {
         return None;
     }
     let filtered = candidates
-        .iter()
+        .by_symbol_last_name(callee_name.as_str())
+        .into_iter()
         .filter(|candidate| candidate.domain == OverloadDomain::Function && candidate.owner.is_none())
         .filter(|candidate| {
             symbol_matches_unqualified_free_call(&candidate.symbol, &callee_name, enclosing_module)

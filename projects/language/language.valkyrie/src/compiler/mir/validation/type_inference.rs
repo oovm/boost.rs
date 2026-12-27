@@ -5,7 +5,7 @@ pub(super) use crate::compiler::hir::control_flow_validation::compatibility::fut
 use crate::compiler::{
     hir::type_lowering::primitive_surface_type,
     mir::{MirConstant, MirEffectKind, MirFunction, MirOperand, MirValueOrigin},
-    types::hir::ValkyrieType,
+    types::hir::{PrimitiveIdentity, ValkyrieType},
 };
 
 pub(super) fn infer_operand_static_type(function: &MirFunction, operand: &MirOperand) -> Option<ValkyrieType> {
@@ -85,7 +85,57 @@ pub(in crate::compiler::mir) fn text_carriers_equivalent(
     actual: &ValkyrieType,
     structs: &[crate::compiler::mir::MirStruct],
 ) -> bool {
-    text_builtin_anchors_nominal_declaration(declared, actual, structs) || text_builtin_anchors_nominal_declaration(actual, declared, structs)
+    if declared == actual {
+        return true;
+    }
+    if text_builtin_anchors_nominal_declaration(declared, actual, structs)
+        || text_builtin_anchors_nominal_declaration(actual, declared, structs)
+    {
+        return true;
+    }
+    match (declared, actual) {
+        (ValkyrieType::Apply(left_base, left_arguments), ValkyrieType::Apply(right_base, right_arguments)) => {
+            text_carriers_equivalent(left_base, right_base, structs)
+                && left_arguments.len() == right_arguments.len()
+                && left_arguments.iter().zip(right_arguments).all(|(left, right)| text_carriers_equivalent(left, right, structs))
+        }
+        (
+            ValkyrieType::Nominal {
+                declaration: left_declaration,
+                arguments: left_arguments,
+                primitive_identity: left_identity,
+            },
+            ValkyrieType::Nominal {
+                declaration: right_declaration,
+                arguments: right_arguments,
+                primitive_identity: right_identity,
+            },
+        ) => {
+            left_declaration == right_declaration
+                && left_identity == right_identity
+                && left_arguments.len() == right_arguments.len()
+                && left_arguments.iter().zip(right_arguments).all(|(left, right)| text_carriers_equivalent(left, right, structs))
+        }
+        (ValkyrieType::Tuple(left), ValkyrieType::Tuple(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(left, right)| text_carriers_equivalent(left, right, structs))
+        }
+        (ValkyrieType::Array(left), ValkyrieType::Array(right)) | (ValkyrieType::Nullable(left), ValkyrieType::Nullable(right)) => {
+            text_carriers_equivalent(left, right, structs)
+        }
+        (
+            ValkyrieType::FixedArray { element: left, length: left_length },
+            ValkyrieType::FixedArray { element: right, length: right_length },
+        ) => left_length == right_length && text_carriers_equivalent(left, right, structs),
+        (
+            ValkyrieType::RawPointer { mutable: left_mutable, pointee: left },
+            ValkyrieType::RawPointer { mutable: right_mutable, pointee: right },
+        ) => left_mutable == right_mutable && text_carriers_equivalent(left, right, structs),
+        (ValkyrieType::Union(left), ValkyrieType::Union(right))
+        | (ValkyrieType::Intersection(left), ValkyrieType::Intersection(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(left, right)| text_carriers_equivalent(left, right, structs))
+        }
+        _ => false,
+    }
 }
 
 /// 一侧是内建编码 carrier、另一侧是锚定该编码的名义声明时成立。
@@ -94,12 +144,18 @@ fn text_builtin_anchors_nominal_declaration(
     declaration: &ValkyrieType,
     structs: &[crate::compiler::mir::MirStruct],
 ) -> bool {
-    let ValkyrieType::Nominal { declaration, arguments, .. } = declaration
+    let ValkyrieType::Nominal { declaration, arguments, primitive_identity } = declaration
     else {
         return false;
     };
     if !arguments.is_empty() {
         return false;
+    }
+    if let Some(identity) = primitive_identity.as_deref() {
+        match (builtin, identity) {
+            (ValkyrieType::Utf8, PrimitiveIdentity::Utf8) | (ValkyrieType::Utf16, PrimitiveIdentity::Utf16) => return true,
+            _ => {}
+        }
     }
     let Some(item) = crate::compiler::mir::MirStruct::find_by_declaration(structs, *declaration)
     else {

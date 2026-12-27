@@ -257,22 +257,58 @@ impl MirBuilder {
         MirOperand::Value(output)
     }
 
-    pub fn lower_eq_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
+    pub fn lower_eq_constant_operand(
+        &mut self,
+        lhs: MirOperand,
+        rhs: MirConstant,
+        comparison: Option<&HirResolvedCall>,
+        ty: &ValkyrieType,
+    ) -> MirOperand {
+        let Some(comparison) = comparison else {
+            return self.reject_unbound_member_call("infix ==");
+        };
         let rhs_operand = self.materialize_pattern_constant_operand(rhs, ty);
-        let eq_selector = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::EqEq)
-            .expect("`==` 必须映射到结构化中缀选择条件");
-        self.lower_binary_operator_operand(&eq_selector, lhs, rhs_operand, ty)
+        self.invoke_pattern_comparison(comparison, lhs, rhs_operand)
     }
 
-    pub fn lower_lt_constant_operand(&mut self, lhs: MirOperand, rhs: MirConstant, ty: &ValkyrieType) -> MirOperand {
+    pub fn lower_lt_constant_operand(
+        &mut self,
+        lhs: MirOperand,
+        rhs: MirConstant,
+        comparison: Option<&HirResolvedCall>,
+        ty: &ValkyrieType,
+    ) -> MirOperand {
+        let Some(comparison) = comparison else {
+            return self.reject_unbound_member_call("infix <");
+        };
         let rhs_operand = self.materialize_pattern_constant_operand(rhs, ty);
-        self.lower_lt_operands(lhs, rhs_operand, ty)
+        self.invoke_pattern_comparison(comparison, lhs, rhs_operand)
     }
 
-    pub fn lower_lt_operands(&mut self, lhs: MirOperand, rhs: MirOperand, ty: &ValkyrieType) -> MirOperand {
-        let lt_selector = crate::compiler::semantic::operator_members::infix_selector(&data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan)
-            .expect("`<` 必须映射到结构化中缀选择条件");
-        self.lower_binary_operator_operand(&lt_selector, lhs, rhs, ty)
+    pub fn lower_lt_operands(
+        &mut self,
+        lhs: MirOperand,
+        rhs: MirOperand,
+        comparison: Option<&HirResolvedCall>,
+        _ty: &ValkyrieType,
+    ) -> MirOperand {
+        let Some(comparison) = comparison else {
+            return self.reject_unbound_member_call("infix <");
+        };
+        self.invoke_pattern_comparison(comparison, lhs, rhs)
+    }
+
+    /// 消费 HIR 冻结的比较实例发出普通调用；MIR 不回查成员派发表。
+    fn invoke_pattern_comparison(&mut self, comparison: &HirResolvedCall, lhs: MirOperand, rhs: MirOperand) -> MirOperand {
+        let Some(callee) = lower_resolved_callee(comparison)
+        else {
+            self.diagnostics.push(MirDiagnostic::UnresolvedCallableIdentity { symbol: comparison.symbol.to_string() });
+            return MirOperand::Constant(MirConstant::Unit);
+        };
+        let output = self.next_value(MirValueOrigin::Temporary);
+        self.push_instruction(MirOperation::Call { callee, arguments: vec![lhs, rhs] }, vec![output]);
+        self.value_types.insert(output, comparison.return_type.clone());
+        MirOperand::Value(output)
     }
 
     fn materialize_pattern_constant_operand(&mut self, constant: MirConstant, ty: &ValkyrieType) -> MirOperand {
@@ -283,21 +319,6 @@ impl MirBuilder {
         self.push_instruction(MirOperation::LoadConstant { constant, ty: Some(ty.clone()) }, vec![value]);
         self.value_types.insert(value, ty.clone());
         MirOperand::Value(value)
-    }
-
-    fn lower_binary_operator_operand(
-        &mut self,
-        selector: &crate::compiler::semantic::operator_members::MemberSelector,
-        lhs: MirOperand,
-        rhs: MirOperand,
-        subject: &ValkyrieType,
-    ) -> MirOperand {
-        let Some(instance) =
-            crate::compiler::mir::ssa::generic_call_instantiation::lookup_member_dispatch(&self.member_dispatch, subject, selector, None)
-        else {
-            return self.reject_unbound_member_call(&selector.canonical_member_name());
-        };
-        self.push_call_returning(MirOperand::Callable(instance), vec![lhs, rhs], ValkyrieType::Boolean)
     }
 
     /// 模式比较所需的成员 callable 未绑定：按普通 callable 身份缺失失败关闭。

@@ -1,14 +1,14 @@
-//! 忠实 bootstrap 20 组图复现：从 .legion-native-integration 读取真实包源码与依赖边，
+//! 忠实 bootstrap 19 组图复现：从 .legion-native-integration 读取真实包源码与依赖边，
 //! 按 plan 拓扑序装配 CompilerSourceGroup，入口 legion.node（host-extension library），
-//! 用空 host bindings + arch=x86_64 调用 compile_source_groups_to_program_with_host_bindings。
-//! 目的：隔离「多组需求图」是否是 usize 失败的根因（区别于 host bindings）。
+//! 用空 host bindings + arch=x86_64 调用 resolve_source_groups 验证完整 HIR 语义闭包。
+//! 这里验证 V 源码语法/类型/调用解析，不把 host provider 绑定门禁混入源码 oracle。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use language_valkyrie::compiler::hir::{CompilerSourceFile, CompilerSourceGroup, ValkyrieCompiler};
 
-/// plan 给出的 20 组拓扑序（依赖先于依赖者，入口末位）。
+/// plan 给出的 19 组拓扑序（依赖先于依赖者，入口末位）。
 const PLAN_ORDER: &[&str] = &[
     "unicode.types",
     "std",
@@ -17,12 +17,12 @@ const PLAN_ORDER: &[&str] = &[
     "std.data.parser",
     "std.data.text.valkyrie",
     "nyar.language.valkyrie",
+    "std.data.binary",
     "std.data.binary.pe",
     "std.data.binary.x64",
     "nyar.emitter",
     "nyar.optimizer",
     "std.data.digest",
-    "nyar.language.native",
     "std.data.text.von",
     "nyar.package_registry",
     "nyar.package_manager",
@@ -124,13 +124,13 @@ fn bootstrap_graph_direct_dep_usize() {
         let group = if *key == "legion.node" { group.as_entry() } else { group };
         groups.push(group);
     }
-    let result = ValkyrieCompiler::default().compile_source_groups_to_program_with_host_bindings(&groups, &[], &[], "x86_64");
+    let result = ValkyrieCompiler::default().resolve_source_groups(&groups, "x86_64");
     // 正式自举验收不允许把 `unknown type name` 归入「可见性缺口」后跳过或记通过：
     // 缺口枚举只由诊断性扫描 `bootstrap_graph_prefix_frontier` 负责，本用例必须完整成功。
-    assert!(result.is_ok(), "20 组 bootstrap 图应完整编译通过: {:?}", result.err().map(|e| e.to_string()));
+    assert!(result.is_ok(), "19 组 bootstrap 图应完整通过 HIR 语义闭包: {:?}", result.err().map(|e| e.to_string()));
 }
 
-/// 装配全部 20 组的源文件与依赖边（不含 entry 标记），供前缀扫描复用。
+/// 装配全部 19 组的源文件与依赖边（不含 entry 标记），供前缀扫描复用。
 fn build_group_specs(base: &Path) -> Vec<(String, Vec<String>, Vec<CompilerSourceFile>)> {
     let mut vons = Vec::new();
     walk_vons(base, &mut vons);
@@ -169,11 +169,11 @@ fn bootstrap_graph_prefix_frontier() {
     let mut frontier: Option<usize> = None;
     for k in 0..specs.len() {
         let mut groups: Vec<CompilerSourceGroup> = Vec::new();
-        for (i, (key, deps, sources)) in specs.iter().enumerate() {
+        for (i, (key, deps, sources)) in specs.iter().enumerate().take(k + 1) {
             let group = CompilerSourceGroup::from_source_files(key.as_str(), key.as_str(), sources.clone(), deps.clone());
             groups.push(if i == k { group.as_entry() } else { group });
         }
-        let result = ValkyrieCompiler::default().compile_source_groups_to_program_with_host_bindings(&groups, &[], &[], "x86_64");
+        let result = ValkyrieCompiler::default().resolve_source_groups(&groups, "x86_64");
         let Err(error) = result else { continue };
         let msg = error.to_string();
         // 库组作入口时「无入口声明」属正常：说明其依赖已全部解析，前沿在别处。

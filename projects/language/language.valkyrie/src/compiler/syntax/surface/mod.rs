@@ -105,10 +105,7 @@ pub fn parse_source_with_language_and_identity(source: &str, language: &Valkyrie
             }
             primary
         })
-        .map(|mut root| {
-            normalize_trait_operator_members(&mut root);
-            root
-        })
+        .map(|root| root)
 }
 
 /// 把 `data.text` 生产的单条诊断投影为编译诊断汇条目。
@@ -165,64 +162,3 @@ impl compiler_types::DiagnosticFact for ParseTextErrorFact<'_> {
     }
 }
 
-/// `data.text` 把 trait 体里的运算符声明（`infix \`==\``）拆成两个成员节点：早先一个名字恰为 fixity
-/// 词素、无签名无方法体的占位成员，随后一个以运算符词素命名的签名成员。
-///
-/// 语言上这是一个成员（`[infix] micro \`==\``），成员身份由 `declared_selector` 给出的结构化 `MemberSelector`
-/// 决定，物化文本只在 HIR 成员名与发射边界经 `canonical_member_name` 出现，不参与身份比较。
-/// 在 AST 出口处就地还原，闭包索引/保留与 HIR lowering 才看到同一份 trait 成员；
-/// 否则闭包会按 `infix` / `==` 两个错误身份索引，运算符约束的 evidence 永远查不到声明。
-fn normalize_trait_operator_members(root: &mut ValkyrieRoot) {
-    normalize_operator_members_in_items(&mut root.items);
-}
-
-fn normalize_operator_members_in_items(items: &mut [ast::StatementNode]) {
-    for item in items {
-        match item {
-            ast::StatementNode::Trait(trait_decl) => reclaim_trait_operator_members(&mut trait_decl.body.methods),
-            ast::StatementNode::Namespace(namespace) => {
-                if let Some(body) = namespace.body.as_mut() {
-                    normalize_operator_members_in_items(&mut body.items);
-                }
-            }
-            ast::StatementNode::Statement(inner) => normalize_operator_members_in_items(std::slice::from_mut(inner.as_mut())),
-            _ => {}
-        }
-    }
-}
-
-/// 按源码顺序把 fixity 占位成员的注解并回紧随其后的签名成员，占位成员本身不再是声明。
-fn reclaim_trait_operator_members(methods: &mut Vec<ast::MethodDeclaration>) {
-    let mut reclaimed = Vec::with_capacity(methods.len());
-    let mut pending_fixity = None;
-    for method in std::mem::take(methods) {
-        if let Some(fixity) = operator_fixity_placeholder(&method) {
-            pending_fixity = Some(fixity);
-            continue;
-        }
-        let mut method = method;
-        if let Some(fixity) = pending_fixity.take() {
-            method.annotations.insert(0, fixity);
-        }
-        reclaimed.push(method);
-    }
-    *methods = reclaimed;
-}
-
-/// 只有「fixity 词素 + 空签名 + 空方法体 + 无注解」的成员才是运算符声明的占位。
-fn operator_fixity_placeholder(method: &ast::MethodDeclaration) -> Option<ast::Attribute> {
-    if !method.parameters.is_empty()
-        || !method.generics.is_empty()
-        || method.return_type.is_some()
-        || method.body.is_some()
-        || !method.where_constraints.is_empty()
-        || !method.annotations.is_empty()
-    {
-        return None;
-    }
-    let fixity = match method.name.name.as_str() {
-        "prefix" | "infix" | "postfix" | "suffix" => method.name.name.clone(),
-        _ => return None,
-    };
-    Some(ast::Attribute { name: ast::Identifier { name: fixity, span: method.name.span.clone() }, args: Vec::new(), span: method.span.clone() })
-}

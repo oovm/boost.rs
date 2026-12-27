@@ -368,7 +368,6 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             | HirExprKind::Awake(value)
             | HirExprKind::BlockOn(value)
             | HirExprKind::YieldFrom(value)
-            | HirExprKind::TryPropagate { inner: value, .. }
             | HirExprKind::Raise(value)
             | HirExprKind::Resume(value)
             | HirExprKind::Return(Some(value))
@@ -376,6 +375,39 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
             | HirExprKind::Break { expr: Some(value), .. }
             | HirExprKind::Assign { value, .. }
             | HirExprKind::FieldAccess { object: value, .. } => bind_expr(value, namespace, structs, enums, flags, self_owner)?,
+            HirExprKind::TryPropagate { inner, resolved_ok_variant } => {
+                bind_expr(inner, namespace, structs, enums, flags, self_owner)?;
+                if let Some(contract) = resolved_ok_variant {
+                    for param in &mut contract.parameter_types {
+                        bind_type(param, namespace, structs, enums, flags)?;
+                    }
+                    bind_type(&mut contract.return_type, namespace, structs, enums, flags)?;
+                    if let Some(payload) = &mut contract.extractor_payload_type {
+                        bind_type(payload, namespace, structs, enums, flags)?;
+                    }
+                }
+            }
+            HirExprKind::RawDeref { pointer, .. } => bind_expr(pointer, namespace, structs, enums, flags, self_owner)?,
+            HirExprKind::RawDerefStore { pointer, value } => {
+                bind_expr(pointer, namespace, structs, enums, flags, self_owner)?;
+                bind_expr(value, namespace, structs, enums, flags, self_owner)?;
+            }
+            HirExprKind::CollectionInit { container_type, element_type, with_length, append, items } => {
+                bind_type(container_type, namespace, structs, enums, flags)?;
+                bind_type(element_type, namespace, structs, enums, flags)?;
+                for contract in [with_length.as_mut(), append.as_mut()] {
+                    for param in &mut contract.parameter_types {
+                        bind_type(param, namespace, structs, enums, flags)?;
+                    }
+                    bind_type(&mut contract.return_type, namespace, structs, enums, flags)?;
+                    if let Some(payload) = &mut contract.extractor_payload_type {
+                        bind_type(payload, namespace, structs, enums, flags)?;
+                    }
+                }
+                for item in items {
+                    bind_expr(item, namespace, structs, enums, flags, self_owner)?;
+                }
+            }
             HirExprKind::Path(path) => {
                 if let Some(owner) = self_owner {
                     if path.parts().len() > 1 && path.parts()[0].as_str() == "Self" {

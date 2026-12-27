@@ -1121,6 +1121,164 @@ impl FunctionLowerer<'_> {
             matches!(ty, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer8 { signed: false }))
         };
         match mnemonic {
+            "pointer.byte_offset" => {
+                if parameter_types.len() != 2 || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求 (原始指针, 字节偏移) 并返回原始指针".to_string()));
+                }
+                expect_pointer(&parameter_types[0], "指针实参")?;
+                expect_usize_like(&parameter_types[1], "偏移实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(2);
+                let pointer_slot = self.temp_slot(base, 0)?;
+                let offset_slot = self.temp_slot(base, 1)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(offset_slot));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(offset_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "u16.pack" => {
+                if parameter_types.len() != 1
+                    || !matches!(&parameter_types[0], SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer16 { signed: false }))
+                    || !matches!(return_type, SemanticType::RawPointer { .. })
+                {
+                    return Err(wrong("要求 1 个 `[u16]` 实参并返回原始指针".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(10);
+                let array_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let buf_slot = self.temp_slot(base, 2)?;
+                let size_slot = self.temp_slot(base, 3)?;
+                let auxiliary = self.temp_slot(base, 4)?;
+                let condition = self.temp_slot(base, 5)?;
+                let index_slot = self.temp_slot(base, 6)?;
+                let cursor_slot = self.temp_slot(base, 7)?;
+                let unit_slot = self.temp_slot(base, 8)?;
+                let zero_slot = self.temp_slot(base, 9)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                // 每个码元 2 字节，再加 NUL 终止码元的 2 字节。
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::ShiftLeftRaxImmediate(1));
+                self.push(X64TextInstruction::AddRaxImmediate(2));
+                self.push(X64TextInstruction::StoreSlot(size_slot));
+                self.uses_failure_exit = true;
+                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(buf_slot));
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
+                self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(unit_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(unit_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: 2 });
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(2));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(zero_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(zero_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: 2 });
+                self.push(X64TextInstruction::LoadSlot(buf_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "u16.unpack" => {
+                if parameter_types.len() != 2
+                    || !matches!(parameter_types[0], SemanticType::RawPointer { .. })
+                    || !matches!(&return_type, SemanticType::Array(element) if matches!(element.as_ref(), SemanticType::Integer16 { signed: false }))
+                {
+                    return Err(wrong("要求 (原始指针, 长度) 并返回 `[u16]` 堆数组".to_string()));
+                }
+                expect_usize_like(&parameter_types[1], "长度实参")?;
+                let local = self.require_output_local(instruction)?;
+                let base = self.reserve_temps(9);
+                let pointer_slot = self.temp_slot(base, 0)?;
+                let count_slot = self.temp_slot(base, 1)?;
+                let array_slot = self.temp_slot(base, 2)?;
+                let slots = ArrayAllocationSlots {
+                    count: count_slot,
+                    bytes: self.temp_slot(base, 3)?,
+                    auxiliary: self.temp_slot(base, 4)?,
+                    condition: self.temp_slot(base, 5)?,
+                };
+                let index_slot = self.temp_slot(base, 6)?;
+                let cursor_slot = self.temp_slot(base, 7)?;
+                let unit_slot = self.temp_slot(base, 8)?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.uses_failure_exit = true;
+                for item in array_allocate(self.allocator, slots, self.failure_label) {
+                    self.push(item);
+                }
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadMemoryAtRax { width: 2, signed: false });
+                self.push(X64TextInstruction::StoreSlot(unit_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(unit_slot));
+                self.push(X64TextInstruction::StoreIndexedRdxToRaxRcx);
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(2));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
+            "pointer.null" => {
+                if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
+                    return Err(wrong("要求零实参且返回原始指针".to_string()));
+                }
+                let local = self.require_output_local(instruction)?;
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(local));
+                Ok(())
+            }
             "slot.address" => {
                 if !parameter_types.is_empty() || !matches!(return_type, SemanticType::RawPointer { .. }) {
                     return Err(wrong("要求零实参且返回原始指针".to_string()));
@@ -2431,7 +2589,7 @@ impl FunctionLowerer<'_> {
 fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
+        "pointer.null" | "pointer.byte_offset" | "slot.address" | "memory.alloc" | "memory.release" | "utf8.pack" | "u16.pack" | "u16.unpack" | "bytes.pack" | "bytes.pack_range" | "bytes.unpack"
     )
 }
 

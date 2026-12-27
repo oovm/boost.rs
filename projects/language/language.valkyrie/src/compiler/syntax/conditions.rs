@@ -157,7 +157,8 @@ fn target_matches_specification_token(target: CanonicalTarget, token: &str) -> b
         }
         // WASI 只交付 Preview 3 组件（01 §2.4）：`wasi` 简写与 `wasip3` 同义，旧预览代别名清退。
         "wasi" | "wasip3" | "wasi-p3" => target.specification == CanonicalSpecification::Wasi && target.abi.is_none_or(|abi| abi.is_wasi_component()),
-        _ => false,
+        // 其余规范规格值按字段身份匹配：目标规格本身就是条件判断的权威来源。
+        other => target.specification.as_str() == other,
     }
 }
 

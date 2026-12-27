@@ -518,11 +518,21 @@ fn legacy_builtin_type_alias(name: &str) -> Option<&'static str> {
     }
 }
 
-/// 将内建类型名映射到 `HIR` 类型；未知名字返回 `None`。
+/// 将语言核心类型名映射到 `HIR` 载体；未知名字返回 `None`。
 ///
-/// 这里只保留语言自身的编码型内建（`bool`、`unit`/`void` 与顶类型 `any`）。
-/// `char`、`utf8`、`utf16`、`c_str` 等文本类型必须由 `std.text` 的声明或透明别名提供身份，
-/// 不得由短名表冒充声明。
+/// 这里只保留语言自身的核心类型：`bool`、`unit`/`void`、顶类型 `any`、字符 `char`，
+/// 以及文本编码载体 `utf8`/`utf16`。
+///
+/// `char` 的 `[primitive]` 声明只是宿主绑定载体，不建立第二套名义身份；`PrimitiveIdentity`
+/// 已把 `std::text::char` 折叠为同一 `ValkyrieType::Character`，短名表与身份表给出同一载体。
+///
+/// `utf8`/`utf16` 是文本编码载体（与字符串字面量同型）：在透明别名 `type utf8 = Utf8Text`
+/// 未回填到当前帧的编译单元里，短名回落到该内建载体，由
+/// [`type_relation::text_carriers_equivalent`](crate::compiler::hir::type_relation)
+/// 与声明锚定的名义 `Utf8Text`/`Utf16Text` 归一到同一值空间。它们**不**进入
+/// `PrimitiveIdentity`、也不是数值 primitive 表；`std.text` 自身的别名/声明身份仍优先于
+/// 本回落（见 [`resolve_named_type`] 的别名与声明顺序）。`ascii` 无对应编码载体，保持名义
+/// 别名，不在此表。
 #[doc(hidden)]
 pub fn canonical_builtin_type(name: &str) -> Option<ValkyrieType> {
     match name {
@@ -535,6 +545,13 @@ pub fn canonical_builtin_type(name: &str) -> Option<ValkyrieType> {
         // 短名表若漏掉 `any`，同一顶类型在「导入 std.primitive 的编译单元」与「未导入
         // 的编译单元」会得到互相矛盾的身份（解析失败），违反内建身份唯一性。
         "any" => Some(ValkyrieType::Any),
+        // `char` 是语言核心字符类型：码位字面量、`as char` 转换与 `[char]` 元素类型
+        // 都按 `Character` 载体对齐；与 `std::text::char` 折叠出的载体同型。
+        "char" => Some(ValkyrieType::Character),
+        // 文本编码载体回落：见模块级文档。声明锚定的 `Utf8Text`/`Utf16Text` 名义身份
+        // 仍由别名/声明路径优先命中，此处只补别名未回填的编译单元。
+        "utf8" => Some(ValkyrieType::Utf8),
+        "utf16" => Some(ValkyrieType::Utf16),
         _ => None,
     }
 }
@@ -572,6 +589,9 @@ pub fn primitive_surface_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
 ///   与 `mir::ssa::hir_identity::nominal_type_name` 都把 `Boolean` 映射为 `bool`），
 ///   不依赖声明身份；因此冻结成 `Nominal{bool}` 会让同一份 `: bool` 在声明侧与使用侧
 ///   得到两种 identity，分支条件在 `Semantic MIR` 合同处被拒。
+/// - `char`：同型理由——语言层以 `ValkyrieType::Character` 承载码位字面量与比较，
+///   `imply char` 的成员派发同样走 `Character → char` 短名桥接；`std::text::char` 的
+///   `[primitive]` 载体折叠为同一 `Character`，不另建名义身份。
 ///
 /// 数值原始类型（`i8`…`f64`、`usize`、`isize`）**不在**此列：`imply usize` 之类按
 /// 声明名派发，而 carrier 会把 `usize` 折叠成 `u64`，抹掉同名原始类型之间的区分；
@@ -581,7 +601,7 @@ pub fn primitive_surface_type(ty: &ValkyrieType) -> Option<ValkyrieType> {
 /// 与「看不到该声明的编译单元」里得到互相矛盾的身份。
 fn encoding_builtin_type(name: &str) -> Option<ValkyrieType> {
     match canonical_builtin_type(name) {
-        builtin @ Some(ValkyrieType::Boolean | ValkyrieType::Unit | ValkyrieType::Void) => builtin,
+        builtin @ Some(ValkyrieType::Boolean | ValkyrieType::Unit | ValkyrieType::Void | ValkyrieType::Character) => builtin,
         _ => None,
     }
 }
@@ -606,17 +626,18 @@ pub fn numeric_builtin_cast_type(name: &str) -> Option<ValkyrieType> {
     }
 }
 
-/// 该短名是否属于语言自身编码内建（`bool`/`unit`/`void`/`any`）。
-/// 文本与字符类型不在此内，它们的身份只能来自 `std.text` 的声明或透明别名。
+/// 该短名是否属于语言自身核心类型（`bool`/`unit`/`void`/`any`/`char`/`utf8`/`utf16`）。
+/// 其余文本名义名（`Utf8Text`/`Utf16Text`/`AsciiText`/`ascii`）不在此内，身份只能来自
+/// `std.text` 的声明或透明别名。
 fn has_builtin_type_identity(name: &str) -> bool {
     canonical_builtin_type(name).is_some() || encoding_builtin_type(name).is_some()
 }
 
 /// 当前帧里该短名的可见别名条目。
 ///
-/// 生成源码组内，来自依赖导出的别名若与既有内建同名（如 `std.text` 的
-/// `type utf8 = Utf8Text`），不参与短名遮蔽：该短名回落到内建事实。只收窄短名解析；
-/// 本组自身声明（`imported: false`）照常遮蔽，显式限定路径仍按声明身份解析。
+/// 生成源码组内，来自依赖导出的别名若与既有核心内建同名（如 `char`），不参与短名遮蔽：
+/// 该短名回落到内建事实。只收窄短名解析；本组自身声明（`imported: false`）照常遮蔽，
+/// 显式限定路径仍按声明身份解析。
 fn short_alias_entry(frame: &ModuleTypeAliasFrame, name: &str) -> Option<ModuleTypeAliasEntry> {
     let entry = frame.aliases.get(name)?.clone();
     // 未显式导入的依赖导出别名不能经短名命中；限定路径仍按 namespace 身份解析。
@@ -694,6 +715,14 @@ fn resolve_named_type(name: &str, single_segment: bool) -> Result<ValkyrieType, 
     }
     if let Some(builtin) = canonical_builtin_type(name) {
         return Ok(builtin);
+    }
+    // 指针宽度别名在 64 位目标与固定宽度整数共享载体；仅在没有同名声明时回落，与 V 前端 valkyrie_alias_target 一致。
+    if single_segment {
+        match name {
+            "usize" => return Ok(ValkyrieType::Integer64 { signed: false }),
+            "isize" => return Ok(ValkyrieType::Integer64 { signed: true }),
+            _ => {}
+        }
     }
     if is_numeric_type_name(name) {
         return Ok(ValkyrieType::Named(Identifier::new(name)));
@@ -961,6 +990,9 @@ fn is_known_builtin_type_namespace(parts: &[&str], last: &str) -> bool {
     let prefix = &parts[..parts.len().saturating_sub(1)];
     match prefix {
         ["std", "primitive"] => canonical_builtin_type(last).is_some(),
+        // 文本核心类型（`char`/`utf8`/`utf16`）的规范身份挂在 `std::text::*`，与
+        // `std::primitive::*` 同属语言核心类型；`ascii` 等名义别名不在此列。
+        ["std", "text"] => matches!(last, "char" | "utf8" | "utf16"),
         _ => false,
     }
 }
@@ -992,5 +1024,24 @@ mod builtin_identity_tests {
             let identity = primitive_identity(&["std", "primitive", name]);
             assert_eq!(canonical_builtin_type(short), primitive_identity_builtin_type(&identity), "短名 `{short}` 与身份 `{name}` 必须同型");
         }
+        // `char` 的规范身份挂在 `std::text::char`，短名表与身份表同样必须同型。
+        let char_identity = primitive_identity(&["std", "text", "char"]);
+        assert_eq!(canonical_builtin_type("char"), primitive_identity_builtin_type(&char_identity));
+    }
+
+    /// 文本编码短名与 `[primitive(std::text::utf8)]` 身份必须折叠到同一载体，否则
+    /// `Utf8Text` 上的显式 impl（如 `Equal`）与短名 `utf8` 的 where 约束无法统一。
+    #[test]
+    fn text_encoding_short_names_fallback_to_carriers() {
+        assert_eq!(canonical_builtin_type("utf8"), Some(ValkyrieType::Utf8));
+        assert_eq!(canonical_builtin_type("utf16"), Some(ValkyrieType::Utf16));
+        assert_eq!(canonical_builtin_type("ascii"), None);
+        assert_eq!(canonical_builtin_type("Utf8Text"), None);
+        let utf8_identity = primitive_identity(&["std", "text", "utf8"]);
+        let utf16_identity = primitive_identity(&["std", "text", "utf16"]);
+        assert_eq!(primitive_identity_builtin_type(&utf8_identity), None);
+        assert_eq!(primitive_identity_builtin_type(&utf16_identity), None);
+        assert_eq!(primitive_identity(&["std", "text", "utf8"]), PrimitiveIdentity::Utf8);
+        assert_eq!(primitive_identity(&["std", "text", "utf16"]), PrimitiveIdentity::Utf16);
     }
 }

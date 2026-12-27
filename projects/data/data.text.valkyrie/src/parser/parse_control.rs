@@ -240,10 +240,14 @@ fn parse_match_pattern_atom<S: data_text_core::Source + ?Sized>(state: &mut Stat
                 }
                 let before = state.checkpoint().0;
                 if at_identifier_like(state) || state.at(ValkyrieTokenType::Underscore) {
+                    let fcp = state.sink.checkpoint();
                     state.bump();
                     if state.at(ValkyrieTokenType::Colon) {
                         state.bump();
                         parse_match_pattern_atom(state)?;
+                    }
+                    else {
+                        state.sink.finish_node(fcp, ValkyrieElementType::Pattern);
                     }
                 }
                 else {

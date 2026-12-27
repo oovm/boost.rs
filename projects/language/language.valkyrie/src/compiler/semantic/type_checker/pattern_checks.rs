@@ -196,8 +196,8 @@ impl PatternRefutabilityChecker {
             HirPattern::Wildcard => "_".to_string(),
             HirPattern::Variable(id) => id.name.to_string(),
             HirPattern::Tuple(items) => format!("({})", items.iter().map(|p| self.pattern_to_string(p)).collect::<Vec<_>>().join(", ")),
-            HirPattern::Literal(lit) => format!("{:?}", lit),
-            HirPattern::Range { start, end, inclusive_end } => {
+            HirPattern::Literal { literal: lit, .. } => format!("{:?}", lit),
+            HirPattern::Range { start, end, inclusive_end, .. } => {
                 format!(
                     "{}..{}{}",
                     start.as_ref().map(|s| format!("{:?}", s)).unwrap_or("".to_string()),

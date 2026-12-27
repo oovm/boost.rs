@@ -97,18 +97,16 @@ struct ImportedSymbol {
     imported: Identifier,
 }
 
-/// 类型关系判定上下文：模块的名义、trait 与可调用约束视图。
-#[derive(Debug, Clone)]
-pub struct TypeRelationContext {
+/// 模块级共享关系视图：一次构建、每个调用点共享，不做逐函数深拷贝。
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TypeRelationBase {
     nominal: NominalModuleView,
     traits: TraitModuleView,
     structs: BTreeMap<Identifier, HirStruct>,
     structs_by_declaration: BTreeMap<compiler_types::ItemId, HirStruct>,
     enums: BTreeMap<Identifier, HirEnum>,
     enums_by_declaration: BTreeMap<compiler_types::ItemId, HirEnum>,
-    callable_constraints: Vec<HirWhereConstraint>,
-    /// 当前正在解析调用的模块路径；无限定自由函数按结构化路径匹配，禁止末段回退。
-    enclosing_module: NamePath,
     /// 模块级 `using` 导入绑定：无限定调用只有命中这些绑定才接受导入目标。
     imported_symbols: Vec<ImportedSymbol>,
     /// 同一源码组内的命名空间清单：组内各命名空间共享文件作用域。
@@ -117,11 +115,28 @@ pub struct TypeRelationContext {
     /// 只认类型自身方法、trait 方法与显式导入/依赖导出的扩展 micro，组作用域不得把
     /// 同组其它命名空间的同名函数拉进方法候选池。
     group_scope_namespaces: Vec<NamePath>,
+}
+
+/// 类型关系判定上下文：模块的名义、trait 与可调用约束视图。
+#[derive(Debug, Clone)]
+pub struct TypeRelationContext {
+    base: std::sync::Arc<TypeRelationBase>,
+    callable_constraints: Vec<HirWhereConstraint>,
+    /// 当前正在解析调用的模块路径；无限定自由函数按结构化路径匹配，禁止末段回退。
+    enclosing_module: NamePath,
     /// 当前正在解析的函数所属 impl 的目标类型；`let` 声明里写 `Self` 时按此代入。
     impl_owner: Option<ValkyrieType>,
     /// 当前正在解析的函数所属 trait 声明身份；默认体里的 `self` 只能是本 trait 的
     /// 方法槽，不许回退到全局同名候选池。
     trait_self_scope: Option<compiler_types::ItemId>,
+}
+
+impl std::ops::Deref for TypeRelationContext {
+    type Target = TypeRelationBase;
+
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
 }
 
 impl TypeRelationContext {
@@ -138,16 +153,18 @@ impl TypeRelationContext {
         let mut group_scope_namespaces = Vec::new();
         collect_group_scope_namespaces(module, &mut group_scope_namespaces);
         Self {
-            nominal: NominalModuleView::from_module(module),
-            traits: TraitModuleView::from_module(module),
-            structs,
-            structs_by_declaration,
-            enums,
-            enums_by_declaration,
+            base: std::sync::Arc::new(TypeRelationBase {
+                nominal: NominalModuleView::from_module(module),
+                traits: TraitModuleView::from_module(module),
+                structs,
+                structs_by_declaration,
+                enums,
+                enums_by_declaration,
+                imported_symbols,
+                group_scope_namespaces,
+            }),
             callable_constraints: Vec::new(),
             enclosing_module: module.name.clone(),
-            imported_symbols,
-            group_scope_namespaces,
             impl_owner: None,
             trait_self_scope: None,
         }

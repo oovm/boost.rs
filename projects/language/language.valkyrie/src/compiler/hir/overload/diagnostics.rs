@@ -172,6 +172,8 @@ impl OverloadCandidate {
 pub enum OverloadMatchKind {
     /// 名义类型完全一致。
     NominalExact,
+    /// 字符字面量按文本形参收敛为单字符文本：不得压过精确 `char` 候选。
+    LiteralConversion,
     /// 名义子类型，距离越小越优先。
     NominalSubtype {
         /// 继承距离。
@@ -303,9 +305,10 @@ fn select_by_numeric_literal_binding<'a>(
 pub fn rank(match_kind: &OverloadMatchKind) -> (u8, usize) {
     match match_kind {
         OverloadMatchKind::NominalExact => (0, 0),
-        OverloadMatchKind::NominalSubtype { distance } => (1, *distance),
-        OverloadMatchKind::Trait => (2, 0),
-        OverloadMatchKind::Row => (3, 0),
+        OverloadMatchKind::LiteralConversion => (1, 0),
+        OverloadMatchKind::NominalSubtype { distance } => (2, *distance),
+        OverloadMatchKind::Trait => (3, 0),
+        OverloadMatchKind::Row => (4, 0),
     }
 }
 

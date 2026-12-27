@@ -852,11 +852,41 @@ pub fn unify_instantiation(template: &ValkyrieType, concrete: &ValkyrieType, sub
                 }
             }
         }
-        ValkyrieType::Nominal { declaration, arguments, .. } => match concrete {
+        ValkyrieType::Utf8 => match concrete {
+            ValkyrieType::Utf8 => true,
+            ValkyrieType::Nominal { primitive_identity: Some(identity), arguments, .. }
+                if arguments.is_empty() && **identity == crate::compiler::types::hir::PrimitiveIdentity::Utf8 =>
+            {
+                true
+            }
+            _ => false,
+        },
+        ValkyrieType::Utf16 => match concrete {
+            ValkyrieType::Utf16 => true,
+            ValkyrieType::Nominal { primitive_identity: Some(identity), arguments, .. }
+                if arguments.is_empty() && **identity == crate::compiler::types::hir::PrimitiveIdentity::Utf16 =>
+            {
+                true
+            }
+            _ => false,
+        },
+        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => match concrete {
             ValkyrieType::Nominal { declaration: actual, arguments: actual_arguments, .. }
                 if declaration == actual && arguments.len() == actual_arguments.len() =>
             {
                 arguments.iter().zip(actual_arguments).all(|(template, concrete)| unify_instantiation(template, concrete, substitution))
+            }
+            ValkyrieType::Utf8
+                if arguments.is_empty()
+                    && primitive_identity.as_deref() == Some(&crate::compiler::types::hir::PrimitiveIdentity::Utf8) =>
+            {
+                true
+            }
+            ValkyrieType::Utf16
+                if arguments.is_empty()
+                    && primitive_identity.as_deref() == Some(&crate::compiler::types::hir::PrimitiveIdentity::Utf16) =>
+            {
+                true
             }
             _ => false,
         },

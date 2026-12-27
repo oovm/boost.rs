@@ -31,21 +31,22 @@ pub fn candidate_owned_method_matches(candidate: &OverloadCandidate, method_name
     candidate_owned_method_name(candidate) == Some(method_name)
 }
 
-/// 候选声明的结构化成员选择条件：声明带来的选择条件优先，否则按符号末段普通名回落。
-pub fn candidate_member_selector(candidate: &OverloadCandidate) -> crate::compiler::semantic::operator_members::MemberSelector {
-    use crate::compiler::semantic::operator_members::MemberSelector;
-    candidate
-        .member_selector
-        .clone()
-        .unwrap_or_else(|| MemberSelector::named(candidate.symbol.parts().last().map(|name| name.as_str().to_string()).unwrap_or_default()))
+/// 候选是否被调用点选择条件选中：声明侧结构化选择条件优先，缺失时按符号末段普通名匹配。
+///
+/// 比较只借用声明侧字段，不为每个候选物化并克隆选择条件。
+fn candidate_selected_by(candidate: &OverloadCandidate, request: &crate::compiler::semantic::operator_members::MemberSelector) -> bool {
+    match &candidate.member_selector {
+        Some(declared) => request.selects(declared),
+        None => request.selects_fallback_name(candidate.symbol.parts().last().map(|name| name.as_str()).unwrap_or("")),
+    }
 }
 
-/// 结构化成员选择条件匹配：调用点请求按 fixity + 词素选中声明，不比较拼接成员名。
+/// 结构化成员选择条件匹配（自有/静态成员）。
 pub fn candidate_owned_method_matches_selector(
     candidate: &OverloadCandidate,
     request: &crate::compiler::semantic::operator_members::MemberSelector,
 ) -> bool {
-    candidate_owned_method_name(candidate).is_some() && request.selects(&candidate_member_selector(candidate))
+    candidate_owned_method_name(candidate).is_some() && candidate_selected_by(candidate, request)
 }
 
 /// 结构化成员选择条件匹配（trait 方法槽）。
@@ -54,8 +55,8 @@ pub fn candidate_trait_method_matches_selector(
     request: &crate::compiler::semantic::operator_members::MemberSelector,
 ) -> bool {
     match candidate.symbol.parts() {
-        [_] => request.selects(&candidate_member_selector(candidate)),
-        [_, _] if candidate.trait_owner.is_some() => request.selects(&candidate_member_selector(candidate)),
+        [_] => candidate_selected_by(candidate, request),
+        [_, _] if candidate.trait_owner.is_some() => candidate_selected_by(candidate, request),
         _ => false,
     }
 }

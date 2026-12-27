@@ -247,8 +247,11 @@ fn register_micro_hosts(
     let annotations = &micro.annotations;
 
     let selector = operator_members::declared_selector(&micro.name.name, annotations);
-    let name = selector.canonical_member_name();
-    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name, Some(selector));
+    // 自由 micro 在语义闭包中按声明短名登记，不带成员选择条件；只有聚合/impl
+    // 成员才用结构化 selector。这里必须与 `DeclarationIndex` 的身份视图一致，
+    // 否则 host provider 绑定键会在源码闭包中解析不到。
+    let name = micro.name.name.clone();
+    let key = declaration_key(dependency_key, source_path, namespace, owner, kind, &name, None);
     let mut references = References::default();
     collect_micro(micro, &mut references);
     record_declaration_capabilities(&key, annotations, references.calls, inventory);

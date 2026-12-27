@@ -562,7 +562,7 @@ impl<'a> ReachabilityWalker<'a> {
     fn visit_pattern(&mut self, pattern: &HirPattern) {
         match pattern {
             HirPattern::Range { .. } => self.uses_range_pattern = true,
-            HirPattern::Wildcard | HirPattern::Variable(_) | HirPattern::Literal(_) | HirPattern::Name(_) => {}
+            HirPattern::Wildcard | HirPattern::Variable(_) | HirPattern::Literal { .. } | HirPattern::Name(_) => {}
             HirPattern::Tuple(items) | HirPattern::Or(items) => {
                 for item in items {
                     self.visit_pattern(item);

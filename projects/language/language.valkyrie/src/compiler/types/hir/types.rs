@@ -459,6 +459,10 @@ pub enum PrimitiveIdentity {
     Void,
     /// 字符 primitive。
     Character,
+    /// UTF-8 文本载体 primitive（`Utf8Text` 声明绑定于此身份）。
+    Utf8,
+    /// UTF-16 文本载体 primitive（`Utf16Text` 声明绑定于此身份）。
+    Utf16,
     /// 32 位浮点 primitive。
     Float32,
     /// 64 位浮点 primitive。
@@ -503,6 +507,8 @@ impl PrimitiveIdentity {
             ["std", "primitive", "unit"] => Self::Unit,
             ["std", "primitive", "void"] => Self::Void,
             ["std", "text", "char"] => Self::Character,
+            ["std", "text", "utf8"] => Self::Utf8,
+            ["std", "text", "utf16"] => Self::Utf16,
             ["std", "primitive", "f32"] => Self::Float32,
             ["std", "primitive", "f64"] => Self::Float64,
             ["std", "primitive", "f128"] => Self::Float128,
@@ -528,6 +534,9 @@ impl PrimitiveIdentity {
             Self::Unit => ValkyrieType::Unit,
             Self::Void => ValkyrieType::Void,
             Self::Character => ValkyrieType::Character,
+            // 文本载体声明必须保持名义身份以承载 `_repr` 字段与方法 impl；其
+            // `[primitive(std::text::utf8|utf16)]` 身份在类型关系统一时折算到内建载体。
+            Self::Utf8 | Self::Utf16 => return None,
             Self::Float32 => ValkyrieType::Float32,
             Self::Float64 => ValkyrieType::Float64,
             Self::Float128 => return None,
@@ -815,7 +824,13 @@ pub enum HirPattern {
     /// 元组模式。
     Tuple(Vec<HirPattern>),
     /// 字面量模式。
-    Literal(HirLiteral),
+    Literal {
+        /// 字面量。
+        literal: HirLiteral,
+        /// HIR 冻结的 `infix ==` 闭合实例；MIR 只消费该实例，不再按接收者重新查成员表。
+        #[cfg_attr(feature = "serde", serde(default))]
+        comparison: Option<Box<HirResolvedCall>>,
+    },
     /// 范围模式。
     Range {
         /// 起始字面量（可选）。
@@ -824,6 +839,9 @@ pub enum HirPattern {
         end: Option<HirLiteral>,
         /// 结束边界是否包含。
         inclusive_end: bool,
+        /// HIR 冻结的 `infix <` 闭合实例；全区间上下界共用该声明（含端点翻转实参）。
+        #[cfg_attr(feature = "serde", serde(default))]
+        less_than: Option<Box<HirResolvedCall>>,
     },
     /// 提取器模式。
     Extractor(HirExtractorPattern),
@@ -901,7 +919,7 @@ impl HirPattern {
                     Irrefutable
                 }
             }
-            HirPattern::Literal(_) | HirPattern::Range { .. } | HirPattern::Extractor(_) | HirPattern::Name(_) | HirPattern::Type { .. } => {
+            HirPattern::Literal { .. } | HirPattern::Range { .. } | HirPattern::Extractor(_) | HirPattern::Name(_) | HirPattern::Type { .. } => {
                 Refutable
             }
             HirPattern::Or(items) => {

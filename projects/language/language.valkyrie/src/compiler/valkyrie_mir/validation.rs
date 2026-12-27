@@ -327,7 +327,7 @@ impl ValkyrieMir {
                             if let Some(result) = instruction.results.first() {
                                 let same_type = match (function.value_types.get(result), function.value_types.get(value)) {
                                     (Some(result_ty), Some(value_ty)) => {
-                                        result_ty == value_ty || canonical_text_encoding_compatible(&linked, *result_ty, *value_ty)
+                                        result_ty == value_ty || canonical_types_compatible(&linked, *result_ty, *value_ty)
                                     }
                                     _ => false,
                                 };

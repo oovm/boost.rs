@@ -42,6 +42,10 @@ struct SettlePass<'a> {
 }
 
 fn settle_submodule(module: &mut HirModule, pass: &SettlePass) -> Result<(), HirError> {
+    for statement in &mut module.statements {
+        let mut locals = BTreeMap::new();
+        settle_statement(statement, pass, &mut locals, None, None)?;
+    }
     for function in &mut module.functions {
         settle_function(function, pass)?;
     }
@@ -62,6 +66,12 @@ fn settle_submodule(module: &mut HirModule, pass: &SettlePass) -> Result<(), Hir
         }
     }
     for item in &mut module.traits {
+        for constant in &mut item.associated_constants {
+            if let Some(default_value) = &mut constant.default_value {
+                let mut locals = BTreeMap::new();
+                settle_expr(default_value, pass, &mut locals, Some(constant.const_type.clone()), None)?;
+            }
+        }
         for method in item.methods.iter_mut().chain(item.default_methods.iter_mut()) {
             settle_function(method, pass)?;
         }
@@ -80,6 +90,11 @@ fn settle_submodule(module: &mut HirModule, pass: &SettlePass) -> Result<(), Hir
 fn settle_function(function: &mut HirFunction, pass: &SettlePass) -> Result<(), HirError> {
     let mut locals = function.params.iter().map(|param| (param.name.name.to_string(), param.ty.clone())).collect::<BTreeMap<_, _>>();
     let return_type = return_slot(&function.return_type);
+    for param in &mut function.params {
+        if let Some(default_value) = &mut param.default {
+            settle_expr(default_value, pass, &mut locals, Some(param.ty.clone()), return_type.clone())?;
+        }
+    }
     settle_block(&mut function.body, pass, &mut locals, return_type.clone(), return_type)
 }
 
@@ -179,8 +194,28 @@ fn settle_expr(
         }
         HirExprKind::Construct { args, resolved, .. } => {
             for (index, arg) in args.iter_mut().enumerate() {
-                let formal = resolved.as_ref().and_then(|call| call.parameter_types.get(index).cloned());
-                settle_expr(arg, pass, locals, formal, return_type.clone())?;
+                // 具名构造实参按源码字段书写顺序排列，而 `parameter_types` 是声明顺序；
+                // 必须按字段身份/名字取字段类型，不能按位置套用形参合同。
+                if let HirExprKind::FieldInit { name, field_id, value } = &mut arg.kind {
+                    let field_type = resolved.as_ref().and_then(|call| {
+                        let fields = call
+                            .declaration
+                            .and_then(|declaration| pass.struct_fields.fields_by_declaration(declaration));
+                        let fields = fields.or_else(|| pass.struct_fields.fields_of(&call.return_type))?;
+                        fields
+                            .iter()
+                            .find(|field| match field_id {
+                                Some(field_id) => field.id == Some(*field_id),
+                                None => field.name == *name,
+                            })
+                            .map(|field| field.ty.clone())
+                    });
+                    settle_expr(value, pass, locals, field_type, return_type.clone())?;
+                }
+                else {
+                    let formal = resolved.as_ref().and_then(|call| call.parameter_types.get(index).cloned());
+                    settle_expr(arg, pass, locals, formal, return_type.clone())?;
+                }
             }
         }
         HirExprKind::FieldInit { value, .. } => settle_expr(value, pass, locals, expected, return_type)?,
@@ -256,6 +291,16 @@ fn settle_expr(
             let object_type = infer_scrutinee_type(object, locals, pass.struct_fields, pass.singleton_names);
             let field_type = object_type.as_ref().and_then(|ty| lookup_struct_field_type(ty, field, pass.struct_fields));
             settle_expr(value, pass, locals, field_type, return_type)?;
+        }
+        HirExprKind::RawDeref { pointer, .. } => settle_expr(pointer, pass, locals, None, return_type)?,
+        HirExprKind::RawDerefStore { pointer, value } => {
+            settle_expr(pointer, pass, locals, None, return_type.clone())?;
+            let pointer_type = infer_scrutinee_type(pointer, locals, pass.struct_fields, pass.singleton_names);
+            let pointee = pointer_type.as_ref().and_then(|ty| match ty {
+                ValkyrieType::RawPointer { pointee, .. } => Some((**pointee).clone()),
+                _ => None,
+            });
+            settle_expr(value, pass, locals, pointee, return_type)?;
         }
         HirExprKind::FieldAccess { object, .. } => settle_expr(object, pass, locals, None, return_type)?,
         HirExprKind::GenericApply { callee, .. } => settle_expr(callee, pass, locals, None, return_type)?,
@@ -346,7 +391,7 @@ fn settle_pattern(
     locals: &mut BTreeMap<String, ValkyrieType>,
 ) -> Result<(), HirError> {
     match pattern {
-        HirPattern::Literal(literal) => settle_pattern_literal(literal, expected.as_ref(), span, pass)?,
+        HirPattern::Literal { literal, .. } => settle_pattern_literal(literal, expected.as_ref(), span, pass)?,
         HirPattern::Range { start, end, .. } => {
             for endpoint in start.iter_mut().chain(end.iter_mut()) {
                 settle_pattern_literal(endpoint, expected.as_ref(), span.clone(), pass)?;

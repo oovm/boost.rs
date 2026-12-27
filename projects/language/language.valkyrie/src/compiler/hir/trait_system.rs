@@ -16,8 +16,8 @@ use crate::compiler::{
     types::{
         Identifier, NamePath,
         hir::{
-            GenericBinderId, GenericType, HirEnum, HirImpl, HirModule, HirStruct, HirTrait, HirTraitBound, ValkyrieType,
-            ValkyrieType as HirType, primitive_identity_builtin_type,
+            GenericBinderId, GenericType, HirEnum, HirImpl, HirModule, HirStruct, HirTrait, HirTraitBound, PrimitiveIdentity,
+            ValkyrieType, ValkyrieType as HirType, primitive_identity_builtin_type,
         },
         witness::{MethodEntry, MethodId, MethodPath, ModuleId, TraitId, TypeId, TypeMetadata, WitnessTable, WitnessTableBuilder},
     },
@@ -394,11 +394,17 @@ impl TraitModuleView {
     pub fn canonical_member_type(&self, ty: &HirType) -> HirType {
         match ty {
             HirType::Named(name) => self.canonical_named_type(name).unwrap_or_else(|| ty.clone()),
-            HirType::Nominal { declaration, arguments, primitive_identity } => HirType::Nominal {
-                declaration: *declaration,
-                arguments: arguments.iter().map(|argument| self.canonical_member_type(argument)).collect(),
-                primitive_identity: primitive_identity.clone(),
-            },
+            HirType::Nominal { declaration, arguments, primitive_identity } => {
+                match primitive_identity.as_deref() {
+                    Some(PrimitiveIdentity::Utf8) => HirType::Utf8,
+                    Some(PrimitiveIdentity::Utf16) => HirType::Utf16,
+                    _ => HirType::Nominal {
+                        declaration: *declaration,
+                        arguments: arguments.iter().map(|argument| self.canonical_member_type(argument)).collect(),
+                        primitive_identity: primitive_identity.clone(),
+                    },
+                }
+            }
             HirType::Apply(callee, arguments) => HirType::Apply(
                 Box::new(self.canonical_member_type(callee)),
                 arguments.iter().map(|argument| self.canonical_member_type(argument)).collect(),

@@ -38,6 +38,7 @@ use super::{
     validate::{is_option_owner_type, is_result_owner_type},
 };
 
+
 /// 调用点期望类型及其权威性。
 ///
 /// `expected` 表示 `ty` 确实是当前表达式的**被期望类型**（标注入参/`let` 标注、
@@ -80,11 +81,11 @@ impl<'a> ExprContext<'a> {
 
 /// 对模块内全部 HIR 调用执行重载解析与绑定。
 pub fn resolve_hir_calls(module: &mut HirModule) {
-    let candidates = crate::compiler::hir::overload::candidates::collect_module_candidates(module);
+    let raw_candidates = crate::compiler::hir::overload::candidates::collect_module_candidates(module);
+    let candidates = crate::compiler::hir::overload::candidates::CandidatePool::new(&raw_candidates);
     let type_relations = TypeRelationContext::from_module(module);
     let struct_fields = collect_aggregate_field_map(module);
     let singleton_names = module.singletons.iter().map(|singleton| singleton.name.clone()).collect::<std::collections::BTreeSet<_>>();
-
     resolve_submodule_calls(module, &candidates, &type_relations, &struct_fields, &singleton_names);
 }
 
@@ -100,7 +101,7 @@ fn member_relations(base: &TypeRelationContext, namespace: &[Identifier]) -> Opt
 
 fn resolve_submodule_calls(
     module: &mut HirModule,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
@@ -167,7 +168,7 @@ fn resolve_submodule_calls(
 
 fn resolve_function_calls(
     function: &mut HirFunction,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     struct_fields: &AggregateFieldIndex,
     singleton_names: &std::collections::BTreeSet<Identifier>,
@@ -207,7 +208,7 @@ fn resolve_function_calls(
 
 fn resolve_block_calls(
     block: &mut HirBlock,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -224,7 +225,7 @@ fn resolve_block_calls(
 
 fn resolve_statement_calls(
     statement: &mut HirStatement,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -300,7 +301,7 @@ fn for_in_iterator_source(expr: &HirExpr) -> Option<&HirExpr> {
 ///
 /// 具体 impl 成员按声明身份在候选表里核对 trait 归属；泛型源经 trait 槽解析时核对
 /// witness 冻结的 trait 声明。同名 inherent 方法不构成证据。
-fn into_iterator_has_protocol_evidence(initializer: &HirExpr, candidates: &[OverloadCandidate], type_relations: &TypeRelationContext) -> bool {
+fn into_iterator_has_protocol_evidence(initializer: &HirExpr, candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>, type_relations: &TypeRelationContext) -> bool {
     let HirExprKind::Call { resolved: Some(call), .. } = &initializer.kind
     else {
         return false;
@@ -322,7 +323,7 @@ fn into_iterator_has_protocol_evidence(initializer: &HirExpr, candidates: &[Over
 /// 值位置成员访问（`receiver.member`，不带括号）的调用合同。
 fn try_resolve_value_member_access(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -395,7 +396,7 @@ fn try_resolve_value_member_access(
 
 fn resolve_expr_calls(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -413,7 +414,7 @@ fn resolve_expr_calls(
 #[allow(clippy::too_many_arguments)]
 fn resolve_argument_expr(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -430,7 +431,7 @@ fn resolve_argument_expr(
 /// 或未命中一律保持原表达式，让调用沿既有路径失败，禁止按短名猜一个实现。
 fn rewrite_free_function_argument_to_reference(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     singleton_names: &std::collections::BTreeSet<Identifier>,
@@ -445,7 +446,8 @@ fn rewrite_free_function_argument_to_reference(
     }
     let enclosing_module = type_relations.enclosing_module();
     let mut matched: Option<&OverloadCandidate> = None;
-    for candidate in candidates {
+    let prefiltered_candidates = candidates.by_symbol_last_name(name.as_str());
+    for candidate in prefiltered_candidates {
         if candidate.domain != OverloadDomain::Function || candidate.owner.is_some() {
             continue;
         }
@@ -474,7 +476,7 @@ fn rewrite_free_function_argument_to_reference(
 
 fn resolve_expr_calls_at(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &mut BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -501,9 +503,6 @@ fn resolve_expr_calls_at(
     }
     // `expr.kind` 可变借用期间取不到 `expr.span`，失败登记需要的区间先捕获。
     let expr_span = expr.span.clone();
-    // 绑定后常量折叠的输出：前缀 `-` 确认选中正式基元整数取负实现时，以折叠后的
-    // 整数字面量替换整个调用节点（绑定在前、语义求值在后；用户重载不折叠）。
-    let mut folded_prefix_negate: Option<HirExprKind> = None;
     match &mut expr.kind {
         HirExprKind::Call { callee, args, resolved, selector } => {
             // callee 位置不是被期望的值。
@@ -584,10 +583,6 @@ fn resolve_expr_calls_at(
                         selector.as_ref(),
                     ),
                 });
-            }
-            if let Some(resolved_call) = resolved.as_ref() {
-                folded_prefix_negate =
-                    fold_builtin_integer_prefix_negate(selector.as_ref(), args, resolved_call, candidates, type_relations);
             }
         }
         HirExprKind::FieldAccess { object, field, field_id, tuple_index } => {
@@ -882,64 +877,11 @@ fn resolve_expr_calls_at(
         | HirExprKind::SuperCall { .. }
         | HirExprKind::With { .. } => {}
     }
-    if let Some(kind) = folded_prefix_negate {
-        expr.kind = kind;
-    }
-}
-
-/// 前缀 `-` 绑定完成后的常量求值。
-///
-/// 只有同时满足以下条件才折叠：
-/// - 调用点携带结构化前缀 `-` 选择条件，且只有一个实参；
-/// - 实参是无后缀整数字面量（显式后缀仍由字面量自身约束结算，不在此绕过后缀）；
-/// - 所选候选的 owner 是携带 `[primitive("std::primitive::…")]` 身份的整数基元声明，
-///   形参类型是内建整数且与返回类型相同（即正式基元取负实现，不是用户重载）。
-///
-/// 结果保留为分析值（`-值`），是否落在目标类型范围仍由定型结算判断。
-fn fold_builtin_integer_prefix_negate(
-    selector: Option<&crate::compiler::semantic::operator_members::MemberSelector>,
-    args: &[HirCallArgument],
-    resolved: &HirResolvedCall,
-    candidates: &[OverloadCandidate],
-    type_relations: &TypeRelationContext,
-) -> Option<HirExprKind> {
-    use crate::compiler::semantic::operator_members::OperatorFixity;
-    let selector = selector?;
-    if selector.fixity() != Some(OperatorFixity::Prefix) || selector.lexeme() != "-" || args.len() != 1 {
-        return None;
-    }
-    let HirExprKind::Literal(crate::compiler::types::hir::HirLiteral::Integer(literal)) = &args[0].value.kind
-    else {
-        return None;
-    };
-    if literal.suffix().is_some() {
-        return None;
-    }
-    let param = resolved.parameter_types.first()?;
-    let builtin_integer_param = matches!(
-        param,
-        ValkyrieType::Integer8 { .. }
-            | ValkyrieType::Integer16 { .. }
-            | ValkyrieType::Integer32 { .. }
-            | ValkyrieType::Integer64 { .. }
-            | ValkyrieType::Integer128 { .. }
-    );
-    if !builtin_integer_param || resolved.return_type != *param {
-        return None;
-    }
-    let declaration = resolved.declaration?;
-    let candidate = candidates.iter().find(|candidate| candidate.declaration == Some(declaration))?;
-    let owner = candidate.owner.as_ref()?;
-    if !type_relations.owner_is_builtin_integer_primitive(owner) {
-        return None;
-    }
-    let folded = crate::compiler::types::hir::HirIntegerLiteral::plain(literal.value().negate());
-    Some(HirExprKind::Literal(crate::compiler::types::hir::HirLiteral::Integer(folded)))
 }
 
 fn resolve_arm_calls(
     arm: &mut HirMatchArm,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     scrutinee_type: Option<&ValkyrieType>,
@@ -958,9 +900,53 @@ fn resolve_arm_calls(
     resolve_expr_calls(&mut arm.body, candidates, type_relations, &mut arm_locals, struct_fields, singleton_names, context);
 }
 
+/// 将模式字面量比较/范围比较在 HIR 前端按普通成员调用解析并冻结为闭合实例。
+///
+/// MIR 只消费这里冻结的 `HirResolvedCall`，不再以 scrutinee 类型回查成员表。
+fn bind_pattern_comparison(
+    scrutinee_type: &ValkyrieType,
+    literal: &crate::compiler::types::hir::HirLiteral,
+    selector: &crate::compiler::semantic::operator_members::MemberSelector,
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
+    type_relations: &TypeRelationContext,
+    struct_fields: &AggregateFieldIndex,
+) -> Option<HirResolvedCall> {
+    let span = compiler_types::SourceSpan::new(compiler_types::SourceID::default(), 0, 0);
+    let local_name = "__pattern_scrutinee".to_string();
+    let receiver = HirExpr {
+        kind: HirExprKind::Variable(crate::compiler::types::hir::HirIdentifier {
+            name: Identifier::new(&local_name),
+            shadow_index: 0,
+            span: span.clone(),
+        }),
+        span: span.clone(),
+    };
+    let literal_expr = HirExpr { kind: HirExprKind::Literal(literal.clone()), span: span.clone() };
+    let args = [HirCallArgument::positional(receiver), HirCallArgument::positional(literal_expr)];
+    let locals = BTreeMap::from([(local_name, scrutinee_type.clone())]);
+    let callee = HirExpr {
+        kind: HirExprKind::Path(NamePath::new(vec![Identifier::new(&selector.canonical_member_name())])),
+        span: span.clone(),
+    };
+    let singleton_names = std::collections::BTreeSet::new();
+    let resolved = crate::compiler::hir::overload::call_resolver::try_resolve_call(
+        &callee,
+        &args,
+        candidates,
+        type_relations,
+        &locals,
+        struct_fields,
+        &singleton_names,
+        None,
+        &span,
+        Some(selector),
+    )?;
+    (resolved.return_type == ValkyrieType::Boolean).then_some(resolved)
+}
+
 fn resolve_pattern_calls(
     pattern: &mut HirPattern,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     scrutinee_type: Option<&ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -1026,14 +1012,45 @@ fn resolve_pattern_calls(
                 *resolved = try_resolve_pattern_extractor(canonical_callee, actual_type, candidates, type_relations);
             }
         }
-        HirPattern::Tuple(items) => {
-            for item in items.iter_mut() {
-                resolve_pattern_calls(item, candidates, type_relations, None, struct_fields);
-            }
-        }
         HirPattern::Or(items) => {
             for item in items.iter_mut() {
                 resolve_pattern_calls(item, candidates, type_relations, scrutinee_type, struct_fields);
+            }
+        }
+        HirPattern::Tuple(items) => {
+            let element_types = match scrutinee_type {
+                Some(ValkyrieType::Tuple(types)) if types.len() == items.len() => Some(types.clone()),
+                Some(ValkyrieType::LabeledTuple(fields)) if fields.len() == items.len() => {
+                    Some(fields.iter().map(|field| field.ty.clone()).collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            for (index, item) in items.iter_mut().enumerate() {
+                let item_type = element_types.as_ref().and_then(|types| types.get(index));
+                resolve_pattern_calls(item, candidates, type_relations, item_type, struct_fields);
+            }
+        }
+        HirPattern::Bind { pattern, .. } | HirPattern::Mut(pattern) | HirPattern::Pin { pattern, .. } => {
+            resolve_pattern_calls(pattern, candidates, type_relations, scrutinee_type, struct_fields);
+        }
+        HirPattern::Literal { literal, comparison } => {
+            if let Some(actual_type) = scrutinee_type {
+                let selector = crate::compiler::semantic::operator_members::infix_selector(
+                    &data_text_valkyrie::lexer::token_type::ValkyrieTokenType::EqEq,
+                )
+                .expect("`==` 必须映射到结构化中缀选择条件");
+                *comparison = bind_pattern_comparison(actual_type, literal, &selector, candidates, type_relations, struct_fields)
+                    .map(Box::new);
+            }
+        }
+        HirPattern::Range { start, end, less_than, .. } => {
+            if let (Some(actual_type), Some(literal)) = (scrutinee_type, start.as_ref().or(end.as_ref())) {
+                let selector = crate::compiler::semantic::operator_members::infix_selector(
+                    &data_text_valkyrie::lexer::token_type::ValkyrieTokenType::LessThan,
+                )
+                .expect("`<` 必须映射到结构化中缀选择条件");
+                *less_than = bind_pattern_comparison(actual_type, literal, &selector, candidates, type_relations, struct_fields)
+                    .map(Box::new);
             }
         }
         HirPattern::Object { name, type_declaration, fields, field_ids, named_fields, rest, .. } => {
@@ -1207,7 +1224,7 @@ pub fn bind_pattern_type(pattern: &HirPattern, ty: &ValkyrieType, locals: &mut B
 fn call_resolver_try_resolve_call(
     callee: &HirExpr,
     args: &[HirCallArgument],
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -1242,7 +1259,7 @@ fn call_resolver_try_resolve_constructor(
     path: &NamePath,
     explicit_generic_arguments: &[ValkyrieType],
     args: &[crate::compiler::types::hir::HirExpr],
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,
@@ -1275,7 +1292,7 @@ fn qualified_owner_name(object: &HirExpr, locals: &BTreeMap<String, ValkyrieType
 
 fn try_resolve_nullary_variant_expr(
     expr: &mut HirExpr,
-    candidates: &[OverloadCandidate],
+    candidates: &crate::compiler::hir::overload::candidates::CandidatePool<'_>,
     type_relations: &TypeRelationContext,
     locals: &BTreeMap<String, ValkyrieType>,
     struct_fields: &AggregateFieldIndex,

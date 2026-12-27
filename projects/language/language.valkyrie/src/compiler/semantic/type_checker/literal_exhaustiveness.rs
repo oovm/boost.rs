@@ -365,7 +365,7 @@ fn literal_to_i128(lit: &HirLiteral) -> Option<i128> {
 /// type_min / type_max 用于补全 open-ended range 的缺失边界。
 fn flatten_literal_patterns(pattern: &HirPattern, type_min: i128, type_max: i128) -> Vec<LiteralItem> {
     match pattern {
-        HirPattern::Literal(lit) => {
+        HirPattern::Literal { literal: lit, .. } => {
             if let Some(val) = literal_to_i128(lit) {
                 vec![LiteralItem::Point(val)]
             }
@@ -373,7 +373,7 @@ fn flatten_literal_patterns(pattern: &HirPattern, type_min: i128, type_max: i128
                 Vec::new()
             }
         }
-        HirPattern::Range { start, end, inclusive_end } => {
+        HirPattern::Range { start, end, inclusive_end, .. } => {
             let start_val = match start {
                 Some(lit) => match literal_to_i128(lit) {
                     Some(v) => v,

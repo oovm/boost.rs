@@ -68,7 +68,7 @@ impl MirBuilder {
     ) {
         match pattern {
             HirPattern::Wildcard => {}
-            HirPattern::Else | HirPattern::Literal(_) | HirPattern::Range { .. } | HirPattern::Name(_) | HirPattern::Type { .. } => {}
+            HirPattern::Else | HirPattern::Literal { .. } | HirPattern::Range { .. } | HirPattern::Name(_) | HirPattern::Type { .. } => {}
             HirPattern::Variable(identifier) => {
                 let name = identifier.name.to_string();
                 let value = self.next_value(MirValueOrigin::LetBinding { name: name.clone() });
@@ -226,9 +226,11 @@ impl MirBuilder {
     pub fn lower_pattern_match_operand(&mut self, pattern: &HirPattern, value: MirOperand) -> MirOperand {
         match pattern {
             HirPattern::Wildcard | HirPattern::Variable(_) | HirPattern::Else => MirOperand::Constant(MirConstant::Bool(true)),
-            HirPattern::Literal(literal) => self.lower_literal_pattern_match_operand(literal, value),
-            HirPattern::Range { start, end, inclusive_end } => {
-                self.lower_range_pattern_match_operand(start.as_ref(), end.as_ref(), *inclusive_end, value)
+            HirPattern::Literal { literal, comparison } => {
+                self.lower_literal_pattern_match_operand(literal, comparison.as_deref(), value)
+            }
+            HirPattern::Range { start, end, inclusive_end, less_than } => {
+                self.lower_range_pattern_match_operand(start.as_ref(), end.as_ref(), *inclusive_end, less_than.as_deref(), value)
             }
             HirPattern::Tuple(items) => self.lower_tuple_pattern_match_operand(items, value),
             HirPattern::Extractor(extractor) => self.lower_extractor_pattern_match_operand(extractor, value),
@@ -509,17 +511,22 @@ impl MirBuilder {
         Some(self.materialize_probe_payload(ProbePayload::DeferredSum(spec)))
     }
 
-    pub fn lower_literal_pattern_match_operand(&mut self, literal: &HirLiteral, value: MirOperand) -> MirOperand {
+    pub fn lower_literal_pattern_match_operand(
+        &mut self,
+        literal: &HirLiteral,
+        comparison: Option<&HirResolvedCall>,
+        value: MirOperand,
+    ) -> MirOperand {
         let actual_type_hint = infer_builder_operand_type(&value, &self.value_types);
         let (constant, expected_type) = match lower_literal(literal, actual_type_hint.as_ref()) {
             Ok(pair) => pair,
-            Err(_) => return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value),
+            Err(_) => return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value),
         };
         match literal {
             HirLiteral::Bool(expected) => {
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if actual_type != ValkyrieType::Boolean {
                     return MirOperand::Constant(MirConstant::Bool(false));
@@ -529,10 +536,10 @@ impl MirBuilder {
             HirLiteral::Integer(_) | HirLiteral::Float64(_) => {
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if !crate::compiler::mir::ssa::expr_helpers::is_integer_literal_formal_type(&actual_type, &self.field_declarations) {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 }
                 if let Some(expected_type) = &expected_type {
                     if actual_type != *expected_type
@@ -541,29 +548,29 @@ impl MirBuilder {
                         return MirOperand::Constant(MirConstant::Bool(false));
                     }
                 }
-                self.lower_eq_constant_operand(value, constant, &actual_type)
+                self.lower_eq_constant_operand(value, constant, comparison, &actual_type)
             }
             // 字符/字节字面量模式与整数字面量同一等值比较路径：值是码位/字节常量，
             // 形参口径由对应 formal 判定承担。
             HirLiteral::Character(_) => {
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if !crate::compiler::mir::ssa::expr_helpers::is_character_literal_formal_type(&actual_type, &self.field_declarations) {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 }
-                self.lower_eq_constant_operand(value, constant, &actual_type)
+                self.lower_eq_constant_operand(value, constant, comparison, &actual_type)
             }
             HirLiteral::Byte(_) => {
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if !crate::compiler::mir::ssa::expr_helpers::is_integer_literal_formal_type(&actual_type, &self.field_declarations) {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 }
-                self.lower_eq_constant_operand(value, constant, &actual_type)
+                self.lower_eq_constant_operand(value, constant, comparison, &actual_type)
             }
             HirLiteral::Unit => {
                 if matches!(infer_builder_operand_type(&value, &self.value_types), Some(ValkyrieType::Unit)) {
@@ -576,7 +583,7 @@ impl MirBuilder {
             HirLiteral::Null => {
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if !crate::compiler::hir::is_nullable_type(&actual_type) {
                     return MirOperand::Constant(MirConstant::Bool(false));
@@ -587,11 +594,11 @@ impl MirBuilder {
             HirLiteral::String(_) => {
                 let Some(expected_type) = expected_type
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
                 else {
-                    return self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value);
+                    return self.lower_fallback_pattern_match(HirPattern::Literal { literal: literal.clone(), comparison: comparison.cloned().map(Box::new) }, value);
                 };
                 if actual_type != expected_type {
                     return MirOperand::Constant(MirConstant::Bool(false));
@@ -601,7 +608,13 @@ impl MirBuilder {
                     (MirOperand::Constant(MirConstant::Utf8(actual)), MirConstant::Utf8(expected)) => {
                         MirOperand::Constant(MirConstant::Bool(actual == expected))
                     }
-                    (value, _) => self.lower_fallback_pattern_match(HirPattern::Literal(literal.clone()), value),
+                    (value, constant) => match comparison {
+                        Some(comparison) => self.lower_eq_constant_operand(value, constant, Some(comparison), &actual_type),
+                        None => self.lower_fallback_pattern_match(
+                            HirPattern::Literal { literal: literal.clone(), comparison: None },
+                            value,
+                        ),
+                    },
                 }
             }
         }
@@ -612,16 +625,27 @@ impl MirBuilder {
         start: Option<&HirLiteral>,
         end: Option<&HirLiteral>,
         inclusive_end: bool,
+        less_than: Option<&HirResolvedCall>,
         value: MirOperand,
     ) -> MirOperand {
         let Some(actual_type) = infer_builder_operand_type(&value, &self.value_types)
         else {
-            return self.lower_fallback_pattern_match(HirPattern::Range { start: start.cloned(), end: end.cloned(), inclusive_end }, value);
+            return self.lower_fallback_pattern_match(HirPattern::Range {
+                start: start.cloned(),
+                end: end.cloned(),
+                inclusive_end,
+                less_than: less_than.cloned().map(Box::new),
+            }, value);
         };
 
         if !crate::compiler::mir::ssa::expr_helpers::is_integer_range_scrutinee_type(&actual_type, &self.field_declarations) {
             self.diagnostics.push(MirDiagnostic::PatternLoweringFailed {
-                pattern: HirPattern::Range { start: start.cloned(), end: end.cloned(), inclusive_end },
+                pattern: HirPattern::Range {
+                start: start.cloned(),
+                end: end.cloned(),
+                inclusive_end,
+                less_than: less_than.cloned().map(Box::new),
+            },
                 reason: "区间模式只能用于整型 scrutinee；浮点/文本/布尔 scrutinee 需改用字面量模式或显式比较".to_string(),
             });
             return MirOperand::Constant(MirConstant::Bool(false));
@@ -633,13 +657,18 @@ impl MirBuilder {
             else {
                 // 端点无法编码进 MIR 时不得静默变成「不匹配」：非法程序必须结构化失败。
                 self.diagnostics.push(MirDiagnostic::PatternLoweringFailed {
-                    pattern: HirPattern::Range { start: start.cloned(), end: end.cloned(), inclusive_end },
+                    pattern: HirPattern::Range {
+                start: start.cloned(),
+                end: end.cloned(),
+                inclusive_end,
+                less_than: less_than.cloned().map(Box::new),
+            },
                     reason: "区间模式起点无法按 scrutinee 类型编码为常量".to_string(),
                 });
                 return MirOperand::Constant(MirConstant::Bool(false));
             };
             // value >= start ? !(value < start)
-            let lt_start = self.lower_lt_constant_operand(value.clone(), start_constant, &actual_type);
+            let lt_start = self.lower_lt_constant_operand(value.clone(), start_constant, less_than, &actual_type);
             let lower_bound = self.lower_logical_not_operand(lt_start);
             accumulated = Some(self.merge_pattern_match_operands(accumulated, lower_bound));
         }
@@ -648,7 +677,12 @@ impl MirBuilder {
             else {
                 // 与起点同一门：端点编码失败必须留下诊断，不能被当作「不匹配」。
                 self.diagnostics.push(MirDiagnostic::PatternLoweringFailed {
-                    pattern: HirPattern::Range { start: start.cloned(), end: end.cloned(), inclusive_end },
+                    pattern: HirPattern::Range {
+                start: start.cloned(),
+                end: end.cloned(),
+                inclusive_end,
+                less_than: less_than.cloned().map(Box::new),
+            },
                     reason: "区间模式终点无法按 scrutinee 类型编码为常量".to_string(),
                 });
                 return MirOperand::Constant(MirConstant::Bool(false));
@@ -656,11 +690,11 @@ impl MirBuilder {
             let upper_bound = if inclusive_end {
                 // value <= end ? !(end < value)
                 let end_operand = self.materialize_pattern_constant_operand(end_constant, &actual_type);
-                let lt_end = self.lower_lt_operands(end_operand, value, &actual_type);
+                let lt_end = self.lower_lt_operands(end_operand, value, less_than, &actual_type);
                 self.lower_logical_not_operand(lt_end)
             }
             else {
-                self.lower_lt_constant_operand(value, end_constant, &actual_type)
+                self.lower_lt_constant_operand(value, end_constant, less_than, &actual_type)
             };
             accumulated = Some(self.merge_pattern_match_operands(accumulated, upper_bound));
         }

@@ -160,7 +160,7 @@ fn lower_pattern(pattern: &Pattern, source_id: SourceID, span: SourceSpan) -> Re
             shadow_index: 0,
             span: with_source(&frontend::std_range(&variable.span), source_id),
         }),
-        Pattern::Literal(literal) => HirPattern::Literal(parse_pattern_literal(literal)?),
+        Pattern::Literal(literal) => HirPattern::Literal { literal: parse_pattern_literal(literal)?, comparison: None },
         Pattern::Type(type_pattern) => HirPattern::Name(lower_name_path(&type_pattern.name)),
         Pattern::Class(class_pattern) => lower_class_pattern(class_pattern, source_id, span)?,
         Pattern::Else(_) => HirPattern::Else,
@@ -833,6 +833,18 @@ fn lower_call_expression(
             Ok(HirCallArgument::positional(lower_term_expression_with_context(arg, source_id, fallback_span.clone(), false)?))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // 显式词素运算符调用 `a.`op`(b)` 与语法糖走同一个结构化选择条件，
+    // 不能以普通成员名按词素回落匹配运算符声明。
+    if let TermExpression::DotCall { receiver, field, .. } = callee
+        && let Some(selector) =
+            crate::compiler::semantic::operator_members::explicit_operator_selector(field.name.as_str(), lowered_args.len())
+    {
+        let object = lower_term_expression_with_context(receiver, source_id, fallback_span, false)?;
+        let mut args = Vec::with_capacity(lowered_args.len() + 1);
+        args.push(HirCallArgument::positional(object));
+        args.extend(lowered_args);
+        return Ok(lower_operator_member_call(selector, args, span));
+    }
     if let Some(path) = extract_name_path(callee) {
         if path.parts().len() == 1 && lowered_args.len() == 1 {
             if let Some(ty) = crate::compiler::hir::numeric_builtin_cast_type(path.parts()[0].as_str()) {
