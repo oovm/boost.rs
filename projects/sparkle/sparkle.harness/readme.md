@@ -17,6 +17,7 @@
 - 清单：`Catalog` 读取 `sparkle.harness.catalog/v1` 产品清单，只导入清单不导入产品库；校验重复身份、空套件、未声明模式与未知依赖，默认只规划无设备批处理模式。
 - 协议：调度器为每个任务写 `sparkle.harness.protocol/v1` 请求文件，worker 以 `--request <path>` 接收并先校验协议版本。版本不兼容的任务在启动子进程前直接报告 `unsupported`。用例可声明 `env:` 或 `file:` 前置输入，缺失时报告 `blocked`。
 - 零窗口外部观测：Windows 上 `WindowObserver` 在独立线程安装进程外 WinEvent 钩子，按进程树过滤并记录创建、显示、隐藏与销毁事件，覆盖隐藏、瞬时与子进程窗口；其他平台明确返回 `unsupported`，不把进程自报计数当作零窗口证明。
+- 命令层：`cli` 模块解析 `spark test`、`spark debug`、`spark replay`、`spark diff` 的参数并执行：`test --catalog` 走清单与调度器，`test --game` 走场景解析器，`debug/replay/diff` 从失败报告恢复现场；支持紧凑 JSON 输出与 0 成功/1 失败/2 参数错误退出码语义。现有 `spark` 可执行入口接线待接入。
 
 ## 模块
 
@@ -30,6 +31,7 @@
 - `catalog`：产品清单解析、校验、任务展开与按清单启动 worker。
 - `protocol`：版本化 worker 请求的序列化、解析与兼容性校验。
 - `window`：Windows 进程树外窗口事件观察器，以及非 Windows 的显式不支持返回。
+- `cli`：`spark` 子命令参数解析、场景解析器约定、调度/调试/回放/差分执行与结构化输出。
 
 ## 调度
 
@@ -48,3 +50,4 @@ cargo test -p sparkle-runtime -p sparkle-harness --locked
 - `sparkle-runtime`：输入步数与沿计数、30/60/144 Hz 组织下权威结果一致、零步帧、一帧多步、追帧丢弃、同刻按放、混用拒绝、脚本事件、退出与相位记录。
 - `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、失败包内嵌可复跑规格、输入与观测并支持重放和断点调试恢复、录制回放首次差异、各类断点与单步、依赖与槽位、清单校验与协议版本拒绝、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。
 - 窗口外部观测（Windows）：隐藏、可见、短时窗口与 PowerShell 子进程窗口均由进程外观察器记录；非 Windows 返回不支持。
+- 命令层：四类子命令参数解析与非法参数拒绝；直接场景测试通过/断言失败与报告落盘；失败报告恢复调试断点/单步/字段检查、回放、截断重放与同版本/漂移版本首差；`test --catalog` 经真实 worker 执行并按失败返回非零退出码。
