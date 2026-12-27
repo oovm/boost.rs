@@ -7,7 +7,8 @@ use std::{
 };
 
 use sparkle_harness::{
-    GameCatalogEntry, HarnessError, RunStatus, ScheduleConfig, TaskSpec, TestMode, WorkerLauncher, run_schedule, select_affected,
+    GameCatalogEntry, HarnessError, PROTOCOL_VERSION, RunStatus, ScheduleConfig, TaskSpec, TestMode, WorkerLauncher, run_schedule,
+    select_affected,
 };
 
 struct ExeLauncher {
@@ -15,7 +16,7 @@ struct ExeLauncher {
 }
 
 impl WorkerLauncher for ExeLauncher {
-    fn command(&self, task: &TaskSpec, report_path: &Path) -> Command {
+    fn command(&self, task: &TaskSpec, _request_path: &Path, report_path: &Path) -> Command {
         let mut command = Command::new(&self.exe);
         command.arg(&task.case).arg(report_path).arg(task.seed.to_string());
         command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -31,7 +32,18 @@ fn temp_work_dir(name: &str) -> PathBuf {
 }
 
 fn task(id: &str, case: &str, mode: TestMode, seed: u64, timeout_ms: u64) -> TaskSpec {
-    TaskSpec { id: id.to_string(), product: "counter".to_string(), case: case.to_string(), mode, seed, timeout_ms, depends_on: Vec::new() }
+    TaskSpec {
+        id: id.to_string(),
+        product: "counter".to_string(),
+        case: case.to_string(),
+        mode,
+        seed,
+        timeout_ms,
+        depends_on: Vec::new(),
+        build: "test-build".to_string(),
+        protocol_version: PROTOCOL_VERSION,
+        requires: Vec::new(),
+    }
 }
 
 #[test]
