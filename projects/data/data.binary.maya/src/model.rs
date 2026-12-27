@@ -103,8 +103,11 @@ pub struct MayaNurbsCurve {
     pub form: i32,
     /// Distinct knot values in ascending order.
     pub knots: Vec<f64>,
-    /// Non-rational control vertex positions in curve-local coordinates (scene linear unit).
+    /// Control vertex positions in curve-local coordinates (scene linear unit). For rational
+    /// curves these are the Euclidean control vertices; the homogeneous weights live in `weights`.
     pub cvs: Vec<[f64; 3]>,
+    /// Homogeneous weights for rational curves (`rational = "yes"`); empty for non-rational curves.
+    pub weights: Vec<f64>,
 }
 
 /// One resolved attribute-to-attribute connection between scene nodes.

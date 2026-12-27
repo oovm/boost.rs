@@ -830,11 +830,21 @@ fn flag_value(tokens: &[String], flag: &str) -> Option<String> {
 fn parse_nurbs_curve(words: &[&str]) -> Option<MayaNurbsCurve> {
     // Layout after `-type nurbsCurve`: degree, spans, form, rational("no"/"yes"),
     // dimension, distinctKnotCount, knots..., cvCount, cvCoords...
-    if words.len() < 7 || words[3] != "no" {
+    if words.len() < 7 {
         return None;
     }
+    let rational = match words[3] {
+        "no" => false,
+        "yes" => true,
+        _ => return None,
+    };
     let degree: usize = words[0].parse::<f64>().ok()?.round() as usize;
     let form: i32 = words[2].parse::<f64>().ok()? as i32;
+    let dimension: usize = words[4].parse::<f64>().ok()?.round() as usize;
+    let stride = if rational { 4 } else { 3 };
+    if dimension != stride {
+        return None;
+    }
     let nk: usize = words[5].parse::<f64>().ok()? as usize;
     let mut idx = 6usize;
     let mut knots = Vec::with_capacity(nk);
@@ -844,13 +854,21 @@ fn parse_nurbs_curve(words: &[&str]) -> Option<MayaNurbsCurve> {
     idx += nk;
     let ncv: usize = words.get(idx)?.parse::<f64>().ok()? as usize;
     idx += 1;
-    let coords = words.get(idx..idx + ncv * 3)?;
+    let coords = words.get(idx..idx + ncv * stride)?;
     let mut cvs = Vec::with_capacity(ncv);
-    for p in coords.chunks_exact(3) {
+    let mut weights = Vec::with_capacity(if rational { ncv } else { 0 });
+    for p in coords.chunks_exact(stride) {
         cvs.push([p[0].parse::<f64>().ok()?, p[1].parse::<f64>().ok()?, p[2].parse::<f64>().ok()?]);
+        if rational {
+            let w = p[3].parse::<f64>().ok()?;
+            if !(w > 0.0) {
+                return None;
+            }
+            weights.push(w);
+        }
     }
     if knots.len() < 2 || cvs.len() < degree + 1 || degree == 0 {
         return None;
     }
-    Some(MayaNurbsCurve { degree, form, knots, cvs })
+    Some(MayaNurbsCurve { degree, form, knots, cvs, weights })
 }

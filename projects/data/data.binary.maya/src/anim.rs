@@ -457,10 +457,8 @@ fn is_time_curve_kind(kind: &str) -> bool {
     matches!(kind, "animCurveTA" | "animCurveTL" | "animCurveTU")
 }
 
-fn deboor(deg: usize, knots: &[f64], cvs: &[[f64; 3]], u: f64) -> [f64; 3] {
-    if cvs.is_empty() || knots.len() < 2 {
-        return [0.0; 3];
-    }
+/// Clamped knot vector rebuilt from `.cc`'s distinct knots and degree.
+fn full_knots(deg: usize, knots: &[f64]) -> Vec<f64> {
     let kmin = knots[0];
     let kmax = *knots.last().unwrap_or(&kmin);
     let mut full_k = Vec::with_capacity(2 * (deg + 1) + knots.len().saturating_sub(2));
@@ -469,9 +467,14 @@ fn deboor(deg: usize, knots: &[f64], cvs: &[[f64; 3]], u: f64) -> [f64; 3] {
         full_k.extend_from_slice(&knots[1..knots.len() - 1]);
     }
     full_k.extend(std::iter::repeat(kmax).take(deg + 1));
-    let n = cvs.len();
-    if full_k.len() < n + deg + 1 || deg > n {
-        return cvs[0];
+    full_k
+}
+
+/// Homogeneous de Boor evaluation of one clamped B-spline (4 channels: wx, wy, wz, w).
+fn deboor4(deg: usize, full_k: &[f64], ctrl: &[[f64; 4]], u: f64) -> [f64; 4] {
+    let n = ctrl.len();
+    if n == 0 || full_k.len() < n + deg + 1 || deg > n {
+        return ctrl.first().copied().unwrap_or([0.0; 4]);
     }
     let uu = u.max(full_k[deg]).min(full_k[full_k.len() - 1] - 1e-9);
     let mut k = deg;
@@ -481,16 +484,13 @@ fn deboor(deg: usize, knots: &[f64], cvs: &[[f64; 3]], u: f64) -> [f64; 3] {
             break;
         }
     }
-    if k < deg {
-        return cvs[0];
-    }
-    let mut d: Vec<[f64; 3]> = cvs[(k - deg)..=k].to_vec();
+    let mut d: Vec<[f64; 4]> = ctrl[(k - deg)..=k].to_vec();
     for r in 1..=deg {
         for j in (r..d.len()).rev() {
             let ik = j + k - deg;
             let den = full_k[ik + deg - r + 1] - full_k[ik];
             let a = if den.abs() > 1e-12 { (uu - full_k[ik]) / den } else { 0.0 };
-            for c in 0..3 {
+            for c in 0..4 {
                 d[j][c] = (1.0 - a) * d[j - 1][c] + a * d[j][c];
             }
         }
@@ -498,18 +498,106 @@ fn deboor(deg: usize, knots: &[f64], cvs: &[[f64; 3]], u: f64) -> [f64; 3] {
     d[deg]
 }
 
-fn curve_arc_len(curve: &MayaNurbsCurve, segments: usize) -> f64 {
+/// Homogeneous control net of a curve: `[wx, wy, wz, w]` per control vertex.
+fn homogeneous_cvs(curve: &MayaNurbsCurve) -> Vec<[f64; 4]> {
+    curve
+        .cvs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let w = curve.weights.get(i).copied().unwrap_or(1.0);
+            [p[0] * w, p[1] * w, p[2] * w, w]
+        })
+        .collect()
+}
+
+/// Derivative B-spline control net (`C1[i] = deg * (C[i+1] - C[i]) / (K[i+deg+1] - K[i+1])`),
+/// together with its trimmed knot vector and degree (NURBS Book A3.2).
+fn derivative_net(deg: usize, full_k: &[f64], ctrl: &[[f64; 4]]) -> (usize, Vec<f64>, Vec<[f64; 4]>) {
+    let n = ctrl.len();
+    if deg == 0 || n < 2 || full_k.len() < n + deg + 1 {
+        return (0, full_k.to_vec(), Vec::new());
+    }
+    let mut out = Vec::with_capacity(n - 1);
+    for i in 0..n - 1 {
+        let den = full_k[i + deg + 1] - full_k[i + 1];
+        let s = if den.abs() > 1e-12 { deg as f64 / den } else { 0.0 };
+        out.push([
+            s * (ctrl[i + 1][0] - ctrl[i][0]),
+            s * (ctrl[i + 1][1] - ctrl[i][1]),
+            s * (ctrl[i + 1][2] - ctrl[i][2]),
+            s * (ctrl[i + 1][3] - ctrl[i][3]),
+        ]);
+    }
+    let trimmed = full_k[1..full_k.len() - 1].to_vec();
+    (deg - 1, trimmed, out)
+}
+
+/// Curve-local point of a NURBS curve (rational or not) at parameter `u`.
+fn curve_position(curve: &MayaNurbsCurve, u: f64) -> [f64; 3] {
+    if curve.cvs.is_empty() || curve.knots.len() < 2 {
+        return [0.0; 3];
+    }
+    let full_k = full_knots(curve.degree, &curve.knots);
+    let h = deboor4(curve.degree, &full_k, &homogeneous_cvs(curve), u);
+    if h[3].abs() > 1e-12 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] } else { [h[0], h[1], h[2]] }
+}
+
+/// Curve-local point, first derivative and second derivative at `u` (rational quotient rule).
+fn curve_derivatives(curve: &MayaNurbsCurve, u: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    if curve.cvs.is_empty() || curve.knots.len() < 2 {
+        return ([0.0; 3], [0.0; 3], [0.0; 3]);
+    }
+    let deg = curve.degree;
+    let full_k = full_knots(deg, &curve.knots);
+    let h0 = homogeneous_cvs(curve);
+    if full_k.len() < h0.len() + deg + 1 {
+        return (curve.cvs[0], [0.0; 3], [0.0; 3]);
+    }
+    let h = deboor4(deg, &full_k, &h0, u);
+    let w = if h[3].abs() > 1e-12 { h[3] } else { 1.0 };
+    let c = [h[0] / w, h[1] / w, h[2] / w];
+    if deg == 0 {
+        return (c, [0.0; 3], [0.0; 3]);
+    }
+    let (d1, k1, c1) = derivative_net(deg, &full_k, &h0);
+    let hd1 = deboor4(d1, &k1, &c1, u);
+    let c1v = [(hd1[0] - hd1[3] * c[0]) / w, (hd1[1] - hd1[3] * c[1]) / w, (hd1[2] - hd1[3] * c[2]) / w];
+    if deg < 2 {
+        return (c, c1v, [0.0; 3]);
+    }
+    let (d2, k2, c2) = derivative_net(d1, &k1, &c1);
+    let hd2 = deboor4(d2, &k2, &c2, u);
+    let c2v = [
+        (hd2[0] - 2.0 * hd1[3] * c1v[0] - hd2[3] * c[0]) / w,
+        (hd2[1] - 2.0 * hd1[3] * c1v[1] - hd2[3] * c[1]) / w,
+        (hd2[2] - 2.0 * hd1[3] * c1v[2] - hd2[3] * c[2]) / w,
+    ];
+    (c, c1v, c2v)
+}
+
+/// Polyline arc length of a curve from its start knot up to parameter `u`.
+fn curve_arc_len_to(curve: &MayaNurbsCurve, u: f64, segments: usize) -> f64 {
     let kmin = curve.knots[0];
     let kmax = *curve.knots.last().unwrap_or(&kmin);
-    let mut prev = deboor(curve.degree, &curve.knots, &curve.cvs, kmin);
+    let uu = u.max(kmin).min(kmax);
+    if uu <= kmin || segments == 0 {
+        return 0.0;
+    }
+    let mut prev = curve_position(curve, kmin);
     let mut total = 0.0;
     for i in 1..=segments {
-        let u = kmin + (kmax - kmin) * i as f64 / segments as f64;
-        let p = deboor(curve.degree, &curve.knots, &curve.cvs, u);
+        let ui = kmin + (uu - kmin) * i as f64 / segments as f64;
+        let p = curve_position(curve, ui);
         total += v_len(v_sub(p, prev));
         prev = p;
     }
     total
+}
+
+fn curve_arc_len(curve: &MayaNurbsCurve, segments: usize) -> f64 {
+    let kmax = *curve.knots.last().unwrap_or(&curve.knots[0]);
+    curve_arc_len_to(curve, kmax, segments)
 }
 
 /// Evaluate a Maya `animCurve*` keyframe curve at `t` (in scene frame units for time curves).
@@ -1729,7 +1817,8 @@ impl<'a, 'd> FrameCtx<'a, 'd> {
             return if (om - on).abs() < 1e-12 { mn } else { mn + ((val - on) / (om - on)) * (mx - mn) };
         }
         if kind == "blendColors" {
-            let b = self.in_scalar(node, &["b"], 0.0, 0, None);
+            // Maya's `blendColors.blender` defaults to 0.5.
+            let b = self.in_scalar(node, &["b"], 0.5, 0, None);
             let ci = comp.unwrap_or_else(|| match attr { "opg" => 1, "opb" => 2, _ => 0 }).min(2);
             let c1 = self.in_scalar(node, &[["c1r", "c1g", "c1b"][ci]], 0.0, 0, None);
             let c2 = self.in_scalar(node, &[["c2r", "c2g", "c2b"][ci]], 0.0, 0, None);
@@ -1745,29 +1834,78 @@ impl<'a, 'd> FrameCtx<'a, 'd> {
             let ep = self.distance_point(node, "", "ep", "endPoint");
             return v_len(v_sub(ep, sp));
         }
-        if kind == "pointOnCurveInfo" && matches!(attr, "p" | "px" | "py" | "pz") {
-            let ci = if attr == "p" { comp.unwrap_or(0) } else { match attr { "px" => 0, "py" => 1, _ => 2 } }.min(2);
-            let ic = self.links(node, "ic").to_vec();
-            let cidx = ic.first().map(|x| x.0);
-            let prs = self.links(node, "pr").to_vec();
-            let mut u = if !prs.is_empty() { self.eval_src0(&prs, None) } else { self.av_first(node, "pr", 0.0) };
-            let tops = self.links(node, "top").to_vec();
-            let top_v = if !tops.is_empty() { self.eval_src0(&tops, None) } else { self.av_first(node, "top", 0.0) };
-            if let Some(curve) = cidx.and_then(|c| self.ev.nurbs.get(&c).copied()) {
-                if top_v > 0.5 {
-                    u = curve.knots[0] + u * (curve.knots[curve.knots.len() - 1] - curve.knots[0]);
+        if kind == "pointOnCurveInfo" {
+            let vec_component = |attr: &str| -> Option<usize> {
+                match attr {
+                    "px" | "nx" | "tx" | "cx" => Some(0),
+                    "py" | "ny" | "ty" | "cy" => Some(1),
+                    "pz" | "nz" | "tz" | "cz" => Some(2),
+                    _ => None,
                 }
-                let local_p = deboor(curve.degree, &curve.knots, &curve.cvs, u);
-                // `.cc` control vertices are curve-local: apply curve parent transform for worldSpace queries.
-                let shape_node = cidx.unwrap_or(node);
-                let parent_node = self.ev.parent[shape_node];
-                let wp = self.world_pos(parent_node);
-                let wr = self.world_rot(parent_node);
-                let pos = v_add(wp, mv(&wr, local_p));
-                return pos[ci];
+            };
+            let is_pos = matches!(attr, "p" | "px" | "py" | "pz" | "position");
+            let is_tan = matches!(attr, "t" | "tangent" | "tx" | "ty" | "tz");
+            let is_nor = matches!(attr, "n" | "normal" | "nx" | "ny" | "nz");
+            let is_cen = matches!(attr, "c" | "curvatureCenter" | "cx" | "cy" | "cz");
+            let is_cur = matches!(attr, "curvature" | "rc");
+            let is_rad = matches!(attr, "curvatureRadius");
+            let is_arc = attr == "al" || attr == "arcLength";
+            let is_par = attr == "pr" || attr == "parameter";
+            if is_pos || is_tan || is_nor || is_cen || is_cur || is_rad || is_arc || is_par {
+                let ic = self.links(node, "ic").to_vec();
+                let cidx = ic.first().map(|x| x.0);
+                let prs = self.links(node, "pr").to_vec();
+                let mut u = if !prs.is_empty() { self.eval_src0(&prs, None) } else { self.av_first(node, "pr", 0.0) };
+                let tops = self.links(node, "top").to_vec();
+                let top_v = if !tops.is_empty() { self.eval_src0(&tops, None) } else { self.av_first(node, "top", 0.0) };
+                if let Some(curve) = cidx.and_then(|c| self.ev.nurbs.get(&c).copied()) {
+                    if top_v > 0.5 {
+                        u = curve.knots[0] + u * (curve.knots[curve.knots.len() - 1] - curve.knots[0]);
+                    }
+                    let uk = u.max(curve.knots[0]).min(*curve.knots.last().unwrap_or(&curve.knots[0]));
+                    let (local_p, d1, d2) = curve_derivatives(curve, uk);
+                    // `.cc` control vertices are curve-local: apply curve parent transform for worldSpace queries.
+                    let shape_node = cidx.unwrap_or(node);
+                    let parent_node = self.ev.parent[shape_node];
+                    let wp = self.world_pos(parent_node);
+                    let wr = self.world_rot(parent_node);
+                    let pos = v_add(wp, mv(&wr, local_p));
+                    let wd1 = mv(&wr, d1);
+                    let wd2 = mv(&wr, d2);
+                    let speed = v_len(wd1);
+                    let unit_t = if speed > 1e-12 { v_mul(wd1, 1.0 / speed) } else { [0.0; 3] };
+                    let bend = v_sub(wd2, v_mul(unit_t, v_dot(wd2, unit_t)));
+                    let bend_len = v_len(bend);
+                    let unit_n = if bend_len > 1e-12 { v_mul(bend, 1.0 / bend_len) } else { [0.0; 3] };
+                    let kappa = if speed > 1e-12 { bend_len / (speed * speed) } else { 0.0 };
+                    // Straight or inflection points have zero curvature; report a large finite radius like Maya.
+                    let radius = if kappa > 1e-12 { 1.0 / kappa } else { 1.0e12 };
+                    if is_cur {
+                        return kappa;
+                    }
+                    if is_rad {
+                        return radius;
+                    }
+                    if is_arc {
+                        return curve_arc_len_to(curve, uk, 256);
+                    }
+                    if is_par {
+                        return uk;
+                    }
+                    let (v3, ci) = if is_pos {
+                        (pos, vec_component(attr).or(comp.map(|c| c.min(2))).unwrap_or(0))
+                    } else if is_tan {
+                        (unit_t, vec_component(attr).unwrap_or(0))
+                    } else if is_nor {
+                        (unit_n, vec_component(attr).unwrap_or(0))
+                    } else {
+                        (v_add(pos, v_mul(unit_n, radius)), vec_component(attr).unwrap_or(0))
+                    };
+                    return v3[ci.min(2)];
+                }
+                self.mark_unsupported(node, "ic");
+                return 0.0;
             }
-            self.mark_unsupported(node, "ic");
-            return 0.0;
         }
         if kind == "curveInfo" && matches!(attr, "al" | "arcLength") {
             let ic = self.links(node, "ic").to_vec();

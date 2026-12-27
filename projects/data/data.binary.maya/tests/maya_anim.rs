@@ -226,3 +226,114 @@ connectAttr "dd.distance" "j.rotateY";
     assert!((-r[1][2] - expected_sin).abs() < 1e-6, "matrix {r:?}");
     assert!((r[0][2] - expected_sin * expected_sin.cos()).abs() < 1e-6, "matrix {r:?}");
 }
+
+#[test]
+fn blend_colors_uses_maya_default_half_blend() {
+    let doc = parse_ma(
+        r#"
+createNode transform -n "probe";
+createNode blendColors -n "bc";
+setAttr ".c1r" 1.0;
+setAttr ".c2r" 0.3;
+connectAttr "bc.opr" "probe.tx";
+createNode transform -n "probe2";
+createNode blendColors -n "bc2";
+setAttr ".b" 0.0;
+setAttr ".c1r" 1.0;
+setAttr ".c2r" 0.3;
+connectAttr "bc2.opr" "probe2.tx";
+"#,
+    );
+    let ev = MayaAnimEvaluator::new(&doc);
+    let p1 = ev.node_index_by_name("probe").unwrap();
+    let p2 = ev.node_index_by_name("probe2").unwrap();
+    let (s, diag) = ev.evaluate_frame(0.0, &[p1, p2]);
+    assert!(diag.unsupported.is_empty(), "{:?}", diag.unsupported);
+    assert!((s.world_positions[0][0] - 0.65).abs() < 1e-9, "default blend: {:?}", s.world_positions[0]);
+    assert!((s.world_positions[1][0] - 1.0).abs() < 1e-9, "explicit b=0: {:?}", s.world_positions[1]);
+}
+
+#[test]
+fn point_on_curve_info_exposes_tangent_normal_curvature_and_arc_length() {
+    let doc = parse_ma(
+        r#"
+createNode transform -n "curveTf";
+createNode nurbsCurve -n "nc" -p "curveTf";
+setAttr ".cc" -type "nurbsCurve" 2 1 0 no 3 2 0 1 3 0 0 0 1 2 0 2 0 0;
+createNode transform -n "posOut";
+createNode transform -n "tanOut";
+createNode transform -n "norOut";
+createNode transform -n "cenOut";
+createNode transform -n "curOut";
+createNode transform -n "radOut";
+createNode transform -n "arcOut";
+createNode pointOnCurveInfo -n "poi";
+setAttr ".pr" 0.5;
+connectAttr "nc.ws" "poi.ic";
+connectAttr "poi.px" "posOut.tx";
+connectAttr "poi.py" "posOut.ty";
+connectAttr "poi.pz" "posOut.tz";
+connectAttr "poi.tx" "tanOut.tx";
+connectAttr "poi.ty" "tanOut.ty";
+connectAttr "poi.tz" "tanOut.tz";
+connectAttr "poi.nx" "norOut.tx";
+connectAttr "poi.ny" "norOut.ty";
+connectAttr "poi.nz" "norOut.tz";
+connectAttr "poi.cx" "cenOut.tx";
+connectAttr "poi.cy" "cenOut.ty";
+connectAttr "poi.cz" "cenOut.tz";
+connectAttr "poi.curvature" "curOut.tx";
+connectAttr "poi.curvatureRadius" "radOut.tx";
+connectAttr "poi.arcLength" "arcOut.tx";
+"#,
+    );
+    let ev = MayaAnimEvaluator::new(&doc);
+    let idx = |n: &str| ev.node_index_by_name(n).unwrap();
+    let names = ["posOut", "tanOut", "norOut", "cenOut", "curOut", "radOut", "arcOut"];
+    let targets: Vec<i64> = names.iter().map(|n| idx(n)).collect();
+    let (s, diag) = ev.evaluate_frame(0.0, &targets);
+    assert!(diag.unsupported.is_empty(), "{:?}", diag.unsupported);
+    let near = |got: [f64; 3], want: [f64; 3], tol: f64, what: &str| {
+        for k in 0..3 {
+            assert!((got[k] - want[k]).abs() < tol, "{what}: got {got:?}, want {want:?}");
+        }
+    };
+    near(s.world_positions[0], [1.0, 1.0, 0.0], 1e-9, "position");
+    near(s.world_positions[1], [1.0, 0.0, 0.0], 1e-9, "tangent");
+    near(s.world_positions[2], [0.0, -1.0, 0.0], 1e-9, "normal");
+    near(s.world_positions[3], [1.0, 0.5, 0.0], 1e-9, "curvatureCenter");
+    assert!((s.world_positions[4][0] - 2.0).abs() < 1e-9, "curvature {:?}", s.world_positions[4]);
+    assert!((s.world_positions[5][0] - 0.5).abs() < 1e-9, "curvatureRadius {:?}", s.world_positions[5]);
+    // Analytic arc length of (2t, 4t - 4t^2) from t=0 to t=0.5 is 1.47894, polyline approximation is within 2%.
+    let arc = s.world_positions[6][0];
+    assert!((arc - 1.47894).abs() < 0.01, "arcLength {arc}");
+}
+
+#[test]
+fn rational_nurbs_curve_evaluates_weighted_position() {
+    let doc = parse_ma(
+        r#"
+createNode transform -n "curveTf";
+createNode nurbsCurve -n "nc" -p "curveTf";
+setAttr ".cc" -type "nurbsCurve" 2 1 0 yes 4 2 0 1 3 0 0 0 1 1 2 0 0.5 2 0 0 1;
+createNode transform -n "probe";
+createNode pointOnCurveInfo -n "poi";
+setAttr ".pr" 0.5;
+connectAttr "nc.ws" "poi.ic";
+connectAttr "poi.px" "probe.tx";
+connectAttr "poi.py" "probe.ty";
+connectAttr "poi.pz" "probe.tz";
+"#,
+    );
+    let nc = doc.nodes.iter().find(|n| n.name == "nc").unwrap();
+    let curve = nc.nurbs_curve.as_ref().expect("rational nurbsCurve parsed");
+    assert_eq!(curve.weights, vec![1.0, 0.5, 1.0]);
+    assert_eq!(curve.cvs, vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]]);
+    let ev = MayaAnimEvaluator::new(&doc);
+    let probe = ev.node_index_by_name("probe").unwrap();
+    let (s, diag) = ev.evaluate_frame(0.0, &[probe]);
+    assert!(diag.unsupported.is_empty(), "{:?}", diag.unsupported);
+    let p = s.world_positions[0];
+    // Weighted quad: numerator (0.25*P0 + 0.25*P1 + 0.25*P2) / denominator 0.75 = (1, 2/3, 0).
+    assert!((p[0] - 1.0).abs() < 1e-9 && (p[1] - 2.0 / 3.0).abs() < 1e-9 && p[2].abs() < 1e-9, "{p:?}");
+}
