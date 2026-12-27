@@ -1091,9 +1091,7 @@ fn rounded_rect_subpaths(
     }
     let kappa = 0.552_284_8;
     let mut points = Vec::new();
-    let corner = |points: &mut Vec<Point>, cx: f32, cy: f32, from: Point, to: Point| {
-        let c1 = Point::new(from.x + (cx - from.x) * kappa, from.y + (cy - from.y) * kappa);
-        let c2 = Point::new(to.x + (cx - to.x) * kappa, to.y + (cy - to.y) * kappa);
+    let corner = |points: &mut Vec<Point>, from: Point, c1: Point, c2: Point, to: Point| {
         let steps = 8;
         for step in 0..=steps {
             let t = step as f32 / steps as f32;
@@ -1106,26 +1104,34 @@ fn rounded_rect_subpaths(
             );
         }
     };
-    corner(&mut points, x + rx, y + ry, Point::new(x, y + ry), Point::new(x + rx, y));
+    let kx = rx * kappa;
+    let ky = ry * kappa;
     corner(
         &mut points,
-        x + width - rx,
-        y + ry,
+        Point::new(x, y + ry),
+        Point::new(x, y + ry - ky),
+        Point::new(x + rx - kx, y),
+        Point::new(x + rx, y),
+    );
+    corner(
+        &mut points,
         Point::new(x + width - rx, y),
+        Point::new(x + width - rx + kx, y),
+        Point::new(x + width, y + ry - ky),
         Point::new(x + width, y + ry),
     );
     corner(
         &mut points,
-        x + width - rx,
-        y + height - ry,
         Point::new(x + width, y + height - ry),
+        Point::new(x + width, y + height - ry + ky),
+        Point::new(x + width - rx + kx, y + height),
         Point::new(x + width - rx, y + height),
     );
     corner(
         &mut points,
-        x + rx,
-        y + height - ry,
         Point::new(x + rx, y + height),
+        Point::new(x + rx - kx, y + height),
+        Point::new(x, y + height - ry + ky),
         Point::new(x, y + height - ry),
     );
     vec![Subpath { points, closed: true }]
@@ -2353,6 +2359,17 @@ mod tests {
         assert_eq!(pixels[3], 0, "corner of rounded rect should be transparent");
         assert_eq!(pixels[(5 * 10 + 5) * 4], 0);
         assert_eq!(pixels[(5 * 10 + 5) * 4 + 1], 255, "center should be green");
+    }
+
+    #[test]
+    fn rounded_rect_corners_follow_circular_arc() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect x="0" y="0" width="40" height="40" rx="10" fill="#00ff00"/></svg>"##;
+        let pixels = rasterize_surface(svg, 40).unwrap();
+        let pixel = |x: usize, y: usize| &pixels[(y * 40 + x) * 4..][..4];
+        assert_eq!(pixel(0, 0)[3], 0, "outside circular corner should be transparent");
+        assert_eq!(pixel(1, 1)[3], 0, "corner outside arc should stay transparent");
+        assert_eq!(pixel(3, 3)[3], 255, "inside the quarter-circle corner should be opaque");
+        assert_eq!(pixel(20, 1)[3], 255, "straight edge must remain filled");
     }
 
     #[test]
