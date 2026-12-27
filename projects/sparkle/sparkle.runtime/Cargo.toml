@@ -1,0 +1,13 @@
+[package]
+name = "sparkle-runtime"
+description = "Sparkle runtime core: fixed-step clock, phase pipeline, input edges, script events and commands"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+sparkle-ecs = { workspace = true }
+sparkle-types = { workspace = true }
