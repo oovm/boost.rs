@@ -6,6 +6,7 @@
 #![forbid(missing_docs)]
 
 pub mod catalog;
+pub mod cli;
 pub mod debug;
 pub mod driver;
 pub mod observe;
@@ -19,6 +20,9 @@ pub mod window;
 mod json;
 
 pub use catalog::{CATALOG_SCHEMA, CURRENT_PROTOCOL_VERSION, CaseManifest, Catalog, CatalogLauncher, PlanRequest, ProductManifest, task_id};
+pub use cli::{
+    CliCommand, CliContext, CliOutcome, DebugCommand, DiffCommand, ReplayCommand, ScenarioResolver, TestCommand, execute_cli, report_status,
+};
 pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView, debug_session_from_report};
 pub use driver::{HeadlessDriver, PlanExecution};
 pub use observe::{Inspectors, Observation, ProbeValue};
