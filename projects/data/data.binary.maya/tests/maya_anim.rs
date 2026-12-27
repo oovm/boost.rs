@@ -158,6 +158,49 @@ connectAttr "ik1.or" "j.ry";
 }
 
 #[test]
+fn parent_constraint_target_translate_components_drive_world_position() {
+    let doc = parse_ma(
+        r#"
+createNode transform -n "srcParent";
+setAttr ".t" -type "double3" 1 2 3;
+createNode transform -n "srcNode" -p "srcParent";
+createNode animCurveTL -n "cx";
+setAttr ".tan" 2;
+setAttr -s 2 ".ktv" 0 0 10 10;
+createNode animCurveTL -n "cy";
+setAttr ".tan" 2;
+setAttr -s 2 ".ktv" 0 0 10 20;
+createNode animCurveTL -n "cz";
+setAttr ".tan" 2;
+setAttr -s 2 ".ktv" 0 0 10 30;
+connectAttr "cx.o" "srcNode.tx";
+connectAttr "cy.o" "srcNode.ty";
+connectAttr "cz.o" "srcNode.tz";
+createNode joint -n "parJ";
+setAttr ".jo" -type "double3" -90 0 0;
+createNode joint -n "driven" -p "parJ";
+createNode parentConstraint -n "pc1" -p "driven";
+setAttr ".tg[0].tot" -type "double3" 0.5 0 0;
+connectAttr "srcNode.t" "pc1.tg[0].tt";
+connectAttr "srcNode.pm" "pc1.tg[0].tpm";
+connectAttr "pc1.ctx" "driven.tx";
+connectAttr "pc1.cty" "driven.ty";
+connectAttr "pc1.ctz" "driven.tz";
+"#,
+    );
+    let ev = MayaAnimEvaluator::new(&doc);
+    let driven = ev.node_index_by_name("driven").unwrap();
+    for (frame, want) in [(0.0, [1.5, 2.0, 3.0]), (5.0, [6.5, 12.0, 18.0]), (10.0, [11.5, 22.0, 33.0])] {
+        let (s, diag) = ev.evaluate_frame(frame, &[driven]);
+        assert!(diag.cycles.is_empty() && diag.unsupported.is_empty(), "{diag:?}");
+        let p = s.world_positions[0];
+        for k in 0..3 {
+            assert!((p[k] - want[k]).abs() < 1e-9, "frame {frame}: got {p:?}, want {want:?}");
+        }
+    }
+}
+
+#[test]
 fn distance_nodes_drive_joint_rotation() {
     let src = br#"//Maya ASCII 2024 scene
 createNode transform -n "a";

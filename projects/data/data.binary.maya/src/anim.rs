@@ -1176,7 +1176,14 @@ impl<'a, 'd> FrameCtx<'a, 'd> {
             } else if !comp_srcs.is_empty() {
                 let (s0, ref sa0) = comp_srcs[0];
                 let san = normalize_attr(sa0);
-                let c = if matches!(san.as_str(), "r" | "cr" | "tr" | "tor" | "tjo") { Some(i) } else { None };
+                let c = if matches!(
+                    san.as_str(),
+                    "r" | "cr" | "tr" | "tor" | "tjo" | "t" | "tt" | "trt" | "tot" | "rp" | "trp"
+                ) {
+                    Some(i)
+                } else {
+                    None
+                };
                 out[i] = self.eval_scalar(s0, &san, c);
             } else if let Some(sv) = self.av(pc, &comp_key) {
                 out[i] = sv.get(i).copied().unwrap_or(default[i]);
