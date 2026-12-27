@@ -770,6 +770,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-psd"
+version = "0.1.0"
+dependencies = [
+ "data-compression",
+ "serde",
+]
+
+[[package]]
 name = "data-binary-sevenz"
 version = "0.1.0"
 dependencies = [
@@ -777,6 +785,14 @@ dependencies = [
  "data-binary-core",
  "data-checksum",
  "data-compression",
+]
+
+[[package]]
+name = "data-binary-spine"
+version = "0.1.0"
+dependencies = [
+ "data-text-spine",
+ "serde_json",
 ]
 
 [[package]]
@@ -1518,6 +1534,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-text-live2d"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "data-text-llvm-ir"
 version = "0.1.0"
 dependencies = [
@@ -1932,6 +1956,15 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "data-text-json",
+]
+
+[[package]]
+name = "data-text-spine"
+version = "0.1.0"
+dependencies = [
+ "data-compression",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

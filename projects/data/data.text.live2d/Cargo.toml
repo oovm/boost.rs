@@ -1,0 +1,14 @@
+[package]
+name = "data-text-live2d"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["parsing"]
+keywords = ["live2d", "cubism", "motion3", "model3"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

@@ -259,6 +259,8 @@ members = [
     "projects/data/data.binary.pmx",
     "projects/data/data.binary.fbx",
     "projects/data/data.binary.png",
+    "projects/data/data.binary.psd",
+    "projects/data/data.binary.spine",
     "projects/data/data.binary.probe",
     "projects/data/data.binary.protobuf",
     "projects/data/data.binary.spirv",
@@ -424,6 +426,8 @@ members = [
     "projects/data/data.text.wit-component",
     "projects/data/data.text.wolfram",
     "projects/data/data.text.xml",
+    "projects/data/data.text.spine",
+    "projects/data/data.text.live2d",
     "projects/data/data.text.xpath",
     "projects/data/data.text.yaml",
     "projects/data/data.text.zig",
@@ -1037,6 +1041,10 @@ data-binary-wav = { path = "projects/data/data.binary.wav" }
 data-checksum = { path = "projects/data/data.checksum" }
 data-format-sexpr = { path = "projects/data/data.format.sexpr" }
 data-compression = { path = "projects/data/data.compression" }
+data-binary-psd = { path = "projects/data/data.binary.psd" }
+data-text-spine = { path = "projects/data/data.text.spine" }
+data-binary-spine = { path = "projects/data/data.binary.spine" }
+data-text-live2d = { path = "projects/data/data.text.live2d" }
 data-encoding = { path = "projects/data/data.encoding" }
 data-text-abc = { path = "projects/data/data.text.abc" }
 data-text-actionscript = { path = "projects/data/data.text.actionscript" }

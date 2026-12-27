@@ -1,0 +1,16 @@
+[package]
+name = "data-binary-spine"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+categories = ["parsing"]
+keywords = ["spine", "skel", "binary", "skeleton"]
+
+[dependencies]
+data-text-spine = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
