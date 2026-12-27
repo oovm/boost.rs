@@ -19,6 +19,7 @@
 //! 指令集；宿主调用属于导入合同，不属于算子编码。
 
 mod array_runtime;
+pub mod object_runtime;
 mod carrier;
 mod container;
 mod extension;

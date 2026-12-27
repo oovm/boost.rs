@@ -103,7 +103,7 @@ fn build_x86_64_program_input(ctx: &LaneContext, abi: X64CallConv, windows: bool
     })?;
     validate_entry(ctx, &entry, entry_view, container)?;
 
-    let names = exe_symbol_names(reachable);
+    let mut names = exe_symbol_names(reachable);
     // 容器与调用约定由规范目标一次冻结；数组运行时按同一平台身份选择分配/释放实现。
     let platform = if windows { X64Platform::windows_x64() } else { X64Platform::linux_x64() };
     if platform.abi() != abi {
@@ -113,7 +113,7 @@ fn build_x86_64_program_input(ctx: &LaneContext, abi: X64CallConv, windows: bool
             abi.name()
         ));
     }
-    let mut functions = Vec::with_capacity(reachable.len());
+    let mut functions = super::runtime::link(ctx, &mut names)?;
     // 物理布局按规范平台的引用/文本槽策略一次解析；对象字段偏移只来自这里。
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)

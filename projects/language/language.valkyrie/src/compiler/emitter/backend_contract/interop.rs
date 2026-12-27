@@ -332,6 +332,7 @@ fn validate_interop_attribute(attribute: &HirAttribute, owner: &str, source: &st
     // 按名字/段数猜测后才报「无法编码」。
     let expected = match name {
         C_BINDING_ATTRIBUTE => "exactly two non-empty string segments (library, symbol)",
+        "runtime" => "exactly two non-empty string segments (runtime ABI, export)",
         "wasi" => "exactly two non-empty string segments (module, function)",
         _ => return Ok(()),
     };
@@ -476,7 +477,7 @@ fn argument_locator_token(argument: &HirArgument) -> Option<String> {
 fn is_host_import_surface_tag(name: &str) -> bool {
     // `js_builtin` / `ovm`：抽象宿主绑定，须进入 external import 合同，
     // 否则 Invoke(ItemInstanceId) 在 link 阶段报「没有定义或显式导入合同」。
-    matches!(name, "clr" | "wasm" | "wasi" | "jvm" | "com" | "js_builtin" | "ovm")
+    matches!(name, "clr" | "wasm" | "wasi" | "jvm" | "com" | "js_builtin" | "ovm" | "runtime")
 }
 
 fn attribute_name(attribute: &HirAttribute) -> Option<&str> {

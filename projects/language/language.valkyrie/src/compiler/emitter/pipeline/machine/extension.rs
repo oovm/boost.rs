@@ -272,12 +272,12 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
 
     // 符号名：导出函数取最终导出表里公开名规约的符号，内部闭包函数取实例身份名。
-    let names = extension_symbol_names(ctx, reachable, &exports)?;
+    let mut names = extension_symbol_names(ctx, reachable, &exports)?;
     // 与可执行 lane 使用同一物理布局策略：宿主扩展的对象字段偏移不得另算一套。
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
-    let mut functions = Vec::with_capacity(reachable.len() + methods.len() + 2);
+    let mut functions = super::runtime::link(ctx, &mut names)?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function(ctx, instance, reachable, &names, platform, &layouts)?);

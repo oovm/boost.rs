@@ -754,7 +754,20 @@ impl FunctionLowerer<'_> {
                 ));
             }
         };
-        if self.ctx.imports().contains_key(&instance) {
+        if let Some(import) = self.ctx.imports().get(&instance) {
+            // Statically resolved imports have an ordinary function in this image.
+            if let Some(name) = self.names.get(&instance) {
+                let signature = &self.ctx.linked().imports[&import.index];
+                if arguments.len() != signature.parameter_types.len()
+                    || arguments.iter().zip(&signature.parameter_types).any(|(value, ty)| self.function.value_types.get(value) != Some(ty))
+                    || instruction.results.len() != 1 || self.function.value_types.get(&instruction.results[0]) != Some(&signature.return_type)
+                {
+                    return Err(format!("inconsistent runtime call signature for {instance:?}"));
+                }
+                self.emit_call_arguments(name, &import.parameter_types, arguments)?;
+                self.push(X64TextInstruction::Call(name.clone()));
+                return self.store_call_result(instruction, name, &import.return_type);
+            }
             return self.emit_import_call(instruction, instance, arguments);
         }
         if !self.reachable.contains(&instance) {
@@ -2664,7 +2677,7 @@ mod closure_tests {
         let roots: Vec<_> = canonical.mir.functions.keys().copied().collect();
         let ctx = build_lane_context(&program, &fragment, &roots).map_err(|error| error.to_string())?;
         let reachable = ctx.reachable().to_vec();
-        let names = reachable
+        let mut names = reachable
             .iter()
             .enumerate()
             .map(|(index, instance)| (*instance, format!("__nyar_fn_{index}")))
@@ -2680,7 +2693,7 @@ mod closure_tests {
         let entry_name = names.get(&entry).cloned().ok_or_else(|| "入口实例不在可达闭包内".to_string())?;
         let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
-        let mut functions = Vec::with_capacity(reachable.len());
+        let mut functions = super::super::runtime::link(&ctx, &mut names)?;
         for instance in &reachable {
             functions.push(lower_function(&ctx, instance, &reachable, &names, platform, &layouts)?);
         }

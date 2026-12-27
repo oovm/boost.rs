@@ -226,7 +226,7 @@ pub(crate) fn build_library_input(ctx: &LaneContext, resolved: &ResolvedTarget) 
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("普通共享库降低：物理布局解析失败：{reason}"))?;
-    let mut functions = Vec::with_capacity(reachable.len());
+    let mut functions = super::runtime::link(ctx, &mut names)?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("普通共享库降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function(ctx, instance, reachable, &names, platform, &layouts)?);
