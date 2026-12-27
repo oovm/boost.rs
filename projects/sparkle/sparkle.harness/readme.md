@@ -11,8 +11,10 @@
 - 断言：按步提交后字段、结束时字段、退出码与无运行失败四类；失败给出按步、相位、字段的首次差异与失败现场包。
 - 回放：录制实际交付输入与逐相位观测，新运行时回放后线性扫描首次差异，不对非单调差异二分。
 - 调试：在安全点（相位边界）暂停，支持步、相位、脚本事件、字段变化与脚本错误断点，单步推进一个逻辑步，恢复不重复交付输入。
-- 报告：`passed`、`assertion_failed`、`crashed`、`timed_out`、`blocked`、`unsupported`、`skipped`、`cancelled` 互斥，输出紧凑 JSON。
+- 报告：`passed`、`assertion_failed`、`crashed`、`timed_out`、`blocked`、`unsupported`、`skipped`、`cancelled` 互斥，输出紧凑 JSON。失败现场包内嵌完整用例规格与实际交付输入，可直接复跑或恢复调试。
 - 能力边界：当前支持的执行模式为 `sim` 与 `frame`。`audio`、`offscreen`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。
+- 清单：`Catalog` 读取 `sparkle.harness.catalog/v1` 产品清单，只导入清单不导入产品库；校验重复身份、空套件、未声明模式与未知依赖，默认只规划无设备批处理模式。
+- 协议：调度器为每个任务写 `sparkle.harness.protocol/v1` 请求文件，worker 以 `--request <path>` 接收并先校验协议版本。版本不兼容的任务在启动子进程前直接报告 `unsupported`。用例可声明 `env:` 或 `file:` 前置输入，缺失时报告 `blocked`。
 
 ## 模块
 
@@ -23,6 +25,8 @@
 - `debug`：断点、单步与只读检查。
 - `report`：结论状态、断言结果、失败现场包与 JSON 输出。
 - `schedule`：依赖顺序、有界队列槽位、独立子进程隔离、超时终止、失败现场保存与汇总报告。
+- `catalog`：产品清单解析、校验、任务展开与按清单启动 worker。
+- `protocol`：版本化 worker 请求的序列化、解析与兼容性校验。
 
 ## 调度
 
@@ -39,4 +43,4 @@ cargo test -p sparkle-runtime -p sparkle-harness --locked
 ```
 
 - `sparkle-runtime`：输入步数与沿计数、30/60/144 Hz 组织下权威结果一致、零步帧、一帧多步、追帧丢弃、同刻按放、混用拒绝、脚本事件、退出与相位记录。
-- `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、录制回放首次差异、各类断点与单步、依赖与槽位、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。
+- `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、失败包内嵌可复跑规格与输入、录制回放首次差异、各类断点与单步、依赖与槽位、清单校验与协议版本拒绝、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。

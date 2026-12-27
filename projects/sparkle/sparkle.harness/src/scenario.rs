@@ -83,6 +83,20 @@ impl TestMode {
         }
     }
 
+    /// 从稳定名称解析测试模式。
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name {
+            "sim" => Some(Self::Sim),
+            "frame" => Some(Self::Frame),
+            "audio" => Some(Self::Audio),
+            "offscreen" => Some(Self::Offscreen),
+            "desktop" => Some(Self::Desktop),
+            "device" => Some(Self::Device),
+            "install" => Some(Self::Install),
+            _ => None,
+        }
+    }
+
     /// 是否属于默认的无头、无设备批处理模式。
     pub const fn default_batch(self) -> bool {
         matches!(self, Self::Sim | Self::Frame | Self::Audio)
@@ -175,6 +189,25 @@ pub enum InputChannel {
     RawInput,
     /// 产品命令。
     ProductCommand,
+}
+
+impl InputChannel {
+    /// 稳定小写名称。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RawInput => "raw",
+            Self::ProductCommand => "command",
+        }
+    }
+
+    /// 从稳定名称解析输入通道。
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name {
+            "raw" => Some(Self::RawInput),
+            "command" => Some(Self::ProductCommand),
+            _ => None,
+        }
+    }
 }
 
 /// 帧组织计划。
@@ -314,6 +347,110 @@ impl ScenarioSpec {
         }
     }
 
+    /// 导出为 JSON 对象文本。
+    pub fn to_json(&self) -> String {
+        let plan = match &self.plan {
+            FramePlan::Steps(steps) => format!("{{\"kind\":\"steps\",\"steps\":{steps}}}"),
+            FramePlan::Frames(frames) => {
+                let list = frames.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+                format!("{{\"kind\":\"frames\",\"frames\":[{list}]}}")
+            }
+        };
+        let inputs = self
+            .inputs
+            .iter()
+            .map(|(step, kind)| format!("{{\"step\":{step},\"kind\":{}}}", input_kind_to_json(kind)))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"product\":{},\"case\":{},\"mode\":{},\"seed\":{},\"step_hz\":{},\"max_steps_per_frame\":{},\"plan\":{},\"inputs\":[{inputs}],\"input_channel\":{},\"wall_timeout_ms\":{},\"step_timeout_ms\":{}}}",
+            crate::json::escape(self.product.as_str()),
+            crate::json::escape(self.case.as_str()),
+            crate::json::escape(self.mode.as_str()),
+            self.seed,
+            self.step_hz,
+            self.max_steps_per_frame,
+            plan,
+            crate::json::escape(self.input_channel.as_str()),
+            self.wall_timeout_ms,
+            self.step_timeout_ms
+        )
+    }
+
+    /// 从 JSON 对象文本恢复规格。
+    pub fn from_json(input: &str) -> Result<Self, HarnessError> {
+        let value = crate::json::parse(input).map_err(|err| HarnessError::InvalidSpec(format!("invalid scenario spec JSON: {err}")))?;
+        Self::from_value(&value)
+    }
+
+    pub(crate) fn from_value(value: &crate::json::Value) -> Result<Self, HarnessError> {
+        let object = value.as_object().ok_or_else(|| HarnessError::InvalidSpec("scenario spec must be an object".to_string()))?;
+        let string = |key: &str| -> Result<String, HarnessError> {
+            object
+                .get(key)
+                .and_then(crate::json::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| HarnessError::InvalidSpec(format!("scenario spec field `{key}` must be a string")))
+        };
+        let u64_field = |key: &str| -> Result<u64, HarnessError> {
+            object
+                .get(key)
+                .and_then(crate::json::Value::as_u64)
+                .ok_or_else(|| HarnessError::InvalidSpec(format!("scenario spec field `{key}` must be an unsigned integer")))
+        };
+        let product = ProductId::new(string("product")?);
+        let case = ScenarioId::new(string("case")?);
+        let mode_name = string("mode")?;
+        let mode = TestMode::parse_name(&mode_name).ok_or_else(|| HarnessError::InvalidSpec(format!("unknown test mode `{mode_name}`")))?;
+        let seed = u64_field("seed")?;
+        let step_hz = u32::try_from(u64_field("step_hz")?).map_err(|_| HarnessError::InvalidSpec("`step_hz` out of range".to_string()))?;
+        let max_steps_per_frame = u32::try_from(u64_field("max_steps_per_frame")?)
+            .map_err(|_| HarnessError::InvalidSpec("`max_steps_per_frame` out of range".to_string()))?;
+        let plan_value = object.get("plan").ok_or_else(|| HarnessError::InvalidSpec("scenario spec field `plan` missing".to_string()))?;
+        let plan_kind = plan_value.get("kind").and_then(crate::json::Value::as_str).unwrap_or("");
+        let plan = match plan_kind {
+            "steps" => {
+                let steps = plan_value
+                    .get("steps")
+                    .and_then(crate::json::Value::as_u64)
+                    .ok_or_else(|| HarnessError::InvalidSpec("`plan.steps` must be an unsigned integer".to_string()))?;
+                FramePlan::Steps(steps)
+            }
+            "frames" => {
+                let frames = plan_value
+                    .get("frames")
+                    .and_then(crate::json::Value::as_array)
+                    .ok_or_else(|| HarnessError::InvalidSpec("`plan.frames` must be an array".to_string()))?
+                    .iter()
+                    .map(|item| {
+                        item.as_u64().ok_or_else(|| HarnessError::InvalidSpec("`plan.frames` entries must be unsigned integers".to_string()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                FramePlan::Frames(frames)
+            }
+            other => return Err(HarnessError::InvalidSpec(format!("unknown frame plan kind `{other}`"))),
+        };
+        let inputs_value = object
+            .get("inputs")
+            .and_then(crate::json::Value::as_array)
+            .ok_or_else(|| HarnessError::InvalidSpec("scenario spec field `inputs` must be an array".to_string()))?;
+        let mut inputs = Vec::with_capacity(inputs_value.len());
+        for item in inputs_value {
+            let step = item
+                .get("step")
+                .and_then(crate::json::Value::as_u64)
+                .ok_or_else(|| HarnessError::InvalidSpec("input entry `step` must be an unsigned integer".to_string()))?;
+            let kind_value = item.get("kind").ok_or_else(|| HarnessError::InvalidSpec("input entry `kind` missing".to_string()))?;
+            inputs.push((step, input_kind_from_value(kind_value)?));
+        }
+        let channel_name = string("input_channel")?;
+        let input_channel = InputChannel::parse_name(&channel_name)
+            .ok_or_else(|| HarnessError::InvalidSpec(format!("unknown input channel `{channel_name}`")))?;
+        let wall_timeout_ms = u64_field("wall_timeout_ms")?;
+        let step_timeout_ms = u64_field("step_timeout_ms")?;
+        Ok(Self { product, case, mode, seed, step_hz, max_steps_per_frame, plan, inputs, input_channel, wall_timeout_ms, step_timeout_ms })
+    }
+
     /// 校验输入通道与输入事件来源一致。
     pub fn validate(&self) -> Result<(), HarnessError> {
         let mut seen: Option<InputSource> = None;
@@ -396,5 +533,91 @@ impl std::error::Error for HarnessError {}
 impl From<sparkle_runtime::RuntimeError> for HarnessError {
     fn from(value: sparkle_runtime::RuntimeError) -> Self {
         Self::Runtime(value.to_string())
+    }
+}
+
+fn finite_json(value: f32) -> String {
+    if value.is_finite() { format!("{value}") } else { "null".to_string() }
+}
+
+pub(crate) fn input_kind_to_json(kind: &InputEventKind) -> String {
+    match kind {
+        InputEventKind::Key { code, pressed } => {
+            format!("{{\"type\":\"key\",\"code\":{code},\"pressed\":{}}}", crate::json::bool_str(*pressed))
+        }
+        InputEventKind::PointerButton { button, pressed } => {
+            format!("{{\"type\":\"pointer_button\",\"button\":{button},\"pressed\":{}}}", crate::json::bool_str(*pressed))
+        }
+        InputEventKind::PointerMove { x, y } => format!("{{\"type\":\"pointer_move\",\"x\":{},\"y\":{}}}", finite_json(*x), finite_json(*y)),
+        InputEventKind::Axis { axis, value } => format!("{{\"type\":\"axis\",\"axis\":{axis},\"value\":{}}}", finite_json(*value)),
+        InputEventKind::Command { name, payload } => {
+            format!("{{\"type\":\"command\",\"name\":{},\"payload\":{}}}", crate::json::escape(name), crate::json::escape(payload))
+        }
+    }
+}
+
+pub(crate) fn input_kind_from_value(value: &crate::json::Value) -> Result<InputEventKind, HarnessError> {
+    let kind = value
+        .get("type")
+        .and_then(crate::json::Value::as_str)
+        .ok_or_else(|| HarnessError::InvalidSpec("input kind `type` missing".to_string()))?;
+    let bool_field = |name: &str| -> Result<bool, HarnessError> {
+        value
+            .get(name)
+            .and_then(crate::json::Value::as_bool)
+            .ok_or_else(|| HarnessError::InvalidSpec(format!("input kind field `{name}` must be a boolean")))
+    };
+    match kind {
+        "key" => {
+            let code = value
+                .get("code")
+                .and_then(crate::json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| HarnessError::InvalidSpec("key input `code` must be a u32".to_string()))?;
+            Ok(InputEventKind::Key { code, pressed: bool_field("pressed")? })
+        }
+        "pointer_button" => {
+            let button = value
+                .get("button")
+                .and_then(crate::json::Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| HarnessError::InvalidSpec("pointer button `button` must be a u8".to_string()))?;
+            Ok(InputEventKind::PointerButton { button, pressed: bool_field("pressed")? })
+        }
+        "pointer_move" => {
+            let x = value
+                .get("x")
+                .and_then(crate::json::Value::as_f64)
+                .ok_or_else(|| HarnessError::InvalidSpec("pointer move `x` must be a number".to_string()))?;
+            let y = value
+                .get("y")
+                .and_then(crate::json::Value::as_f64)
+                .ok_or_else(|| HarnessError::InvalidSpec("pointer move `y` must be a number".to_string()))?;
+            Ok(InputEventKind::PointerMove { x: x as f32, y: y as f32 })
+        }
+        "axis" => {
+            let axis = value
+                .get("axis")
+                .and_then(crate::json::Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| HarnessError::InvalidSpec("axis input `axis` must be a u16".to_string()))?;
+            let raw = value
+                .get("value")
+                .and_then(crate::json::Value::as_f64)
+                .ok_or_else(|| HarnessError::InvalidSpec("axis input `value` must be a number".to_string()))?;
+            Ok(InputEventKind::Axis { axis, value: raw as f32 })
+        }
+        "command" => {
+            let name = value
+                .get("name")
+                .and_then(crate::json::Value::as_str)
+                .ok_or_else(|| HarnessError::InvalidSpec("command input `name` must be a string".to_string()))?;
+            let payload = value
+                .get("payload")
+                .and_then(crate::json::Value::as_str)
+                .ok_or_else(|| HarnessError::InvalidSpec("command input `payload` must be a string".to_string()))?;
+            Ok(InputEventKind::Command { name: name.to_string(), payload: payload.to_string() })
+        }
+        other => Err(HarnessError::InvalidSpec(format!("unknown input kind `{other}`"))),
     }
 }
