@@ -1335,13 +1335,15 @@ struct Renderer<'a> {
     doc: &'a SvgDocument,
     gradients: &'a HashMap<usize, Gradient>,
     canvas: Canvas,
-    /// Supersampled canvas edge length.
-    size: u32,
+    /// Supersampled canvas width in pixels.
+    width: u32,
+    /// Supersampled canvas height in pixels.
+    height: u32,
     /// Active `<use>` targets, used for reference cycle detection.
     active_uses: Vec<usize>,
 }
 
-fn viewbox_transform(width: f32, height: f32, viewbox: Option<[f32; 4]>, px: u32) -> Transform {
+fn viewbox_transform(width: f32, height: f32, viewbox: Option<[f32; 4]>) -> Transform {
     let Some([min_x, min_y, box_w, box_h]) = viewbox else {
         return Transform::identity();
     };
@@ -1353,7 +1355,6 @@ fn viewbox_transform(width: f32, height: f32, viewbox: Option<[f32; 4]>, px: u32
     let scale = scale_x.min(scale_y);
     let offset_x = (width - box_w * scale) / 2.0;
     let offset_y = (height - box_h * scale) / 2.0;
-    let _ = px;
     Transform::translate(offset_x, offset_y)
         .multiply(&Transform::scale(scale, scale))
         .multiply(&Transform::translate(-min_x, -min_y))
@@ -1910,7 +1911,7 @@ impl<'a> Renderer<'a> {
             .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"))
             .map(str::to_string);
         if clip_reference.is_some() || mask_reference.is_some() {
-            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.size, self.size));
+            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.width, self.height));
             let rendered = self.render_content(index, &style, &transform, depth);
             let isolated = std::mem::replace(&mut self.canvas, saved);
             rendered?;
@@ -1992,7 +1993,7 @@ impl<'a> Renderer<'a> {
                     (Some(viewbox), Some(width), Some(height))
                         if viewbox[2] > 0.0 && viewbox[3] > 0.0 && width > 0.0 && height > 0.0 =>
                     {
-                        use_transform.multiply(&viewbox_transform(width, height, Some(viewbox), 0))
+                        use_transform.multiply(&viewbox_transform(width, height, Some(viewbox)))
                     }
                     _ => use_transform,
                 };
@@ -2017,7 +2018,7 @@ impl<'a> Renderer<'a> {
         element_transform: &Transform,
         depth: usize,
     ) -> Result<Vec<u8>, String> {
-        let pixel_count = (self.size as usize) * (self.size as usize);
+        let pixel_count = (self.width as usize) * (self.height as usize);
         let mut coverage: Option<Vec<u8>> = None;
         if let Some(reference) = clip_reference {
             let id = parse_url_id(reference)
@@ -2041,7 +2042,7 @@ impl<'a> Renderer<'a> {
                 .unwrap_or_else(Transform::identity);
             let clip_transform = element_transform.multiply(&clip_local);
             let children = doc.nodes[index].children.clone();
-            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.size, self.size));
+            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.width, self.height));
             let result = self.render_clip_children(&children, &clip_transform, depth + 1);
             let mask_canvas = std::mem::replace(&mut self.canvas, saved);
             result?;
@@ -2062,7 +2063,7 @@ impl<'a> Renderer<'a> {
                 .trim()
                 .eq_ignore_ascii_case("alpha");
             let children = doc.nodes[index].children.clone();
-            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.size, self.size));
+            let saved = std::mem::replace(&mut self.canvas, Canvas::new(self.width, self.height));
             let result =
                 self.render_children(&children, &Style::default(), element_transform, depth + 1);
             let mask_canvas = std::mem::replace(&mut self.canvas, saved);
@@ -2216,8 +2217,15 @@ impl<'a> Renderer<'a> {
 }
 
 fn rasterize_surface(svg: &str, px: u32) -> Result<Vec<u8>, String> {
-    if px == 0 {
+    rasterize_surface_sized(svg, px, px)
+}
+
+fn rasterize_surface_sized(svg: &str, target_w: u32, target_h: u32) -> Result<Vec<u8>, String> {
+    if target_w == 0 || target_h == 0 {
         return Err("svg target size must be positive".into());
+    }
+    if target_w > 16384 || target_h > 16384 {
+        return Err("svg target size exceeds the 16384 pixel edge limit".into());
     }
     let doc = parse_svg_document(svg)?;
     let root = &doc.nodes[doc.root];
@@ -2243,16 +2251,25 @@ fn rasterize_surface(svg: &str, px: u32) -> Result<Vec<u8>, String> {
 
     let gradients = parse_gradients(&doc, (width, height))?;
 
-    let supersampled = px * SUPERSAMPLE;
-    let view_transform = viewbox_transform(width, height, viewbox, px);
-    let pixel_scale = Transform::scale(supersampled as f32 / width, supersampled as f32 / height);
+    let ss = SUPERSAMPLE;
+    let ss_w = target_w * ss;
+    let ss_h = target_h * ss;
+    // Map viewBox directly into the device rectangle with preserveAspectRatio meet so
+    // non-square target sizes letterbox cleanly; without viewBox scale user units to target.
+    let view_transform = viewbox_transform(ss_w as f32, ss_h as f32, viewbox);
+    let pixel_scale = if viewbox.is_some() {
+        Transform::identity()
+    } else {
+        Transform::scale(ss_w as f32 / width, ss_h as f32 / height)
+    };
     let base_transform = pixel_scale.multiply(&view_transform);
 
     let mut renderer = Renderer {
         doc: &doc,
         gradients: &gradients,
-        canvas: Canvas::new(supersampled, supersampled),
-        size: supersampled,
+        canvas: Canvas::new(ss_w, ss_h),
+        width: ss_w,
+        height: ss_h,
         active_uses: Vec::new(),
     };
     let root_style = apply_style(&doc, &Style::default(), root)?;
@@ -2263,17 +2280,16 @@ fn rasterize_surface(svg: &str, px: u32) -> Result<Vec<u8>, String> {
     renderer.render_children(&root.children, &root_style, &root_transform, 0)?;
 
     let source = &renderer.canvas;
-    let mut out = Canvas::new(px, px);
-    let ss = SUPERSAMPLE;
-    for y in 0..px {
-        for x in 0..px {
+    let mut out = Canvas::new(target_w, target_h);
+    for y in 0..target_h {
+        for x in 0..target_w {
             let mut r = 0u32;
             let mut g = 0u32;
             let mut b = 0u32;
             let mut a = 0u32;
             for sy in 0..ss {
                 for sx in 0..ss {
-                    let index = (((y * ss + sy) * supersampled + (x * ss + sx)) * 4) as usize;
+                    let index = (((y * ss + sy) * ss_w + (x * ss + sx)) * 4) as usize;
                     let pixel = &source.pixels[index..index + 4];
                     let alpha = pixel[3] as u32;
                     r += pixel[0] as u32 * alpha;
@@ -2283,7 +2299,7 @@ fn rasterize_surface(svg: &str, px: u32) -> Result<Vec<u8>, String> {
                 }
             }
             let total = (ss * ss) as u32;
-            let out_index = ((y * px + x) * 4) as usize;
+            let out_index = ((y * target_w + x) * 4) as usize;
             if a == 0 {
                 out.pixels[out_index..out_index + 4].fill(0);
             } else {
@@ -2295,6 +2311,13 @@ fn rasterize_surface(svg: &str, px: u32) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out.pixels)
+}
+
+/// 将 SVG 标记按指定像素宽高光栅化为 `width` × `height` 的 RGBA8 像素缓冲区。
+///
+/// 保留 SVG 自身 `viewBox` 的等比居中映射（preserveAspectRatio meet），非正方形画布不会拉伸或错位。
+pub fn rasterize_svg_rgba_sized(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    rasterize_surface_sized(svg, width, height)
 }
 
 /// 将 SVG 标记光栅化为 `px` × `px` 的 RGBA8 像素缓冲区。
@@ -2428,5 +2451,36 @@ mod tests {
         assert!(rasterize_surface(clip_not_found, 10).unwrap_err().contains("unknown id"));
         let style_element = r##"<svg viewBox="0 0 10 10"><style>.a{fill:red}</style><rect class="a" width="10" height="10"/></svg>"##;
         assert!(rasterize_surface(style_element, 10).unwrap_err().contains("<style>"));
+    }
+}
+
+#[cfg(test)]
+mod sized_surface_tests {
+    use super::rasterize_svg_rgba_sized;
+
+    #[test]
+    fn non_square_viewbox_keeps_aspect_and_color_positions() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect x="0" y="0" width="100" height="100" fill="#ff0000"/><rect x="100" y="0" width="100" height="100" fill="#0000ff"/></svg>"##;
+        let rgba = rasterize_svg_rgba_sized(svg, 200, 100).unwrap();
+        assert_eq!(rgba.len(), 200 * 100 * 4);
+        let at = |x: usize, y: usize| {
+            let i = (y * 200 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        assert_eq!(at(50, 50), [255, 0, 0, 255]);
+        assert_eq!(at(150, 50), [0, 0, 255, 255]);
+
+        let larger = rasterize_svg_rgba_sized(svg, 400, 200).unwrap();
+        let j = (100 * 400 + 100) * 4;
+        assert_eq!([larger[j], larger[j + 1], larger[j + 2], larger[j + 3]], [255, 0, 0, 255]);
+        let k = (100 * 400 + 300) * 4;
+        assert_eq!([larger[k], larger[k + 1], larger[k + 2], larger[k + 3]], [0, 0, 255, 255]);
+
+        // Square viewport with wider content letterboxes vertically (meet) instead of stretching.
+        let square = rasterize_svg_rgba_sized(svg, 200, 200).unwrap();
+        let top = (10 * 200 + 50) * 4;
+        assert_eq!(square[top + 3], 0, "letterbox top must stay transparent");
+        let mid_l = (100 * 200 + 50) * 4;
+        assert_eq!(square[mid_l], 255);
     }
 }
