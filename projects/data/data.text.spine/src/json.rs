@@ -307,7 +307,7 @@ fn parse_attachment(
             Ok(SpineAttachment::Path {
                 name: att_name,
                 closed: bflag(obj, "closed", false),
-                constant_speed: bflag(obj, "constantSpeed", false),
+                constant_speed: bflag(obj, "constantSpeed", true),
                 vertices: parse_vertices(obj.get("vertices"), vc, "path.vertices")?,
                 lengths: vec_f32(obj.get("lengths")),
                 color,
@@ -467,22 +467,27 @@ pub fn parse_value(root: &Value) -> Result<SpineSkeleton, SpineJsonError> {
             let bones_idx = c.get("bones").and_then(Value::as_array).map(|a| {
                 a.iter().filter_map(Value::as_str).filter_map(|n| bones.iter().position(|b| b.name == n)).collect()
             }).unwrap_or_default();
-            let target_slot = str_opt(c, "slot").and_then(|n| slots.iter().position(|s| s.name == n)).unwrap_or(0);
+            let target_slot = str_opt(c, "target")
+                .or_else(|| str_opt(c, "slot"))
+                .and_then(|n| slots.iter().position(|s| s.name == n))
+                .unwrap_or(0);
+            let mix_x = num(c, "mixX", num(c, "translateMix", 1.0));
             path_constraints.push(SpinePathConstraint {
                 name: str_opt(c, "name").unwrap_or_default(),
                 order: usize_field(c, "order", 0),
                 skin_required: bflag(c, "skin", false),
                 bones: bones_idx,
                 target_slot,
-                position_mode: c.get("positionMode").and_then(Value::as_str).map(|s| if s.eq_ignore_ascii_case("fixed") { 0 } else { 1 }).unwrap_or_else(|| c.get("positionMode").and_then(Value::as_u64).unwrap_or(0) as usize),
-                spacing_mode: c.get("spacingMode").and_then(Value::as_str).map(|s| match s.to_ascii_lowercase().as_str() { "percent" => 1, "proportional" => 2, _ => 0 }).unwrap_or_else(|| c.get("spacingMode").and_then(Value::as_u64).unwrap_or(0) as usize),
-                rotate_mode: c.get("rotateMode").and_then(Value::as_str).map(|s| match s.to_ascii_lowercase().as_str() { "chain" => 0, "chainScale" | "chainscale" => 1, _ => 2 }).unwrap_or_else(|| c.get("rotateMode").and_then(Value::as_u64).unwrap_or(0) as usize),
+                // Official numeric enum values shared with the binary parser.
+                position_mode: c.get("positionMode").and_then(Value::as_str).map(|s| if s.eq_ignore_ascii_case("fixed") { 0 } else { 1 }).unwrap_or_else(|| c.get("positionMode").and_then(Value::as_u64).unwrap_or(1) as usize),
+                spacing_mode: c.get("spacingMode").and_then(Value::as_str).map(|s| match s.to_ascii_lowercase().as_str() { "fixed" => 1, "percent" => 2, "proportional" => 3, _ => 0 }).unwrap_or_else(|| c.get("spacingMode").and_then(Value::as_u64).unwrap_or(0) as usize),
+                rotate_mode: c.get("rotateMode").and_then(Value::as_str).map(|s| match s.to_ascii_lowercase().as_str() { "chain" => 1, "chainscale" => 2, _ => 0 }).unwrap_or_else(|| c.get("rotateMode").and_then(Value::as_u64).unwrap_or(0) as usize),
                 offset_rotation: num(c, "offsetRotation", 0.0),
                 position: num(c, "position", 0.0),
                 spacing: num(c, "spacing", 0.0),
                 mix_rotate: num(c, "mixRotate", 1.0),
-                mix_x: num(c, "mixX", 1.0),
-                mix_y: num(c, "mixY", 1.0),
+                mix_x,
+                mix_y: num(c, "mixY", mix_x),
             });
         }
     }
@@ -1045,5 +1050,34 @@ mod tests {
         assert!((tt.frames[1].values[1] - 0.4).abs() < 1e-6 && (tt.frames[1].values[2] - 0.4).abs() < 1e-6);
         assert!((tt.frames[1].values[3] - 0.6).abs() < 1e-6 && (tt.frames[1].values[4] - 0.6).abs() < 1e-6);
         assert!((tt.frames[1].values[5] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn path_constraint_json_defaults_and_modes_follow_official_runtime() {
+        let text = r##"{
+  "skeleton": { "spine": "4.2.43" },
+  "bones": [ { "name": "root" }, { "name": "flower" } ],
+  "slots": [ { "name": "other", "bone": "root" }, { "name": "path_slot", "bone": "root", "attachment": "flower" } ],
+  "skins": [ { "name": "default", "attachments": { "path_slot": { "flower": { "type": "path", "lengths": [10], "vertexCount": 3, "vertices": [0,0, 1,0, 2,0] } } } } ],
+  "path": [
+    { "name": "p0", "order": 0, "bones": ["flower"], "target": "path_slot", "mixRotate": 1, "mixX": 1 },
+    { "name": "p1", "order": 1, "bones": ["flower"], "target": "path_slot", "positionMode": "fixed", "spacingMode": "proportional", "rotateMode": "chainScale", "mixX": 0.5 }
+  ]
+}"##;
+        let sk = parse_json(text).expect("path json parse");
+        assert_eq!(sk.path_constraints.len(), 2);
+        let p0 = &sk.path_constraints[0];
+        assert_eq!(p0.target_slot, 1);
+        assert_eq!(p0.position_mode, 1);
+        assert_eq!(p0.spacing_mode, 0);
+        assert_eq!(p0.rotate_mode, 0);
+        assert!((p0.mix_x - 1.0).abs() < 1e-6 && (p0.mix_y - 1.0).abs() < 1e-6);
+        let p1 = &sk.path_constraints[1];
+        assert_eq!(p1.position_mode, 0);
+        assert_eq!(p1.spacing_mode, 3);
+        assert_eq!(p1.rotate_mode, 2);
+        assert!((p1.mix_x - 0.5).abs() < 1e-6 && (p1.mix_y - 0.5).abs() < 1e-6);
+        let att = sk.default_skin().unwrap().find(1, "flower").unwrap();
+        assert!(matches!(att, SpineAttachment::Path { constant_speed: true, .. }));
     }
 }
