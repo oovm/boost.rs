@@ -6094,6 +6094,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparkle-harness"
+version = "0.1.0"
+dependencies = [
+ "sparkle-ecs",
+ "sparkle-runtime",
+ "sparkle-types",
+]
+
+[[package]]
+name = "sparkle-runtime"
+version = "0.1.0"
+dependencies = [
+ "sparkle-ecs",
+ "sparkle-types",
+]
+
+[[package]]
 name = "sparkle-types"
 version = "0.1.0"
 

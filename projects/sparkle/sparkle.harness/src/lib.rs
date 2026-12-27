@@ -1,0 +1,31 @@
+//! `sparkle-harness`：无头测试、观察、回放、调试与报告。
+//!
+//! 执行与时钟由 `sparkle-runtime` 唯一拥有；本 crate 通过正式相位推进路径驱动实验，不创建窗口、
+//! 不初始化 GPU、不实现第二套 ECS 或时钟。
+
+#![forbid(missing_docs)]
+
+pub mod debug;
+pub mod driver;
+pub mod observe;
+pub mod replay;
+pub mod report;
+pub mod scenario;
+pub mod schedule;
+
+mod json;
+
+pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView};
+pub use driver::{HeadlessDriver, PlanExecution};
+pub use observe::{Inspectors, Observation, ProbeValue};
+pub use replay::{FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, replay_recording};
+pub use report::{AssertionOutcome, FailureBundle, RunStatus, TestReport};
+pub use scenario::{
+    Capabilities, Expectation, FramePlan, HarnessError, InputChannel, Need, ProductId, Scenario, ScenarioId, ScenarioSpec, TestMode, Tolerance,
+};
+pub use schedule::{
+    GameCatalogEntry, QueueClass, ScheduleConfig, ScheduleOutcome, TaskResult, TaskSpec, WorkerLauncher, queue_class, run_schedule,
+    select_affected,
+};
+
+pub use driver::run_scenario;

@@ -1,0 +1,42 @@
+# sparkle-harness
+
+`sparkle` 无头测试、观察、回放、调试、报告与多游戏调度库。定位是「实验层」：执行、唯一时钟、步数、追帧上限、相位顺序、脚本调度与退出语义归 `sparkle-runtime`，本 crate 只管理虚拟时间组织、输入、断言、证据与失败包。
+
+## 合同
+
+- 执行路径：`HeadlessDriver` 只经 `Runtime::begin_frame` / `Runtime::run_next_phase` 推进，不创建窗口、不初始化 GPU、不实现第二套 ECS 或时钟。
+- 相位顺序：逻辑步内为 `Input -> Systems -> ScriptEvents -> CommandCommit`，视觉帧末为 `FrameEnd -> DrawPrepare`。零步帧仍执行 `FrameEnd` 与 `DrawPrepare`。
+- 输入：按键、指针、轴与产品命令按逻辑步（1 起始）在 `Systems` 之前交付；原始输入与产品命令不得混用；输入恰好交付一次。
+- 观测：`Inspectors` 把稳定字段名映射到从权威 `World` 读取的类型化 `ProbeValue`；每个相位记录一条观测，进入有界环形缓冲并统计丢弃数。
+- 断言：按步提交后字段、结束时字段、退出码与无运行失败四类；失败给出按步、相位、字段的首次差异与失败现场包。
+- 回放：录制实际交付输入与逐相位观测，新运行时回放后线性扫描首次差异，不对非单调差异二分。
+- 调试：在安全点（相位边界）暂停，支持步、相位、脚本事件、字段变化与脚本错误断点，单步推进一个逻辑步，恢复不重复交付输入。
+- 报告：`passed`、`assertion_failed`、`crashed`、`timed_out`、`blocked`、`unsupported`、`skipped`、`cancelled` 互斥，输出紧凑 JSON。
+- 能力边界：当前支持的执行模式为 `sim` 与 `frame`。`audio`、`offscreen`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。
+
+## 模块
+
+- `scenario`：产品与用例身份、测试模式、能力声明、帧计划、输入通道与期望。
+- `driver`：无头驱动、相位推进、观测采集、场景报告入口。
+- `observe`：类型化探针值、探针集合与相位观测记录。
+- `replay`：录制、回放与首次差异。
+- `debug`：断点、单步与只读检查。
+- `report`：结论状态、断言结果、失败现场包与 JSON 输出。
+- `schedule`：依赖顺序、有界队列槽位、独立子进程隔离、超时终止、失败现场保存与汇总报告。
+
+## 调度
+
+`run_schedule` 通过 `WorkerLauncher` 为每个任务构造独立子进程命令。CPU 无头队列默认 4 槽，离屏 GPU 队列每设备 1 槽，实机专项队列默认 0 槽（不启动窗口）。单个任务崩溃或超时由调度器回收并合成结构化报告，不影响其他任务。成功任务只保留摘要并清理临时报告，失败任务把报告保存在工作目录的 `failures/` 下。
+
+任务可声明前置依赖；前置未通过时下游显式 `skipped`。`select_affected` 按共享组件筛选受影响游戏，共享运行时变更时返回全量任务。
+
+`src/bin/sparkle-harness-worker.rs` 是调度器测试与消费方使用的内部 worker 入口，不是独立用户程序。正式用户入口仍为 `spark` 命令及其子命令。
+
+## 验证
+
+```text
+cargo test -p sparkle-runtime -p sparkle-harness --locked
+```
+
+- `sparkle-runtime`：输入步数与沿计数、30/60/144 Hz 组织下权威结果一致、零步帧、一帧多步、追帧丢弃、同刻按放、混用拒绝、脚本事件、退出与相位记录。
+- `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、录制回放首次差异、各类断点与单步、依赖与槽位、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。
