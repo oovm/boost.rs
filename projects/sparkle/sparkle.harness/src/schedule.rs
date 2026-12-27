@@ -14,6 +14,7 @@ use std::{
 
 use crate::{
     json,
+    protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest},
     report::RunStatus,
     scenario::{HarnessError, TestMode},
 };
@@ -103,12 +104,29 @@ pub struct TaskSpec {
     pub timeout_ms: u64,
     /// 前置任务 ID；前置任务未通过时本任务显式跳过。
     pub depends_on: Vec<String>,
+    /// 产品构建身份，随协议请求交给 worker 校验。
+    pub build: String,
+    /// worker 协议版本；与当前协议不一致时在建会话前拒绝为 `unsupported`。
+    pub protocol_version: u32,
+    /// 用例前置输入要求，随协议请求交给 worker；缺失时由用例报告 `blocked`。
+    pub requires: Vec<String>,
 }
 
 impl TaskSpec {
-    /// 构造默认 30 秒超时、无依赖的任务。
+    /// 构造默认 30 秒超时、无依赖、当前协议版本的任务。
     pub fn new(id: impl Into<String>, product: impl Into<String>, case: impl Into<String>, mode: TestMode) -> Self {
-        Self { id: id.into(), product: product.into(), case: case.into(), mode, seed: 0, timeout_ms: 30_000, depends_on: Vec::new() }
+        Self {
+            id: id.into(),
+            product: product.into(),
+            case: case.into(),
+            mode,
+            seed: 0,
+            timeout_ms: 30_000,
+            depends_on: Vec::new(),
+            build: "local".to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            requires: Vec::new(),
+        }
     }
 
     /// 所属队列。
@@ -119,10 +137,11 @@ impl TaskSpec {
 
 /// worker 启动器：为任务构造独立子进程命令。
 ///
-/// 调度器会强制 stdout/stderr 重定向为空并负责 `spawn`、超时杀死与回收。
+/// 调度器会先写入版本化请求文件 `request_path`，强制 stdout/stderr 重定向为空，
+/// 并负责 `spawn`、超时杀死与回收。worker 从请求读取 `report_path` 并校验协议。
 pub trait WorkerLauncher: Send + Sync {
-    /// 构造子进程命令；报告应写入 `report_path`。
-    fn command(&self, task: &TaskSpec, report_path: &Path) -> Command;
+    /// 构造子进程命令；请求文件位于 `request_path`，报告应写入 `report_path`。
+    fn command(&self, task: &TaskSpec, request_path: &Path, report_path: &Path) -> Command;
 }
 
 /// 单个任务的调度结果。
@@ -327,10 +346,13 @@ pub fn run_schedule(
     }
     let reports_dir = work_dir.join("reports");
     let failures_dir = work_dir.join("failures");
+    let requests_dir = work_dir.join("requests");
     fs::create_dir_all(&reports_dir)
         .map_err(|err| HarnessError::Scenario(format!("cannot create reports dir {}: {err}", reports_dir.display())))?;
     fs::create_dir_all(&failures_dir)
         .map_err(|err| HarnessError::Scenario(format!("cannot create failures dir {}: {err}", failures_dir.display())))?;
+    fs::create_dir_all(&requests_dir)
+        .map_err(|err| HarnessError::Scenario(format!("cannot create requests dir {}: {err}", requests_dir.display())))?;
 
     let total = tasks.len();
     let mut results: Vec<Option<TaskResult>> = vec![None; total];
@@ -389,6 +411,23 @@ pub fn run_schedule(
                     progressed = true;
                     continue;
                 }
+                if task.protocol_version != PROTOCOL_VERSION {
+                    let mut artifacts = failure_artifacts;
+                    results[index] = Some(synthetic_result(
+                        task,
+                        RunStatus::Unsupported,
+                        &format!("worker protocol version {} is incompatible with supported version {PROTOCOL_VERSION}", task.protocol_version),
+                        &failures_dir,
+                        &mut artifacts,
+                        &mut missing_worker_reports,
+                        now_ms,
+                        now_ms,
+                        None,
+                    ));
+                    failure_artifacts = artifacts;
+                    progressed = true;
+                    continue;
+                }
                 let class = task.queue_class();
                 let limit = config.slots_for(class);
                 if limit == 0 {
@@ -413,7 +452,23 @@ pub fn run_schedule(
                     continue;
                 }
                 let report_path = reports_dir.join(format!("{:03}-{}.json", index, sanitize(&task.id)));
-                let mut command = launcher.command(task, &report_path);
+                let request_path = requests_dir.join(format!("{:03}-{}.json", index, sanitize(&task.id)));
+                let request = WorkerRequest {
+                    schema: PROTOCOL_SCHEMA.to_string(),
+                    protocol_version: PROTOCOL_VERSION,
+                    task_id: task.id.clone(),
+                    product: task.product.clone(),
+                    build: task.build.clone(),
+                    case: task.case.clone(),
+                    mode: task.mode,
+                    seed: task.seed,
+                    timeout_ms: task.timeout_ms,
+                    requires: task.requires.clone(),
+                    report_path: report_path.display().to_string(),
+                };
+                fs::write(&request_path, request.to_json())
+                    .map_err(|err| HarnessError::Scenario(format!("cannot write request {}: {err}", request_path.display())))?;
+                let mut command = launcher.command(task, &request_path, &report_path);
                 command.stdout(Stdio::null()).stderr(Stdio::null());
                 match command.spawn() {
                     Ok(child) => {

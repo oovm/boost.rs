@@ -67,8 +67,17 @@ fn assertion_failure_carries_first_diff_timeline_and_rerun_command() {
     assert_eq!(failure.last_phase, Some(Phase::DrawPrepare));
     assert!(!failure.timeline_tail.is_empty());
     assert_eq!(failure.rerun_command, "spark test --game counter --case assertion-failure --seed 77 --mode sim");
+    assert_eq!(failure.spec, scenario.spec, "failure bundle carries the full scenario spec");
+    assert_eq!(failure.inputs.len(), 2, "failure bundle carries delivered inputs for replay");
+    assert_eq!(failure.inputs[0].step, 10);
+    assert_eq!(failure.inputs[1].step, 13);
+    let restored = ScenarioSpec::from_json(&failure.spec.to_json()).expect("spec round trip");
+    assert_eq!(restored, scenario.spec);
     assert!(report.summary().contains("assertion_failed counter/assertion-failure"));
     let json = report.to_json();
+    assert!(json.contains("\"schema\":\"sparkle.harness.report/v1\""), "{json}");
+    assert!(json.contains("\"spec\":{\"product\":\"counter\""), "{json}");
+    assert!(json.contains("\"inputs\":[{\"step\":10"), "{json}");
     assert!(json.contains("\"status\":\"assertion_failed\""), "{json}");
     assert!(json.contains("\"field\":\"pressed_edges\""), "{json}");
     assert!(json.contains("\"step\":11"), "{json}");
