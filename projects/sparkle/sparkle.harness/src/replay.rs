@@ -6,9 +6,10 @@ use sparkle_runtime::{InputEventKind, Phase};
 
 use crate::{
     driver::{HeadlessDriver, blocked_report, execute_plan, report_with_first_diff},
+    json,
     observe::{Observation, ProbeValue},
     report::TestReport,
-    scenario::{HarnessError, Scenario, ScenarioSpec},
+    scenario::{HarnessError, Scenario, ScenarioSpec, input_kind_from_value},
 };
 
 /// 录制的一条输入。
@@ -235,6 +236,54 @@ pub fn export_recording(driver: &HeadlessDriver, spec: &ScenarioSpec) -> Session
         events: driver.runtime().delivered_inputs().iter().map(|e| RecordedInput { step: e.step, seq: e.seq, kind: e.kind.clone() }).collect(),
         observations: driver.observations().iter().cloned().collect(),
     }
+}
+
+/// 从失败报告 JSON 恢复会话录制（规格、实际交付输入与逐相位观测）。
+///
+/// 报告必须含非空失败现场包；缺字段或字段类型不符时返回 [`HarnessError::InvalidSpec`]。
+pub fn recording_from_report_json(report_json: &str) -> Result<SessionRecording, HarnessError> {
+    let value = json::parse(report_json).map_err(|err| HarnessError::InvalidSpec(format!("invalid report JSON: {err}")))?;
+    let failure = value
+        .get("failure")
+        .filter(|failure| !failure.is_null())
+        .ok_or_else(|| HarnessError::InvalidSpec("report has no failure bundle to replay".to_string()))?;
+    let spec_value = failure.get("spec").ok_or_else(|| HarnessError::InvalidSpec("failure bundle has no scenario spec".to_string()))?;
+    let spec = ScenarioSpec::from_value(spec_value)?;
+    let inputs_value = failure
+        .get("inputs")
+        .and_then(json::Value::as_array)
+        .ok_or_else(|| HarnessError::InvalidSpec("failure bundle `inputs` must be an array".to_string()))?;
+    let mut events = Vec::with_capacity(inputs_value.len());
+    for input in inputs_value {
+        let step = input
+            .get("step")
+            .and_then(json::Value::as_u64)
+            .ok_or_else(|| HarnessError::InvalidSpec("failure input `step` must be an unsigned integer".to_string()))?;
+        let seq = input
+            .get("seq")
+            .and_then(json::Value::as_u64)
+            .ok_or_else(|| HarnessError::InvalidSpec("failure input `seq` must be an unsigned integer".to_string()))?;
+        let kind_value = input.get("kind").ok_or_else(|| HarnessError::InvalidSpec("failure input `kind` missing".to_string()))?;
+        events.push(RecordedInput { step, seq, kind: input_kind_from_value(kind_value)? });
+    }
+    let observations_value = failure
+        .get("observations")
+        .and_then(json::Value::as_array)
+        .ok_or_else(|| HarnessError::InvalidSpec("failure bundle `observations` must be an array".to_string()))?;
+    let mut observations = Vec::with_capacity(observations_value.len());
+    for item in observations_value {
+        observations
+            .push(Observation::from_value(item).map_err(|err| HarnessError::InvalidSpec(format!("invalid failure observation: {err}")))?);
+    }
+    Ok(SessionRecording { spec, events, observations })
+}
+
+/// 用新会话重放失败报告并对照其录制观测扫描首次差异。
+///
+/// 当前场景的产品或用例身份与报告不一致时由 [`replay_recording`] 返回 `blocked`，不尝试回放。
+pub fn replay_from_report_json(scenario: &dyn Scenario, report_json: &str) -> Result<ReplayOutcome, HarnessError> {
+    let recording = recording_from_report_json(report_json)?;
+    Ok(replay_recording(scenario, &recording))
 }
 
 /// 用同一份输入在新的运行时里回放，并扫描与录制的首次差异。

@@ -18,11 +18,14 @@ pub mod schedule;
 mod json;
 
 pub use catalog::{CATALOG_SCHEMA, CURRENT_PROTOCOL_VERSION, CaseManifest, Catalog, CatalogLauncher, PlanRequest, ProductManifest, task_id};
-pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView};
+pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView, debug_session_from_report};
 pub use driver::{HeadlessDriver, PlanExecution};
 pub use observe::{Inspectors, Observation, ProbeValue};
 pub use protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest};
-pub use replay::{FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, replay_recording};
+pub use replay::{
+    FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, recording_from_report_json,
+    replay_from_report_json, replay_recording,
+};
 pub use report::{AssertionOutcome, FailureBundle, RunStatus, TestReport};
 pub use scenario::{
     Capabilities, Expectation, FramePlan, HarnessError, InputChannel, Need, ProductId, Scenario, ScenarioId, ScenarioSpec, TestMode, Tolerance,
