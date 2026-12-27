@@ -14,6 +14,7 @@ pub mod replay;
 pub mod report;
 pub mod scenario;
 pub mod schedule;
+pub mod window;
 
 mod json;
 
@@ -34,5 +35,6 @@ pub use schedule::{
     GameCatalogEntry, QueueClass, ScheduleConfig, ScheduleOutcome, TaskResult, TaskSpec, WorkerLauncher, queue_class, run_schedule,
     select_affected,
 };
+pub use window::{WindowEvent, WindowEventKind, WindowObserver};
 
 pub use driver::run_scenario;

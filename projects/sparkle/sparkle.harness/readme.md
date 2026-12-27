@@ -16,6 +16,7 @@
 - 能力边界：当前支持的执行模式为 `sim` 与 `frame`。`audio`、`offscreen`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。
 - 清单：`Catalog` 读取 `sparkle.harness.catalog/v1` 产品清单，只导入清单不导入产品库；校验重复身份、空套件、未声明模式与未知依赖，默认只规划无设备批处理模式。
 - 协议：调度器为每个任务写 `sparkle.harness.protocol/v1` 请求文件，worker 以 `--request <path>` 接收并先校验协议版本。版本不兼容的任务在启动子进程前直接报告 `unsupported`。用例可声明 `env:` 或 `file:` 前置输入，缺失时报告 `blocked`。
+- 零窗口外部观测：Windows 上 `WindowObserver` 在独立线程安装进程外 WinEvent 钩子，按进程树过滤并记录创建、显示、隐藏与销毁事件，覆盖隐藏、瞬时与子进程窗口；其他平台明确返回 `unsupported`，不把进程自报计数当作零窗口证明。
 
 ## 模块
 
@@ -28,6 +29,7 @@
 - `schedule`：依赖顺序、有界队列槽位、独立子进程隔离、超时终止、失败现场保存与汇总报告。
 - `catalog`：产品清单解析、校验、任务展开与按清单启动 worker。
 - `protocol`：版本化 worker 请求的序列化、解析与兼容性校验。
+- `window`：Windows 进程树外窗口事件观察器，以及非 Windows 的显式不支持返回。
 
 ## 调度
 
@@ -45,3 +47,4 @@ cargo test -p sparkle-runtime -p sparkle-harness --locked
 
 - `sparkle-runtime`：输入步数与沿计数、30/60/144 Hz 组织下权威结果一致、零步帧、一帧多步、追帧丢弃、同刻按放、混用拒绝、脚本事件、退出与相位记录。
 - `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、失败包内嵌可复跑规格、输入与观测并支持重放和断点调试恢复、录制回放首次差异、各类断点与单步、依赖与槽位、清单校验与协议版本拒绝、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。
+- 窗口外部观测（Windows）：隐藏、可见、短时窗口与 PowerShell 子进程窗口均由进程外观察器记录；非 Windows 返回不支持。
