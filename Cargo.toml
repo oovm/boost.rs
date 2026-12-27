@@ -600,6 +600,8 @@ members = [
     "projects/searcher/searcher.rank",
     "projects/searcher/searcher.store",
     "projects/searcher/searcher.types",
+    "projects/sparkle/sparkle.ecs",
+    "projects/sparkle/sparkle.types",
     "projects/template/template",
     "projects/template/template.framework",
     "projects/template/template.framework.doki",
@@ -976,6 +978,8 @@ searcher-rank = { path = "projects/searcher/searcher.rank" }
 searcher-store = { path = "projects/searcher/searcher.store" }
 searcher-types = { path = "projects/searcher/searcher.types" }
 
+sparkle-ecs = { path = "projects/sparkle/sparkle.ecs" }
+sparkle-types = { path = "projects/sparkle/sparkle.types" }
 template = { path = "projects/template/template" }
 template-framework = { path = "projects/template/template.framework" }
 template-input-dejavu = { path = "projects/template/template.input.dejavu" }
