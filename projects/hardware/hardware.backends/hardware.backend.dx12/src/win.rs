@@ -167,6 +167,8 @@ impl Dx12Backend {
 /// DirectX 12 backend with device-resident buffers and compute dispatch.
 pub struct Dx12Backend {
     adapter_name: String,
+    /// Description of the DXGI adapter this device was opened on.
+    adapter_info: AdapterInfo,
     preview_pipelines: BTreeMap<u32, preview::Pipelines>,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -307,6 +309,11 @@ impl Dx12Backend {
         Self::open(true)
     }
 
+    /// DXGI description of the adapter this device was opened on.
+    pub fn adapter_info(&self) -> &AdapterInfo {
+        &self.adapter_info
+    }
+
     /// Why the driver took the device away, as a raw status code.
     ///
     /// A long render that loses its device reports the reason here; a caller
@@ -330,6 +337,13 @@ impl Dx12Backend {
             let description = adapter.GetDesc1().map_err(dx_err)?;
             let length = description.Description.iter().position(|&v| v == 0).unwrap_or(description.Description.len());
             let adapter_name = String::from_utf16_lossy(&description.Description[..length]);
+            let adapter_info = AdapterInfo {
+                software: classify_software(description.VendorId, description.Flags, &adapter_name),
+                name: adapter_name.clone(),
+                vendor_id: description.VendorId,
+                device_id: description.DeviceId,
+                dedicated_memory: description.DedicatedVideoMemory as u64,
+            };
             let mut device: Option<ID3D12Device> = None;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_1, &mut device)
                 .or_else(|_| D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device))
@@ -358,6 +372,7 @@ impl Dx12Backend {
 
             Ok(Self {
                 adapter_name,
+                adapter_info,
                 preview_pipelines: BTreeMap::new(),
                 device,
                 queue,

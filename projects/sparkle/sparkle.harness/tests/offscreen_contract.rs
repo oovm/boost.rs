@@ -62,6 +62,81 @@ impl Scenario for OffscreenScenario {
     }
 }
 
+struct SyntheticRenderer {
+    device: &'static str,
+    frame_device: &'static str,
+    frame: OffscreenFrame,
+    submit_seq: u64,
+    readback_seq: u64,
+    bump: bool,
+}
+
+impl SyntheticRenderer {
+    fn new(width: u32, height: u32, fill: [u8; 4], bump: bool) -> Self {
+        let pixels = fill.iter().copied().cycle().take((width * height * 4) as usize).collect();
+        Self {
+            device: "synthetic-gpu",
+            frame_device: "synthetic-gpu",
+            frame: OffscreenFrame::new(width, height, pixels).expect("synthetic frame"),
+            submit_seq: 0,
+            readback_seq: 0,
+            bump,
+        }
+    }
+}
+
+impl OffscreenRenderer for SyntheticRenderer {
+    fn backend_name(&self) -> &'static str {
+        "synthetic-test-backend"
+    }
+
+    fn device_identity(&self) -> &str {
+        self.device
+    }
+
+    fn render(&mut self, _scene: &OffscreenScene) -> Result<OffscreenFrame, OffscreenError> {
+        if self.bump {
+            self.submit_seq += 1;
+            self.readback_seq += 1;
+        }
+        Ok(self.frame.clone().with_trace(self.frame_device, self.submit_seq, self.readback_seq))
+    }
+}
+
+#[test]
+fn rejected_frame_contracts_fail_run_instead_of_passing() {
+    let scenario = OffscreenScenario::new(16, 16, 1);
+
+    let mut transparent = SyntheticRenderer::new(16, 16, [0, 0, 0, 0], true);
+    let run = run_offscreen_scenario(&scenario, &mut transparent, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("rejected blank frame")), "{:?}", run.status);
+
+    let mut black = SyntheticRenderer::new(16, 16, [0, 0, 0, 255], true);
+    let run = run_offscreen_scenario(&scenario, &mut black, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("rejected blank frame")), "{:?}", run.status);
+
+    let mut wrong_size = SyntheticRenderer::new(8, 8, [255, 0, 0, 255], true);
+    let run = run_offscreen_scenario(&scenario, &mut wrong_size, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("size mismatch")), "{:?}", run.status);
+
+    let mut wrong_device = SyntheticRenderer::new(16, 16, [255, 0, 0, 255], true);
+    wrong_device.frame_device = "other-gpu";
+    let run = run_offscreen_scenario(&scenario, &mut wrong_device, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("device identity")), "{:?}", run.status);
+
+    let mut untraced = SyntheticRenderer::new(16, 16, [255, 0, 0, 255], false);
+    let run = run_offscreen_scenario(&scenario, &mut untraced, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("readback trace")), "{:?}", run.status);
+
+    let stale_scenario = OffscreenScenario::new(16, 16, 2);
+    let mut stale = SyntheticRenderer::new(16, 16, [255, 0, 0, 255], false);
+    stale.submit_seq = 1;
+    stale.readback_seq = 1;
+    let run = run_offscreen_scenario(&stale_scenario, &mut stale, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref m) if m.contains("stale frame")), "{:?}", run.status);
+    assert_eq!(run.frames.len(), 1, "second reuse must not be recorded");
+}
+
 struct FailingRenderer;
 
 impl OffscreenRenderer for FailingRenderer {
@@ -148,10 +223,14 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
     assert_eq!(run.frames_run, 2);
     assert_eq!(run.frames.len(), 2);
     assert_eq!(run.committed_steps, 2);
+    assert!(!run.device.is_empty(), "device identity must be reported");
     assert_ne!(run.frames[0].digest, run.frames[1].digest, "second frame must not reuse first frame pixels");
     for (index, record) in run.frames.iter().enumerate() {
         assert_eq!(record.frame, index as u64 + 1);
         assert_eq!(record.committed_step, index as u64 + 1);
+        assert_eq!(record.device, run.device);
+        assert_eq!(record.submit_seq, index as u64 + 1);
+        assert_eq!(record.readback_seq, index as u64 + 1);
         assert_eq!((record.width, record.height), (127, 73));
         assert!(record.visible_pixels > 0);
         let path = record.png_path.clone().expect("png path");
@@ -168,6 +247,11 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
         .expect("second direct frame");
     assert_eq!(first.pixels.len(), 127 * 73 * 4);
     assert_eq!(second.pixels.len(), 127 * 73 * 4);
+    assert_eq!(first.device, run.device);
+    assert_eq!(first.submit_seq, 3);
+    assert_eq!(first.readback_seq, 3);
+    assert_eq!(second.submit_seq, 4);
+    assert_eq!(second.readback_seq, 4);
     assert_eq!(first.pixel_at(10, 36), Some([255, 0, 0, 255]));
     assert_eq!(first.pixel_at(126, 72), Some([0, 0, 0, 0]));
     assert_eq!(second.pixel_at(10, 36), Some([0, 0, 255, 255]));
@@ -207,6 +291,9 @@ fn cli_offscreen_writes_png_frames_through_library_entry() {
     assert_eq!(outcome.exit_code, 0, "{}", outcome.output);
     assert!(outcome.output.contains("\"schema\":\"sparkle.harness.offscreen/v1\""), "{}", outcome.output);
     assert!(outcome.output.contains("\"frames_run\":1"), "{}", outcome.output);
+    assert!(outcome.output.contains("\"device\":\"") || outcome.output.contains("\"device\":\""), "{}", outcome.output);
+    assert!(outcome.output.contains("\"submit_seq\":1"), "{}", outcome.output);
+    assert!(outcome.output.contains("\"readback_seq\":1"), "{}", outcome.output);
     assert!(dir.join("frame-0001.png").exists(), "cli must write png artifact");
     std::fs::remove_dir_all(&dir).ok();
 }

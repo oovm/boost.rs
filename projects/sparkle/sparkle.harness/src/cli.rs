@@ -418,9 +418,12 @@ fn offscreen_run_json(run: &crate::offscreen::OffscreenRun) -> String {
         .iter()
         .map(|frame| {
             format!(
-                "{{\"frame\":{},\"committed_step\":{},\"width\":{},\"height\":{},\"digest\":{},\"visible_pixels\":{},\"opaque_black_pixels\":{}}}",
+                "{{\"frame\":{},\"committed_step\":{},\"device\":{},\"submit_seq\":{},\"readback_seq\":{},\"width\":{},\"height\":{},\"digest\":{},\"visible_pixels\":{},\"opaque_black_pixels\":{}}}",
                 frame.frame,
                 frame.committed_step,
+                json::escape(&frame.device),
+                frame.submit_seq,
+                frame.readback_seq,
                 frame.width,
                 frame.height,
                 frame.digest,
@@ -431,9 +434,10 @@ fn offscreen_run_json(run: &crate::offscreen::OffscreenRun) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"schema\":\"sparkle.harness.offscreen/v1\",\"status\":{},\"backend\":{},\"frames_run\":{},\"committed_steps\":{},\"frames\":[{}]}}",
+        "{{\"schema\":\"sparkle.harness.offscreen/v1\",\"status\":{},\"backend\":{},\"device\":{},\"frames_run\":{},\"committed_steps\":{},\"frames\":[{}]}}",
         json::escape(&status),
         json::escape(run.backend),
+        json::escape(&run.device),
         run.frames_run,
         run.committed_steps,
         frames
@@ -447,8 +451,8 @@ fn offscreen_run_summary(run: &crate::offscreen::OffscreenRun) -> String {
         crate::offscreen::OffscreenStatus::Unsupported(message) => format!("unsupported: {message}"),
     };
     format!(
-        "offscreen {status} backend={} frames={} committed_steps={}",
-        run.backend, run.frames_run, run.committed_steps
+        "offscreen {status} backend={} device={} frames={} committed_steps={}",
+        run.backend, run.device, run.frames_run, run.committed_steps
     )
 }
 

@@ -104,6 +104,8 @@ pub enum OffscreenError {
         /// 实际字节数。
         actual: usize,
     },
+    /// 读回帧未满足设备身份、尺寸、新鲜度或非空画面契约。
+    FrameRejected(String),
     /// 等待 GPU 读回超时。
     Timeout(String),
     /// PNG 写出失败。
@@ -119,6 +121,7 @@ impl fmt::Display for OffscreenError {
             Self::Device(reason) => write!(f, "offscreen device error: {reason}"),
             Self::Readback(reason) => write!(f, "offscreen readback error: {reason}"),
             Self::SizeMismatch { expected, actual } => write!(f, "offscreen readback size mismatch: expected {expected}, got {actual}"),
+            Self::FrameRejected(reason) => write!(f, "offscreen frame rejected: {reason}"),
             Self::Timeout(reason) => write!(f, "offscreen readback timeout: {reason}"),
             Self::Io(reason) => write!(f, "offscreen artifact io error: {reason}"),
         }
@@ -136,6 +139,12 @@ pub struct OffscreenFrame {
     pub height: u32,
     /// 紧致排列的 RGBA8 像素，长度为 `width * height * 4`。
     pub pixels: Vec<u8>,
+    /// 产生该帧的 GPU 设备身份（DXGI 适配器名）。
+    pub device: String,
+    /// GPU 提交序号；每次实际提交递增。
+    pub submit_seq: u64,
+    /// 读回序号；成功读回并与提交序号配对后递增。
+    pub readback_seq: u64,
 }
 
 impl OffscreenFrame {
@@ -151,7 +160,15 @@ impl OffscreenFrame {
         if pixels.len() != expected {
             return Err(OffscreenError::SizeMismatch { expected, actual: pixels.len() });
         }
-        Ok(Self { width, height, pixels })
+        Ok(Self { width, height, pixels, device: String::new(), submit_seq: 0, readback_seq: 0 })
+    }
+
+    /// 绑定设备身份与提交/读回序号。
+    pub fn with_trace(mut self, device: impl Into<String>, submit_seq: u64, readback_seq: u64) -> Self {
+        self.device = device.into();
+        self.submit_seq = submit_seq;
+        self.readback_seq = readback_seq;
+        self
     }
 
     /// 读取指定像素；越界返回 `None`。
@@ -198,6 +215,11 @@ pub trait OffscreenRenderer {
     /// 后端稳定名称。
     fn backend_name(&self) -> &'static str;
 
+    /// 当前渲染设备的稳定身份；缺失时运行会被拒绝。
+    fn device_identity(&self) -> &str {
+        ""
+    }
+
     /// 渲染一帧并同步读回 RGBA8 像素。
     fn render(&mut self, scene: &OffscreenScene) -> Result<OffscreenFrame, OffscreenError>;
 }
@@ -206,6 +228,9 @@ pub trait OffscreenRenderer {
 /// Boost DX12 无窗口离屏后端。
 pub struct Dx12OffscreenRenderer {
     backend: hardware_backend_dx12::Dx12Backend,
+    device: String,
+    submits: u64,
+    readbacks: u64,
 }
 
 #[cfg(feature = "dx12")]
@@ -213,9 +238,18 @@ impl Dx12OffscreenRenderer {
     /// 创建设备；不创建窗口或交换链。
     pub fn new() -> Result<Self, OffscreenError> {
         match hardware_backend_dx12::Dx12Backend::new() {
-            Ok(backend) => Ok(Self { backend }),
+            Ok(backend) => {
+                let device = backend.adapter_info().name.clone();
+                let device = if device.is_empty() { "dx12-adapter".to_string() } else { device };
+                Ok(Self { backend, device, submits: 0, readbacks: 0 })
+            }
             Err(error) => Err(OffscreenError::NoAdapter(error.to_string())),
         }
+    }
+
+    /// 打开设备时记录的 DXGI 适配器描述。
+    pub fn adapter_info(&self) -> &hardware_backend_dx12::AdapterInfo {
+        self.backend.adapter_info()
     }
 }
 
@@ -225,15 +259,23 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         "hardware-backend-dx12"
     }
 
+    fn device_identity(&self) -> &str {
+        &self.device
+    }
+
     fn render(&mut self, scene: &OffscreenScene) -> Result<OffscreenFrame, OffscreenError> {
         scene.validate()?;
+        self.submits += 1;
+        let submit_seq = self.submits;
         let vertices: Vec<hardware_backend_dx12::Vertex> =
             scene.vertices.iter().map(|v| hardware_backend_dx12::Vertex { position: v.position, color: v.color }).collect();
         let pixels = self
             .backend
             .draw_vertex_buffer(&vertices, scene.width, scene.height)
             .map_err(|error| OffscreenError::Readback(error.to_string()))?;
-        OffscreenFrame::new(scene.width, scene.height, pixels)
+        self.readbacks += 1;
+        let readback_seq = self.readbacks;
+        Ok(OffscreenFrame::new(scene.width, scene.height, pixels)?.with_trace(self.device.clone(), submit_seq, readback_seq))
     }
 }
 
@@ -244,6 +286,12 @@ pub struct OffscreenRecord {
     pub frame: u64,
     /// 该帧完成后的已提交逻辑步数。
     pub committed_step: u64,
+    /// 产生该帧的 GPU 设备身份。
+    pub device: String,
+    /// GPU 提交序号。
+    pub submit_seq: u64,
+    /// GPU 读回序号。
+    pub readback_seq: u64,
     /// 目标宽度。
     pub width: u32,
     /// 目标高度。
@@ -282,6 +330,8 @@ pub struct OffscreenRun {
     pub committed_steps: u64,
     /// 实际渲染后端名称。
     pub backend: &'static str,
+    /// 实际渲染设备身份。
+    pub device: String,
 }
 
 impl OffscreenRun {
@@ -332,6 +382,7 @@ pub fn run_offscreen_scenario(
     let mut frames = Vec::new();
     let mut failure: Option<String> = None;
     let mut frames_run = 0u64;
+    let mut last_readback = 0u64;
 
     for dt in dts {
         if !driver.runtime().is_running() {
@@ -350,7 +401,7 @@ pub fn run_offscreen_scenario(
                 Ok(Advance::Phase { .. }) => {}
                 Ok(Advance::FrameComplete { .. }) => {
                     frames_run += 1;
-                    match capture_frame(scenario, renderer, png_dir, frames_run, &driver) {
+                    match capture_frame(scenario, renderer, png_dir, frames_run, &driver, &mut last_readback) {
                         Ok(record) => frames.push(record),
                         Err(error) => {
                             failure = Some(error);
@@ -389,6 +440,7 @@ pub fn run_offscreen_scenario(
         frames_run,
         committed_steps: counters.steps_committed,
         backend: renderer.backend_name(),
+        device: renderer.device_identity().to_string(),
     })
 }
 
@@ -398,6 +450,7 @@ fn capture_frame(
     png_dir: Option<&Path>,
     frame: u64,
     driver: &HeadlessDriver,
+    last_readback: &mut u64,
 ) -> Result<OffscreenRecord, String> {
     let scene = scenario
         .offscreen_scene(frame)
@@ -405,6 +458,45 @@ fn capture_frame(
         .ok_or_else(|| format!("frame {frame}: scenario returned no offscreen scene"))?;
     scene.validate().map_err(|error| format!("frame {frame}: {error}"))?;
     let rendered = renderer.render(&scene).map_err(|error| format!("frame {frame}: {error}"))?;
+    if rendered.width != scene.width || rendered.height != scene.height {
+        return Err(format!(
+            "frame {frame}: rejected size mismatch: readback {}x{}, scene {}x{}",
+            rendered.width, rendered.height, scene.width, scene.height
+        ));
+    }
+    let expected_device = renderer.device_identity();
+    if expected_device.is_empty() || rendered.device.is_empty() || rendered.device != expected_device {
+        return Err(format!(
+            "frame {frame}: rejected device identity: frame `{}`, renderer `{}`",
+            rendered.device, expected_device
+        ));
+    }
+    if rendered.submit_seq == 0 || rendered.readback_seq != rendered.submit_seq {
+        return Err(format!(
+            "frame {frame}: rejected readback trace: submit_seq {}, readback_seq {}",
+            rendered.submit_seq, rendered.readback_seq
+        ));
+    }
+    if *last_readback > 0 && rendered.submit_seq != *last_readback + 1 {
+        return Err(format!(
+            "frame {frame}: rejected stale frame: submit_seq {} after readback {}",
+            rendered.submit_seq, *last_readback
+        ));
+    }
+    let total_pixels = (rendered.width as usize) * (rendered.height as usize);
+    let visible_pixels = rendered.visible_pixel_count();
+    let opaque_black_pixels = rendered.opaque_black_pixel_count();
+    if visible_pixels == 0 {
+        return Err(format!(
+            "frame {frame}: rejected blank frame: all {total_pixels} pixels are transparent"
+        ));
+    }
+    if opaque_black_pixels == total_pixels {
+        return Err(format!(
+            "frame {frame}: rejected blank frame: all {total_pixels} pixels are opaque black"
+        ));
+    }
+    *last_readback = rendered.readback_seq;
     let png_path = if let Some(dir) = png_dir {
         let path = dir.join(format!("frame-{frame:04}.png"));
         rendered.write_png(&path).map_err(|error| format!("frame {frame}: {error}"))?;
@@ -416,11 +508,14 @@ fn capture_frame(
     Ok(OffscreenRecord {
         frame,
         committed_step: driver.runtime().counters().steps_committed,
+        device: rendered.device.clone(),
+        submit_seq: rendered.submit_seq,
+        readback_seq: rendered.readback_seq,
         width: rendered.width,
         height: rendered.height,
         digest: rendered.digest(),
-        visible_pixels: rendered.visible_pixel_count(),
-        opaque_black_pixels: rendered.opaque_black_pixel_count(),
+        visible_pixels,
+        opaque_black_pixels,
         png_path,
     })
 }

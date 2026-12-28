@@ -33,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::Path::new(&dir).join("sparkle-offscreen-1280x720.png");
     frame.write_png(&path)?;
     println!(
-        "{{\"schema\":\"sparkle.harness.offscreen/v1\",\"backend\":\"hardware-backend-dx12\",\"width\":{},\"height\":{},\"bytes\":{},\"visible_pixels\":{},\"opaque_black_pixels\":{},\"digest\":\"{:016x}\",\"png\":\"{}\"}}",
+        "{{\"schema\":\"sparkle.harness.offscreen/v1\",\"backend\":\"hardware-backend-dx12\",\"device\":\"{}\",\"submit_seq\":{},\"readback_seq\":{},\"width\":{},\"height\":{},\"bytes\":{},\"visible_pixels\":{},\"opaque_black_pixels\":{},\"digest\":\"{:016x}\",\"png\":\"{}\"}}",
+        frame.device.replace('\\', "\\\\").replace('"', "\\\""),
+        frame.submit_seq,
+        frame.readback_seq,
         frame.width,
         frame.height,
         frame.pixels.len(),

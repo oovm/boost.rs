@@ -33,6 +33,18 @@ impl Dx12Backend {
         Err(unsupported())
     }
 
+    /// No adapter exists off Windows; report an empty software placeholder.
+    pub fn adapter_info(&self) -> &AdapterInfo {
+        static INFO: std::sync::OnceLock<AdapterInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(|| AdapterInfo {
+            name: String::new(),
+            vendor_id: 0,
+            device_id: 0,
+            dedicated_memory: 0,
+            software: true,
+        })
+    }
+
     /// No device exists off Windows, so there is no removed-device verdict.
     pub fn device_removed_reason(&self) -> Option<i32> {
         None
