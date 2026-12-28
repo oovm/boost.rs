@@ -1,14 +1,68 @@
-//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v2` JSON，并兼容缺少高度与朝向的 v1。
+//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v3` JSON，并兼容缺少玩法属性的 v2 与缺少高度朝向的 v1。
 //!
-//! 场景只描述地图尺度与对象世界坐标、真实高度及朝向，不持有运行时状态，也不包含任何材质或模拟规则。
+//! 场景只描述地图尺度、对象世界坐标与初始玩法状态；运行时生命、命令和移动结果由 ECS 实体持有，不回写场景。
 
 use std::collections::BTreeMap;
 
-/// 产品场景格式标识；v2 起每个对象必须带 `worldZ` 与 `angle`。
-pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v2";
+/// 产品场景格式标识；v3 起每个对象必须带 `gameplay` 初始玩法状态。
+pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v3";
 
-/// 旧版场景标识；仅用于兼容读取，未提供的高度与朝向按 0 处理。
+/// 上一版场景标识；仅用于兼容读取，对象初始玩法属性按空所有者与零生命处理。
+pub const SCENE_SCHEMA_V2: &str = "ra3.sparkle-scene/v2";
+
+/// 最旧版场景标识；仅用于兼容读取，未提供的高度、朝向与玩法属性按零值处理。
 pub const SCENE_SCHEMA_V1: &str = "ra3.sparkle-scene/v1";
+
+/// 地图对象导出的初始玩法属性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneGameplay {
+    /// 所有者（`originalOwner` 斜杠前段），空字符串表示无主。
+    pub owner: String,
+    /// 队伍（`originalOwner` 斜杠后段），空字符串表示无队伍。
+    pub team: String,
+    /// 地图对象唯一标识。
+    pub unique_id: String,
+    /// 初始生命值。
+    pub initial_health: u32,
+    /// 对象是否启用。
+    pub enabled: bool,
+    /// 对象是否供电。
+    pub powered: bool,
+    /// 对象是否可被设为攻击目标。
+    pub targetable: bool,
+    /// 对象是否处于休眠。
+    pub sleeping: bool,
+    /// 是否允许 AI 招募。
+    pub recruitable_ai: bool,
+    /// 是否不可摧毁。
+    pub indestructible: bool,
+    /// 是否不可出售。
+    pub unsellable: bool,
+    /// 基地优先级。
+    pub base_priority: u32,
+    /// 基地阶段。
+    pub base_phase: u32,
+}
+
+impl Default for SceneGameplay {
+    fn default() -> Self {
+        Self {
+            owner: String::new(),
+            team: String::new(),
+            unique_id: String::new(),
+            initial_health: 0,
+            enabled: false,
+            powered: false,
+            targetable: false,
+            sleeping: false,
+            recruitable_ai: false,
+            indestructible: false,
+            unsellable: false,
+            base_priority: 0,
+            base_phase: 0,
+        }
+    }
+}
 
 /// 坐标轴说明，与产品统一坐标合同保持同一文字。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +107,8 @@ pub struct SceneObject {
     pub world_z: f32,
     /// 对象朝向弧度（地图 ObjectsList 的 angle），绕世界 XY 平面旋转代理面片。
     pub angle: f32,
+    /// 地图导出的初始玩法属性。
+    pub gameplay: SceneGameplay,
 }
 
 /// 一份只读场景。
@@ -335,17 +391,57 @@ fn unsigned_integer(value: f64, context: &str) -> Result<u32, String> {
     }
 }
 
+fn string_value(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
+    match entries.get(field) {
+        Some(Json::String(text)) => Ok(text.clone()),
+        _ => Err(format!("{context}.{field} 必须是字符串")),
+    }
+}
+
+fn bool_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<bool, String> {
+    match entries.get(field) {
+        Some(Json::Bool(value)) => Ok(*value),
+        _ => Err(format!("{context}.{field} 必须是布尔值")),
+    }
+}
+
+fn parse_gameplay(entry: &BTreeMap<String, Json>, context: &str) -> Result<SceneGameplay, String> {
+    let gameplay = object(entry.get("gameplay").ok_or_else(|| format!("{context} 缺少 gameplay"))?, &format!("{context}.gameplay"))?;
+    let gameplay_context = format!("{context}.gameplay");
+    let initial_health =
+        unsigned_integer(number_field(gameplay, "initialHealth", &gameplay_context)?, &format!("{gameplay_context}.initialHealth"))?;
+    let base_priority =
+        unsigned_integer(number_field(gameplay, "basePriority", &gameplay_context)?, &format!("{gameplay_context}.basePriority"))?;
+    let base_phase = unsigned_integer(number_field(gameplay, "basePhase", &gameplay_context)?, &format!("{gameplay_context}.basePhase"))?;
+    Ok(SceneGameplay {
+        owner: string_value(gameplay, "owner", &gameplay_context)?,
+        team: string_value(gameplay, "team", &gameplay_context)?,
+        unique_id: string_value(gameplay, "uniqueId", &gameplay_context)?,
+        initial_health,
+        enabled: bool_field(gameplay, "enabled", &gameplay_context)?,
+        powered: bool_field(gameplay, "powered", &gameplay_context)?,
+        targetable: bool_field(gameplay, "targetable", &gameplay_context)?,
+        sleeping: bool_field(gameplay, "sleeping", &gameplay_context)?,
+        recruitable_ai: bool_field(gameplay, "recruitableAI", &gameplay_context)?,
+        indestructible: bool_field(gameplay, "indestructible", &gameplay_context)?,
+        unsellable: bool_field(gameplay, "unsellable", &gameplay_context)?,
+        base_priority,
+        base_phase,
+    })
+}
+
 impl Ra3Scene {
     /// 解析并校验场景 JSON；任何字段缺失或类型不符都返回可读错误。
     pub fn from_json(text: &str) -> Result<Self, String> {
         let parsed = Parser::new(text).parse()?;
         let root = object(&parsed, "根节点")?;
         let schema = string_field(root, "schema", "根节点")?;
-        let has_height_and_heading = match schema.as_str() {
-            SCENE_SCHEMA => true,
-            SCENE_SCHEMA_V1 => false,
+        let (has_height_and_heading, has_gameplay) = match schema.as_str() {
+            SCENE_SCHEMA => (true, true),
+            SCENE_SCHEMA_V2 => (true, false),
+            SCENE_SCHEMA_V1 => (false, false),
             other => {
-                return Err(format!("不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}` 或 `{SCENE_SCHEMA_V1}`"));
+                return Err(format!("不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}`、`{SCENE_SCHEMA_V2}` 或 `{SCENE_SCHEMA_V1}`"));
             }
         };
         let map = object(root.get("map").ok_or_else(|| "缺少 map".to_string())?, "map")?;
@@ -389,12 +485,14 @@ impl Ra3Scene {
                     return Err(format!("{context}.{name} 超出 f32 范围"));
                 }
             }
+            let gameplay = if has_gameplay { parse_gameplay(entry, &context)? } else { SceneGameplay::default() };
             objects.push(SceneObject {
                 type_name,
                 world_x: world_x as f32,
                 world_y: world_y as f32,
                 world_z: world_z as f32,
                 angle: angle as f32,
+                gameplay,
             });
         }
         Ok(Self { map: MapExtent { width, height, border_width, cell_world_size: cell_world_size as f32, axes }, objects })

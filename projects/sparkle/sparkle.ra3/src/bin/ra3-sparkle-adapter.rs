@@ -2,11 +2,13 @@
 //!
 //! 该入口只作产品命令行的薄驱动，不读取游戏安装或归档，不修改场景文件。
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
-use sparkle_harness::{Expectation, OffscreenFrame, ProbeValue, Tolerance, run_offscreen_scenario, run_scenario};
-use sparkle_ra3::{GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene, world_z_range};
+use sparkle_harness::{Expectation, HeadlessDriver, OffscreenFrame, ProbeValue, Scenario, Tolerance, run_offscreen_scenario, run_scenario};
+use sparkle_ra3::{
+    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene, default_player_owner,
+    is_commandable_owner, is_mobile_type_name, register_probes, state_of, world_z_range,
+};
 use sparkle_runtime::{InputEventKind, KEY_ENTER, KEY_ESCAPE};
 
 fn value_after(args: &[String], name: &str) -> Option<String> {
@@ -18,10 +20,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(scene_path) = value_after(&args, "--scene").map(PathBuf::from)
     else {
-        eprintln!("usage: ra3-sparkle-adapter --scene <scene.json> [--case sim|offscreen|gpu-depth] [--steps N] [--out <dir>]");
+        eprintln!(
+            "usage: ra3-sparkle-adapter --scene <scene.json> [--case sim|gameplay|offscreen|gpu-depth] [--player-owner <owner>] [--steps N] [--out <dir>]"
+        );
         std::process::exit(2);
     };
     let case = value_after(&args, "--case").unwrap_or_else(|| "sim".to_string());
+    let player_owner = value_after(&args, "--player-owner");
     let steps: u64 = value_after(&args, "--steps").and_then(|raw| raw.parse().ok()).unwrap_or(3);
     let out = value_after(&args, "--out").map(PathBuf::from);
     let text = match std::fs::read_to_string(&scene_path) {
@@ -39,20 +44,30 @@ fn main() {
         }
     };
     match case.as_str() {
-        "sim" => run_simulation(&scene, steps),
+        "sim" => run_simulation(&scene, steps, player_owner.as_deref()),
+        "gameplay" => run_gameplay(&scene, steps, player_owner.as_deref()),
         "offscreen" => run_offscreen(&scene, steps.max(1), out),
         "gpu-depth" => run_gpu_depth(&scene, out),
         other => {
-            eprintln!("未知用例 `{other}`，只支持 sim、offscreen 或 gpu-depth");
+            eprintln!("未知用例 `{other}`，只支持 sim、gameplay、offscreen 或 gpu-depth");
             std::process::exit(2);
         }
     }
 }
 
-fn run_simulation(scene: &Ra3Scene, steps: u64) {
-    let Some(first) = scene.objects.first()
+fn run_simulation(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
+    let player_owner = player_owner.map(str::to_string).unwrap_or_else(|| default_player_owner(scene));
+    if !is_commandable_owner(&player_owner) {
+        println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"sim\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
+        std::process::exit(1);
+    }
+    let Some((index, first)) = scene
+        .objects
+        .iter()
+        .enumerate()
+        .find(|(_, object)| object.gameplay.owner == player_owner && object.gameplay.initial_health > 0 && object.gameplay.enabled)
     else {
-        println!("{{\"ok\":false,\"reason\":\"scene_empty\"}}");
+        println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"sim\",\"ok\":false,\"reason\":\"no_owned_object\"}}");
         std::process::exit(1);
     };
     let (image_x, image_y) = scene.world_to_image(first.world_x, first.world_y);
@@ -64,11 +79,12 @@ fn run_simulation(scene: &Ra3Scene, steps: u64) {
     ];
     let scenario = Ra3AdapterScenario::simulation("real-scene-sim", scene.clone(), steps)
         .with_inputs(inputs)
+        .with_player_owner(&player_owner)
         .with_expectations(vec![
             Expectation::FieldAtStep {
                 step: 2,
                 field: "selected_index".to_string(),
-                expected: ProbeValue::Int(0),
+                expected: ProbeValue::Int(index as i64),
                 tolerance: Tolerance::exact(),
             },
             Expectation::FieldAtStep {
@@ -83,14 +99,16 @@ fn run_simulation(scene: &Ra3Scene, steps: u64) {
     let report = run_scenario(&scenario);
     let ok = report.status.is_success();
     println!(
-        "{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"sim\",\"ok\":{},\"status\":\"{}\",\"steps\":{},\"frames\":{},\"windows_created\":{},\"observations\":{},\"objects\":{},\"selected_index\":0,\"selected_type\":{},\"cursor_image_x\":{},\"cursor_image_y\":{}}}",
+        "{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"sim\",\"ok\":{},\"status\":\"{}\",\"player_owner\":{},\"steps\":{},\"frames\":{},\"windows_created\":{},\"observations\":{},\"objects\":{},\"selected_index\":{},\"selected_type\":{},\"cursor_image_x\":{},\"cursor_image_y\":{}}}",
         ok,
         report.status.as_str(),
+        json_string(&player_owner),
         report.steps_committed,
         report.frames_completed,
         report.windows_created,
         report.observations,
         scene.objects.len(),
+        index,
         json_string(&first.type_name),
         image_x,
         image_y
@@ -101,12 +119,129 @@ fn run_simulation(scene: &Ra3Scene, steps: u64) {
     }
 }
 
+fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
+    let player_owner = player_owner.map(str::to_string).unwrap_or_else(|| default_player_owner(scene));
+    if !is_commandable_owner(&player_owner) {
+        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
+        std::process::exit(1);
+    }
+    let Some((index, unit)) = scene.objects.iter().enumerate().find(|(_, object)| {
+        object.gameplay.owner == player_owner
+            && object.gameplay.initial_health > 0
+            && object.gameplay.enabled
+            && object.gameplay.powered
+            && !object.gameplay.sleeping
+            && is_mobile_type_name(&object.type_name)
+    })
+    else {
+        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":\"no_owned_mobile_unit\"}}");
+        std::process::exit(1);
+    };
+    let (image_x, image_y) = scene.world_to_image(unit.world_x, unit.world_y);
+    let (min_world_x, min_world_y) = scene.image_to_world_clamped(0.0, 0.0);
+    let (max_world_x, max_world_y) = scene.image_to_world_clamped(scene.map.width as f32, scene.map.height as f32);
+    let delta = 4.0f32;
+    let target_world_x = if unit.world_x + delta <= max_world_x {
+        unit.world_x + delta
+    }
+    else if unit.world_x - delta >= min_world_x {
+        unit.world_x - delta
+    }
+    else {
+        unit.world_x
+    };
+    let target_world_y = if unit.world_y + delta <= max_world_y {
+        unit.world_y + delta
+    }
+    else if unit.world_y - delta >= min_world_y {
+        unit.world_y - delta
+    }
+    else {
+        unit.world_y
+    };
+    let (target_image_x, target_image_y) = scene.world_to_image(target_world_x, target_world_y);
+    let expected_distance = ((target_world_x - unit.world_x).powi(2) + (target_world_y - unit.world_y).powi(2)).sqrt();
+    let travel_steps = ((expected_distance / DEFAULT_MOVE_SPEED_WORLD_PER_TICK).ceil() as u64).max(1);
+    let steps = steps.max(6 + travel_steps + 2);
+    let inputs = vec![
+        (1, InputEventKind::PointerMove { x: image_x, y: image_y }),
+        (2, InputEventKind::PointerButton { button: 0, pressed: true }),
+        (3, InputEventKind::PointerButton { button: 0, pressed: false }),
+        (4, InputEventKind::PointerMove { x: target_image_x, y: target_image_y }),
+        (5, InputEventKind::PointerButton { button: 2, pressed: true }),
+        (6, InputEventKind::PointerButton { button: 2, pressed: false }),
+    ];
+    let scenario =
+        Ra3AdapterScenario::simulation("real-scene-gameplay", scene.clone(), steps).with_inputs(inputs).with_player_owner(&player_owner);
+    let spec = scenario.spec().clone();
+    let runtime = match scenario.build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+    };
+    let mut driver = HeadlessDriver::new(runtime);
+    register_probes(driver.inspectors_mut());
+    if let Err(error) = driver.prepare_inputs(&spec) {
+        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+        std::process::exit(1);
+    }
+    let execution = sparkle_harness::driver::execute_plan(&mut driver, &spec.plan);
+    let state = state_of(driver.runtime().world());
+    let execution_ok = execution.is_ok();
+    let moved = ((state.selected_world_x - unit.world_x).powi(2) + (state.selected_world_y - unit.world_y).powi(2)).sqrt();
+    let final_error = ((state.selected_world_x - target_world_x).powi(2) + (state.selected_world_y - target_world_y).powi(2)).sqrt();
+    let ok = execution_ok
+        && !state.exit_requested
+        && state.player_owner == player_owner
+        && state.selected_index == index as i64
+        && state.selected_type == unit.type_name
+        && state.selected_health == i64::from(unit.gameplay.initial_health)
+        && state.selected_order == "idle"
+        && state.last_command == "move_accepted"
+        && moved >= expected_distance - 1e-3
+        && final_error <= 1e-2;
+    println!(
+        "{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":{},\"player_owner\":{},\"objects\":{},\"steps\":{},\"frames\":{},\"windows_created\":{},\"selected_index\":{},\"selected_type\":{},\"max_health\":{},\"health\":{},\"order\":{},\"last_command\":{},\"start_world_x\":{},\"start_world_y\":{},\"target_world_x\":{},\"target_world_y\":{},\"final_world_x\":{},\"final_world_y\":{},\"final_angle\":{},\"expected_distance\":{},\"moved_distance\":{},\"final_error\":{}}}",
+        ok,
+        json_string(&player_owner),
+        scene.objects.len(),
+        driver.runtime().counters().steps_committed,
+        driver.runtime().counters().frames_completed,
+        0u32,
+        state.selected_index,
+        json_string(&state.selected_type),
+        unit.gameplay.initial_health,
+        state.selected_health,
+        json_string(&state.selected_order),
+        json_string(&state.last_command),
+        unit.world_x,
+        unit.world_y,
+        target_world_x,
+        target_world_y,
+        state.selected_world_x,
+        state.selected_world_y,
+        state.selected_angle,
+        expected_distance,
+        moved,
+        final_error
+    );
+    if !ok {
+        eprintln!("gameplay execution failed: {:?}", execution.err());
+        std::process::exit(1);
+    }
+}
+
 fn run_offscreen(scene: &Ra3Scene, frames: u64, out: Option<PathBuf>) {
     let scenario = Ra3AdapterScenario::offscreen("real-scene-offscreen", scene.clone(), frames);
     let mut renderer = match sparkle_harness::Dx12OffscreenRenderer::new() {
         Ok(renderer) => renderer,
         Err(error) => {
-            println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"offscreen\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            println!(
+                "{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"offscreen\",\"ok\":false,\"reason\":{}}}",
+                json_string(&error.to_string())
+            );
             std::process::exit(1);
         }
     };
@@ -133,7 +268,10 @@ fn run_offscreen(scene: &Ra3Scene, frames: u64, out: Option<PathBuf>) {
             }
         }
         Err(error) => {
-            println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"offscreen\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            println!(
+                "{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"offscreen\",\"ok\":false,\"reason\":{}}}",
+                json_string(&error.to_string())
+            );
             std::process::exit(1);
         }
     }

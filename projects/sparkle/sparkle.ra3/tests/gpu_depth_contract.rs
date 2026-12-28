@@ -2,12 +2,12 @@
 
 use sparkle_harness::Dx12Offscreen3dRenderer;
 use sparkle_ra3::{
-    MapExtent, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, Ra3Scene, SceneAxes, SceneObject, build_gpu_proxy_scene,
+    MapExtent, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, Ra3Scene, SceneAxes, SceneGameplay, SceneObject, build_gpu_proxy_scene,
     proxy_depth, world_z_range,
 };
 
 fn object(type_name: &str, world_x: f32, world_y: f32, world_z: f32, angle: f32) -> SceneObject {
-    SceneObject { type_name: type_name.to_string(), world_x, world_y, world_z, angle }
+    SceneObject { type_name: type_name.to_string(), world_x, world_y, world_z, angle, gameplay: SceneGameplay::default() }
 }
 
 fn scene_with(objects: Vec<SceneObject>) -> Ra3Scene {
@@ -89,10 +89,7 @@ fn gpu_proxy_depth_and_id_pick_uses_real_height_for_overlapping_objects() {
         eprintln!("跳过：没有可用 DX12 适配器");
         return;
     };
-    let scene = scene_with(vec![
-        object("LowObject", 32.0, 32.0, 0.0, 0.0),
-        object("HighObject", 32.0, 32.0, 70.0, 0.0),
-    ]);
+    let scene = scene_with(vec![object("LowObject", 32.0, 32.0, 0.0, 0.0), object("HighObject", 32.0, 32.0, 70.0, 0.0)]);
     let proxy = build_gpu_proxy_scene(&scene).expect("proxy scene");
     let frame = renderer.render(&proxy).expect("GPU proxy render");
     let (opaque, identified) = frame.coverage_counts();

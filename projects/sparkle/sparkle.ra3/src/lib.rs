@@ -1,25 +1,28 @@
 //! Red Alert 3 只读场景适配层：消费产品导出的场景 JSON，接入 Sparkle 固定步长运行时与无头 harness。
 //!
-//! 本层只维护输入、坐标、选择和退出状态，不另设计时器；暂停、单步、回放、输入注入与
-//! 离屏取证全部使用 Sparkle 公共能力。场景 v2 保留对象真实高度与朝向，GPU 代理面片按
-//! 真实高度决定深度顺序并按真实朝向旋转；原版模型网格、真实材质、真实 UI 与 DPI 仍未实现。
+//! 本层维护输入、坐标、选择、实体命令/移动/伤害与退出状态，不另设计时器；暂停、单步、回放、输入注入与
+//! 离屏取证全部使用 Sparkle 公共能力。场景 v3 保留对象真实高度、朝向与初始玩法属性，ECS 实体持有运行时生命、
+//! 命令与位置；原版完整数值平衡、模型网格、材质与 UI 仍未实现。
 
-use sparkle_ecs::World;
+use sparkle_ecs::{Entity, World};
 use sparkle_harness::{
     Capabilities, Expectation, FramePlan, HarnessError, Inspectors, OffscreenScene, OffscreenVertex, ProbeValue, Scenario, ScenarioSpec,
     TestMode,
 };
-use sparkle_runtime::{
-    InputSnapshot, KEY_ENTER, KEY_ESCAPE, Runtime, RuntimeCommand, StepContext, StepMailbox,
-};
+use sparkle_runtime::{InputSnapshot, KEY_ENTER, KEY_ESCAPE, Runtime, RuntimeCommand, StepContext, StepMailbox};
 
 mod scene;
-pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SceneAxes, SceneObject};
+pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SceneAxes, SceneGameplay, SceneObject};
+
+pub mod logic;
+pub use logic::{
+    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GameEntity, MOVE_ARRIVAL_EPSILON, Ra3EntityMap, Ra3GameRules, UnitOrder, apply_damage,
+    default_player_owner, is_commandable_owner, is_mobile_type_name, spawn_gameplay_entities,
+};
 
 pub mod gpu;
 pub use gpu::{
-    GPU_PROXY_SCHEMA, PROXY_COLOR, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, build_gpu_proxy_scene, proxy_depth,
-    world_z_range,
+    GPU_PROXY_SCHEMA, PROXY_COLOR, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, build_gpu_proxy_scene, proxy_depth, world_z_range,
 };
 
 /// 光标移动键码（PC 常见扫描码兼容值，仅作为输入注入的键位）。
@@ -30,6 +33,8 @@ pub const RA3_KEY_UP: u32 = 38;
 pub const RA3_KEY_RIGHT: u32 = 39;
 /// 向下移动光标。
 pub const RA3_KEY_DOWN: u32 = 40;
+/// 停止当前命令键码（S）。
+pub const RA3_KEY_STOP: u32 = 83;
 /// 每次按住方向键移动的逻辑像素数（缩放 1 时与地图格同单位）。
 pub const CURSOR_STEP: f32 = 1.0;
 /// 拾取距离上限（图像格单位）。
@@ -46,6 +51,16 @@ impl Ra3Scene {
     /// 连续图像坐标到连续格坐标，与产品坐标合同 `imageToGrid` 同式。
     pub fn image_to_grid(&self, image_x: f32, image_y: f32) -> (f32, f32) {
         (image_x, self.map.height as f32 - image_y)
+    }
+
+    /// 连续图像坐标到地图世界坐标；图像范围被限制在地图内，因此目标不会越过地图边界。
+    pub fn image_to_world_clamped(&self, image_x: f32, image_y: f32) -> (f32, f32) {
+        let image_x = image_x.clamp(0.0, self.map.width as f32);
+        let image_y = image_y.clamp(0.0, self.map.height as f32);
+        let (grid_x, grid_y) = self.image_to_grid(image_x, image_y);
+        let border = self.map.border_width as f32;
+        let cell = self.map.cell_world_size;
+        ((grid_x - border) * cell, (grid_y - border) * cell)
     }
 
     /// 图像坐标下的最近对象；超出拾取半径返回 `None`，等距取索引最小者。
@@ -110,6 +125,22 @@ pub struct Ra3State {
     pub selected_index: i64,
     /// 当前选中对象类型名；未选中为空串。
     pub selected_type: String,
+    /// 当前选中实体句柄。
+    pub selected_entity: Option<Entity>,
+    /// 当前选中实体剩余生命。
+    pub selected_health: i64,
+    /// 当前选中实体世界横坐标。
+    pub selected_world_x: f32,
+    /// 当前选中实体世界纵坐标。
+    pub selected_world_y: f32,
+    /// 当前选中实体朝向弧度。
+    pub selected_angle: f32,
+    /// 当前选中实体命令名。
+    pub selected_order: String,
+    /// 最近一次选择/命令处理结果。
+    pub last_command: String,
+    /// 当前玩家控制的所有者名称。
+    pub player_owner: String,
     /// 是否已请求退出。
     pub exit_requested: bool,
 }
@@ -124,6 +155,14 @@ impl Default for Ra3State {
             cell_y: 0,
             selected_index: -1,
             selected_type: String::new(),
+            selected_entity: None,
+            selected_health: 0,
+            selected_world_x: 0.0,
+            selected_world_y: 0.0,
+            selected_angle: 0.0,
+            selected_order: String::new(),
+            last_command: String::new(),
+            player_owner: String::new(),
             exit_requested: false,
         }
     }
@@ -134,58 +173,166 @@ pub fn state_of(world: &World) -> Ra3State {
     world.resources.get::<Ra3State>().cloned().unwrap_or_default()
 }
 
-fn refresh_cursor(scene: &Ra3Scene, state: &mut Ra3State) {
-    state.cursor_x = state.cursor_x.clamp(0.0, scene.map.width as f32);
-    state.cursor_y = state.cursor_y.clamp(0.0, scene.map.height as f32);
-    let (grid_x, grid_y) = scene.image_to_grid(state.cursor_x, state.cursor_y);
-    state.cell_x = grid_x.floor() as i64;
-    state.cell_y = grid_y.floor() as i64;
+fn pick_owned_entity(world: &World, scene: &Ra3Scene, owner: &str, image_x: f32, image_y: f32) -> Option<Entity> {
+    let limit = PICK_RADIUS * PICK_RADIUS;
+    let mut best: Option<(Entity, usize, f32)> = None;
+    world.for_each::<GameEntity>(|entity, component| {
+        if component.owner != owner || !component.alive || !component.enabled {
+            return;
+        }
+        let (px, py) = scene.world_to_image(component.world_x, component.world_y);
+        let distance = (px - image_x) * (px - image_x) + (py - image_y) * (py - image_y);
+        if distance > limit {
+            return;
+        }
+        let replace = match best {
+            None => true,
+            Some((_, index, current)) => distance < current || (distance == current && component.scene_index < index),
+        };
+        if replace {
+            best = Some((entity, component.scene_index, distance));
+        }
+    });
+    best.map(|(entity, _, _)| entity)
 }
 
-/// 固定步长系统：读取输入快照，更新光标与选择，并按需提交退出命令。
+fn issue_move_order(world: &mut World, scene: &Ra3Scene, rules: &Ra3GameRules, selected: Option<Entity>, image_x: f32, image_y: f32) -> String {
+    let Some(entity) = selected
+    else {
+        return "move_rejected:no_selection".to_string();
+    };
+    let Some(component) = world.get_mut::<GameEntity>(entity)
+    else {
+        return "move_rejected:missing_entity".to_string();
+    };
+    if let Some(reason) = component.move_rejection(&rules.player_owner) {
+        return format!("move_rejected:{reason}");
+    }
+    let (target_world_x, target_world_y) = scene.image_to_world_clamped(image_x, image_y);
+    if !target_world_x.is_finite() || !target_world_y.is_finite() {
+        return "move_rejected:invalid_target".to_string();
+    }
+    component.order = UnitOrder::MoveTo { target_world_x, target_world_y };
+    "move_accepted".to_string()
+}
+
+fn issue_stop_order(world: &mut World, rules: &Ra3GameRules, selected: Option<Entity>) -> String {
+    let Some(entity) = selected
+    else {
+        return "stop_rejected:no_selection".to_string();
+    };
+    let Some(component) = world.get_mut::<GameEntity>(entity)
+    else {
+        return "stop_rejected:missing_entity".to_string();
+    };
+    if let Some(reason) = component.move_rejection(&rules.player_owner) {
+        return format!("stop_rejected:{reason}");
+    }
+    component.order = UnitOrder::Idle;
+    "stop_accepted".to_string()
+}
+
+/// 固定步长系统：读取输入快照，推进光标、选择、命令与实体移动，并按需提交退出命令。
 pub fn ra3_system(world: &mut World) {
     let snapshot = world.resources.get::<InputSnapshot>().cloned().unwrap_or_default();
     let scene = world.resources.get::<Ra3Scene>().cloned().expect("RA3 场景资源");
+    let rules = world.resources.get::<Ra3GameRules>().cloned().unwrap_or_default();
     let context = world.resources.get::<StepContext>().copied();
-    let mut request_exit = false;
-    {
-        let state = world.resources.get_mut::<Ra3State>().expect("RA3 状态资源");
-        state.step = context.map(|ctx| ctx.step).unwrap_or(state.step.saturating_add(1));
-        let delta = CURSOR_STEP;
-        if snapshot.is_held(RA3_KEY_LEFT) {
-            state.cursor_x -= delta;
-        }
-        if snapshot.is_held(RA3_KEY_RIGHT) {
-            state.cursor_x += delta;
-        }
-        if snapshot.is_held(RA3_KEY_UP) {
-            state.cursor_y -= delta;
-        }
-        if snapshot.is_held(RA3_KEY_DOWN) {
-            state.cursor_y += delta;
-        }
-        if snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite() {
-            state.cursor_x = snapshot.pointer_x;
-            state.cursor_y = snapshot.pointer_y;
-        }
-        refresh_cursor(&scene, state);
-        let select_pressed = snapshot.pressed.contains(&KEY_ENTER) || snapshot.pointer_down.contains(&0);
-        if select_pressed {
-            match scene.pick_at_image(state.cursor_x, state.cursor_y) {
-                Some(index) => {
-                    state.selected_index = index as i64;
-                    state.selected_type = scene.objects[index].type_name.clone();
-                }
-                None => {
-                    state.selected_index = -1;
-                    state.selected_type.clear();
-                }
+    let (prior_step, mut cursor_x, mut cursor_y, mut selected_entity, mut last_command) = {
+        let state = world.resources.get::<Ra3State>().expect("RA3 状态资源");
+        (state.step, state.cursor_x, state.cursor_y, state.selected_entity, state.last_command.clone())
+    };
+    let step = context.map(|ctx| ctx.step).unwrap_or(prior_step.saturating_add(1));
+    let delta = CURSOR_STEP;
+    if snapshot.is_held(RA3_KEY_LEFT) {
+        cursor_x -= delta;
+    }
+    if snapshot.is_held(RA3_KEY_RIGHT) {
+        cursor_x += delta;
+    }
+    if snapshot.is_held(RA3_KEY_UP) {
+        cursor_y -= delta;
+    }
+    if snapshot.is_held(RA3_KEY_DOWN) {
+        cursor_y += delta;
+    }
+    if snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite() {
+        cursor_x = snapshot.pointer_x;
+        cursor_y = snapshot.pointer_y;
+    }
+    cursor_x = cursor_x.clamp(0.0, scene.map.width as f32);
+    cursor_y = cursor_y.clamp(0.0, scene.map.height as f32);
+
+    let select_pressed = snapshot.pressed.contains(&KEY_ENTER) || snapshot.pointer_down.contains(&0);
+    if select_pressed {
+        match pick_owned_entity(world, &scene, &rules.player_owner, cursor_x, cursor_y) {
+            Some(entity) => {
+                selected_entity = Some(entity);
+                last_command = "select_owned".to_string();
+            }
+            None => {
+                selected_entity = None;
+                last_command = "select_empty".to_string();
             }
         }
-        if snapshot.pressed.contains(&KEY_ESCAPE) {
-            state.exit_requested = true;
-            request_exit = true;
+    }
+    if snapshot.pointer_down.contains(&2) {
+        last_command = issue_move_order(world, &scene, &rules, selected_entity, cursor_x, cursor_y);
+    }
+    if snapshot.pressed.contains(&RA3_KEY_STOP) {
+        last_command = issue_stop_order(world, &rules, selected_entity);
+    }
+    let request_exit = snapshot.pressed.contains(&KEY_ESCAPE);
+    world.for_each_mut::<GameEntity>(|_entity, component| component.tick(rules.move_speed_world_per_tick));
+
+    let selected = selected_entity.and_then(|entity| {
+        world.get::<GameEntity>(entity).map(|component| {
+            (
+                component.scene_index as i64,
+                component.type_name.clone(),
+                component.health as i64,
+                component.world_x,
+                component.world_y,
+                component.angle,
+                component.order_name().to_string(),
+            )
+        })
+    });
+    if selected.is_none() {
+        selected_entity = None;
+    }
+    let (grid_x, grid_y) = scene.image_to_grid(cursor_x, cursor_y);
+    {
+        let state = world.resources.get_mut::<Ra3State>().expect("RA3 状态资源");
+        state.step = step;
+        state.cursor_x = cursor_x;
+        state.cursor_y = cursor_y;
+        state.cell_x = grid_x.floor() as i64;
+        state.cell_y = grid_y.floor() as i64;
+        state.selected_entity = selected_entity;
+        match selected {
+            Some((index, ref type_name, health, world_x, world_y, angle, ref order)) => {
+                state.selected_index = index;
+                state.selected_type = type_name.clone();
+                state.selected_health = health;
+                state.selected_world_x = world_x;
+                state.selected_world_y = world_y;
+                state.selected_angle = angle;
+                state.selected_order = order.clone();
+            }
+            None => {
+                state.selected_index = -1;
+                state.selected_type.clear();
+                state.selected_health = 0;
+                state.selected_world_x = 0.0;
+                state.selected_world_y = 0.0;
+                state.selected_angle = 0.0;
+                state.selected_order.clear();
+            }
         }
+        state.last_command = last_command;
+        state.player_owner = rules.player_owner.clone();
+        state.exit_requested = request_exit;
     }
     if request_exit {
         if let Some(mailbox) = world.resources.get_mut::<StepMailbox>() {
@@ -194,13 +341,28 @@ pub fn ra3_system(world: &mut World) {
     }
 }
 
-/// 构造带场景与状态资源的 Sparkle 运行时，固定步长由调用方规格决定。
-pub fn build_runtime(scene: &Ra3Scene, step_hz: u32, max_steps_per_frame: u32) -> Result<Runtime, HarnessError> {
+/// 构造带场景、实体组件和规则资源的 Sparkle 运行时，固定步长由调用方规格决定。
+pub fn build_runtime_with_rules(
+    scene: &Ra3Scene,
+    step_hz: u32,
+    max_steps_per_frame: u32,
+    rules: Ra3GameRules,
+) -> Result<Runtime, HarnessError> {
     let mut runtime = Runtime::with_clock(step_hz, max_steps_per_frame).map_err(|error| HarnessError::Scenario(error.to_string()))?;
+    let entity_map = spawn_gameplay_entities(runtime.world_mut(), scene);
+    let state = Ra3State { player_owner: rules.player_owner.clone(), ..Ra3State::default() };
     runtime.world_mut().resources.insert(scene.clone());
-    runtime.world_mut().resources.insert(Ra3State::default());
+    runtime.world_mut().resources.insert(rules);
+    runtime.world_mut().resources.insert(entity_map);
+    runtime.world_mut().resources.insert(state);
     runtime.add_system_fn("ra3-scene", ra3_system);
     Ok(runtime)
+}
+
+/// 使用默认规则构造运行时：受控阵营取场景中首个可指挥所有者，移动速度取默认常量。
+pub fn build_runtime(scene: &Ra3Scene, step_hz: u32, max_steps_per_frame: u32) -> Result<Runtime, HarnessError> {
+    let rules = Ra3GameRules { player_owner: default_player_owner(scene), ..Ra3GameRules::default() };
+    build_runtime_with_rules(scene, step_hz, max_steps_per_frame, rules)
 }
 
 /// 注册只读探针。
@@ -212,6 +374,13 @@ pub fn register_probes(inspectors: &mut Inspectors) {
     inspectors.insert("cell_y", |world| ProbeValue::Int(state_of(world).cell_y));
     inspectors.insert("selected_index", |world| ProbeValue::Int(state_of(world).selected_index));
     inspectors.insert("selected_type", |world| ProbeValue::Text(state_of(world).selected_type));
+    inspectors.insert("selected_health", |world| ProbeValue::Int(state_of(world).selected_health));
+    inspectors.insert("selected_world_x", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_x)));
+    inspectors.insert("selected_world_y", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_y)));
+    inspectors.insert("selected_angle", |world| ProbeValue::Float(f64::from(state_of(world).selected_angle)));
+    inspectors.insert("selected_order", |world| ProbeValue::Text(state_of(world).selected_order));
+    inspectors.insert("last_command", |world| ProbeValue::Text(state_of(world).last_command));
+    inspectors.insert("player_owner", |world| ProbeValue::Text(state_of(world).player_owner));
     inspectors.insert("exit_requested", |world| ProbeValue::Bool(state_of(world).exit_requested));
 }
 
@@ -220,6 +389,7 @@ pub fn register_probes(inspectors: &mut Inspectors) {
 pub struct Ra3AdapterScenario {
     spec: ScenarioSpec,
     scene: Ra3Scene,
+    rules: Option<Ra3GameRules>,
     expectations: Vec<Expectation>,
 }
 
@@ -228,14 +398,28 @@ impl Ra3AdapterScenario {
     pub fn simulation(case: &str, scene: Ra3Scene, steps: u64) -> Self {
         let mut spec = ScenarioSpec::new("ra3", case, TestMode::Sim);
         spec.plan = FramePlan::Steps(steps);
-        Self { spec, scene, expectations: Vec::new() }
+        Self { spec, scene, rules: None, expectations: Vec::new() }
     }
 
     /// 构造离屏 GPU 用例；`frames` 为视觉帧数。
     pub fn offscreen(case: &str, scene: Ra3Scene, frames: u64) -> Self {
         let mut spec = ScenarioSpec::new("ra3", case, TestMode::Offscreen);
         spec.plan = FramePlan::Frames((1..=frames.max(1)).collect());
-        Self { spec, scene, expectations: Vec::new() }
+        Self { spec, scene, rules: None, expectations: Vec::new() }
+    }
+
+    /// 指定玩家控制的所有者；未指定时使用场景首个可指挥阵营。
+    pub fn with_player_owner(mut self, player_owner: impl Into<String>) -> Self {
+        let mut rules = self.rules.unwrap_or_default();
+        rules.player_owner = player_owner.into();
+        self.rules = Some(rules);
+        self
+    }
+
+    /// 指定完整规则参数。
+    pub fn with_rules(mut self, rules: Ra3GameRules) -> Self {
+        self.rules = Some(rules);
+        self
     }
 
     /// 注入按逻辑步记录的原始输入。
@@ -262,7 +446,10 @@ impl Scenario for Ra3AdapterScenario {
     }
 
     fn build(&self) -> Result<Runtime, HarnessError> {
-        build_runtime(&self.scene, self.spec.step_hz, self.spec.max_steps_per_frame)
+        match &self.rules {
+            Some(rules) => build_runtime_with_rules(&self.scene, self.spec.step_hz, self.spec.max_steps_per_frame, rules.clone()),
+            None => build_runtime(&self.scene, self.spec.step_hz, self.spec.max_steps_per_frame),
+        }
     }
 
     fn register_probes(&self, inspectors: &mut Inspectors) {
