@@ -1,8 +1,9 @@
 //! 无窗口离屏 GPU 渲染与像素读回。
 //!
-//! 本模块不创建窗口、不创建事件循环、不提交到屏幕。渲染由可注入的
-//! [`OffscreenRenderer`] 完成；Windows 默认后端使用 Boost 的 DX12 离屏管线
-//! （`hardware-backend-dx12`），直接返回紧致排列的 RGBA8 像素。
+//! 本模块不创建窗口、不创建事件循环、不提交到屏幕。场景描述沿用 Boost 的原生
+//! 2D 绘制列表（`DrawList` 的纯色四边形语义）；Windows 默认后端把场景映射为
+//! `hardware-backend-dx12` 的 `ResidentScene`（几何/材质/实例/视图），走原有
+//! 渲染、批处理、深度测试与颜色读回链路，不另建顶点直绘旁路。
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,54 +13,63 @@ use sparkle_runtime::{Advance, RuntimeError};
 use crate::driver::HeadlessDriver;
 use crate::scenario::{FramePlan, HarnessError, Need, Scenario, TestMode};
 
-/// 离屏渲染顶点：像素坐标（左上原点）与 straight RGBA 颜色。
+/// 离屏场景中的一个纯色四边形，使用像素坐标（左上原点）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OffscreenVertex {
-    /// 像素坐标（左上原点）。
-    pub position: [f32; 2],
+pub struct OffscreenQuad {
+    /// 左上角 `[x, y]`（像素）。
+    pub min: [f32; 2],
+    /// 右下角 `[x, y]`（像素）。
+    pub max: [f32; 2],
     /// straight RGBA，范围 0..=1。
     pub color: [f32; 4],
 }
 
-impl OffscreenVertex {
-    /// 构造一个顶点。
-    pub const fn new(position: [f32; 2], color: [f32; 4]) -> Self {
-        Self { position, color }
+impl OffscreenQuad {
+    /// 构造一个四边形。
+    pub const fn new(min: [f32; 2], max: [f32; 2], color: [f32; 4]) -> Self {
+        Self { min, max, color }
     }
 }
 
-/// 一帧离屏场景：目标尺寸与三角形列表。
+/// 一帧离屏场景：目标尺寸、清屏色与按绘制顺序排列的四边形列表。
 #[derive(Debug, Clone, PartialEq)]
 pub struct OffscreenScene {
     /// 目标宽度（像素），必须大于 0。
     pub width: u32,
     /// 目标高度（像素），必须大于 0。
     pub height: u32,
-    /// 三角形顶点列表，长度必须非零且为 3 的倍数。
-    pub vertices: Vec<OffscreenVertex>,
+    /// 清屏色（straight RGBA）。
+    pub clear_color: [f32; 4],
+    /// 四边形列表，后绘制的覆盖先绘制的。
+    pub quads: Vec<OffscreenQuad>,
 }
 
 impl OffscreenScene {
     /// 构造并校验场景。
-    pub fn new(width: u32, height: u32, vertices: Vec<OffscreenVertex>) -> Result<Self, OffscreenError> {
-        let scene = Self { width, height, vertices };
+    pub fn new(width: u32, height: u32, clear_color: [f32; 4], quads: Vec<OffscreenQuad>) -> Result<Self, OffscreenError> {
+        let scene = Self { width, height, clear_color, quads };
         scene.validate()?;
         Ok(scene)
     }
 
-    /// 校验尺寸、顶点数量与数值有限性。
+    /// 校验尺寸、四边形列表与数值有限性。
     pub fn validate(&self) -> Result<(), OffscreenError> {
         if self.width == 0 || self.height == 0 {
             return Err(OffscreenError::InvalidSize { width: self.width, height: self.height });
         }
-        if self.vertices.is_empty() || self.vertices.len() % 3 != 0 {
-            return Err(OffscreenError::InvalidScene(format!(
-                "vertex count must be a non-zero multiple of 3, got {}",
-                self.vertices.len()
-            )));
+        if self.clear_color.iter().any(|n| !n.is_finite()) {
+            return Err(OffscreenError::InvalidScene("clear color contains non-finite values".to_string()));
         }
-        if self.vertices.iter().any(|v| v.position.iter().any(|n| !n.is_finite()) || v.color.iter().any(|n| !n.is_finite())) {
-            return Err(OffscreenError::InvalidScene("vertices contain non-finite values".to_string()));
+        if self.quads.is_empty() {
+            return Err(OffscreenError::InvalidScene("scene needs at least one quad".to_string()));
+        }
+        for quad in &self.quads {
+            if quad.min.iter().chain(quad.max.iter()).chain(quad.color.iter()).any(|n| !n.is_finite()) {
+                return Err(OffscreenError::InvalidScene("quad contains non-finite values".to_string()));
+            }
+            if quad.max[0] <= quad.min[0] || quad.max[1] <= quad.min[1] {
+                return Err(OffscreenError::InvalidScene("quad must have positive width and height".to_string()));
+            }
         }
         self.width
             .checked_mul(self.height)
@@ -264,18 +274,66 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
     }
 
     fn render(&mut self, scene: &OffscreenScene) -> Result<OffscreenFrame, OffscreenError> {
+        use hardware_backend_dx12::{ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, ViewVisibility};
+
+        const IDENTITY: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         scene.validate()?;
         self.submits += 1;
         let submit_seq = self.submits;
-        let vertices: Vec<hardware_backend_dx12::Vertex> =
-            scene.vertices.iter().map(|v| hardware_backend_dx12::Vertex { position: v.position, color: v.color }).collect();
-        let pixels = self
-            .backend
-            .draw_vertex_buffer(&vertices, scene.width, scene.height)
-            .map_err(|error| OffscreenError::Readback(error.to_string()))?;
+
+        // The scene description is expressed directly in the backend's resident
+        // scene vocabulary: one shared unit quad geometry, one material per
+        // quad colour, and one instance per draw-list quad.
+        let geometries = vec![SceneGeometry {
+            id: 1,
+            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2, 3, 4, 5],
+        }];
+        let count = scene.quads.len();
+        let mut materials = Vec::with_capacity(count);
+        let mut instances = Vec::with_capacity(count);
+        let mut visible = Vec::with_capacity(count);
+        let w = scene.width as f32;
+        let h = scene.height as f32;
+        for (index, quad) in scene.quads.iter().enumerate() {
+            let material = index as u64 + 1;
+            let object = index as u32 + 1;
+            let sx = (quad.max[0] - quad.min[0]) / w;
+            let sy = (quad.max[1] - quad.min[1]) / h;
+            let tx = (quad.min[0] + quad.max[0]) / w - 1.0;
+            let ty = 1.0 - (quad.min[1] + quad.max[1]) / h;
+            // Later draw-list quads sit closer to the camera (D3D LESS depth).
+            let z = if count <= 1 { 0.5 } else { 0.9 - 0.8 * (index as f32 / (count - 1) as f32) };
+            materials.push(SceneMaterial { id: material, rgba: quad.color });
+            instances.push(ResidentInstance {
+                object,
+                geometry: 1,
+                material,
+                transform: [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, z, 1.0]],
+            });
+            visible.push(ViewVisibility { object, lod: 0 });
+        }
+        let desc = ResidentSceneDesc { geometries, materials, shadow_size: 64 };
+        let view = ResidentViewDesc { id: "offscreen".to_string(), width: scene.width, height: scene.height, view_projection: IDENTITY };
+        let mut resident = self.backend.resident_scene(&desc).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        for instance in &instances {
+            resident.add_instance(instance).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        }
+        resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        if scene.clear_color != [0.0, 0.0, 0.0, 0.0] {
+            resident
+                .set_view_clear_color(&view.id, scene.clear_color)
+                .map_err(|error| OffscreenError::Device(error.to_string()))?;
+        }
+        resident.set_visibility(&view.id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        resident.render(&view.id).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        let (width, height, pixels) = resident.read_color(&view.id).map_err(|error| OffscreenError::Readback(error.to_string()))?;
+        if width != scene.width || height != scene.height {
+            return Err(OffscreenError::SizeMismatch { expected: scene.width as usize * scene.height as usize * 4, actual: pixels.len() });
+        }
         self.readbacks += 1;
         let readback_seq = self.readbacks;
-        Ok(OffscreenFrame::new(scene.width, scene.height, pixels)?.with_trace(self.device.clone(), submit_seq, readback_seq))
+        Ok(OffscreenFrame::new(width, height, pixels)?.with_trace(self.device.clone(), submit_seq, readback_seq))
     }
 }
 

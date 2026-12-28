@@ -4,22 +4,15 @@ mod common;
 
 use common::*;
 use sparkle_harness::{
-    Capabilities, CliCommand, CliContext, FramePlan, HarnessError, OffscreenError, OffscreenFrame, OffscreenRenderer, OffscreenScene,
-    OffscreenStatus, OffscreenVertex, Scenario, ScenarioResolver, ScenarioSpec, TestMode, execute_cli, run_offscreen_scenario,
+    Capabilities, CliCommand, CliContext, FramePlan, HarnessError, OffscreenError, OffscreenFrame, OffscreenQuad, OffscreenRenderer,
+    OffscreenScene, OffscreenStatus, Scenario, ScenarioResolver, ScenarioSpec, TestMode, execute_cli, run_offscreen_scenario,
 };
 #[cfg(feature = "dx12")]
 use sparkle_harness::Dx12OffscreenRenderer;
 use sparkle_runtime::Runtime;
 
-fn quad(x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) -> Vec<OffscreenVertex> {
-    vec![
-        OffscreenVertex::new([x0, y0], color),
-        OffscreenVertex::new([x1, y0], color),
-        OffscreenVertex::new([x1, y1], color),
-        OffscreenVertex::new([x0, y0], color),
-        OffscreenVertex::new([x1, y1], color),
-        OffscreenVertex::new([x0, y1], color),
-    ]
+fn quad(x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) -> OffscreenQuad {
+    OffscreenQuad::new([x0, y0], [x1, y1], color)
 }
 
 struct OffscreenScenario {
@@ -56,7 +49,7 @@ impl Scenario for OffscreenScenario {
     fn offscreen_scene(&self, frame: u64) -> Result<Option<OffscreenScene>, HarnessError> {
         let color = if frame == 1 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
         let half = self.width as f32 / 2.0;
-        OffscreenScene::new(self.width, self.height, quad(0.0, 0.0, half, self.height as f32, color))
+        OffscreenScene::new(self.width, self.height, [0.0; 4], vec![quad(0.0, 0.0, half, self.height as f32, color)])
             .map(Some)
             .map_err(|error| HarnessError::Scenario(error.to_string()))
     }
@@ -152,15 +145,15 @@ impl OffscreenRenderer for FailingRenderer {
 #[test]
 fn frame_and_scene_validation_rejects_bad_inputs() {
     assert_eq!(
-        OffscreenScene::new(0, 10, quad(0.0, 0.0, 1.0, 1.0, [1.0; 4])),
+        OffscreenScene::new(0, 10, [0.0; 4], vec![quad(0.0, 0.0, 1.0, 1.0, [1.0; 4])]),
         Err(OffscreenError::InvalidSize { width: 0, height: 10 })
     );
     assert!(matches!(
-        OffscreenScene::new(4, 4, vec![OffscreenVertex::new([0.0, 0.0], [1.0; 4])]),
+        OffscreenScene::new(4, 4, [0.0; 4], Vec::new()),
         Err(OffscreenError::InvalidScene(_))
     ));
     assert!(matches!(
-        OffscreenScene::new(4, 4, quad(0.0, 0.0, f32::NAN, 1.0, [1.0; 4])),
+        OffscreenScene::new(4, 4, [0.0; 4], vec![quad(0.0, 0.0, f32::NAN, 1.0, [1.0; 4])]),
         Err(OffscreenError::InvalidScene(_))
     ));
     assert!(matches!(
@@ -240,10 +233,10 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
     }
 
     let first = renderer
-        .render(&OffscreenScene::new(127, 73, quad(0.0, 0.0, 63.5, 73.0, [1.0, 0.0, 0.0, 1.0])).expect("scene"))
+        .render(&OffscreenScene::new(127, 73, [0.0; 4], vec![quad(0.0, 0.0, 63.5, 73.0, [1.0, 0.0, 0.0, 1.0])]).expect("scene"))
         .expect("first direct frame");
     let second = renderer
-        .render(&OffscreenScene::new(127, 73, quad(0.0, 0.0, 63.5, 73.0, [0.0, 0.0, 1.0, 1.0])).expect("scene"))
+        .render(&OffscreenScene::new(127, 73, [0.0; 4], vec![quad(0.0, 0.0, 63.5, 73.0, [0.0, 0.0, 1.0, 1.0])]).expect("scene"))
         .expect("second direct frame");
     assert_eq!(first.pixels.len(), 127 * 73 * 4);
     assert_eq!(second.pixels.len(), 127 * 73 * 4);

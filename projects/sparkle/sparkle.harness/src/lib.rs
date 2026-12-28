@@ -30,7 +30,7 @@ pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, Hi
 pub use driver::{HeadlessDriver, PlanExecution};
 pub use observe::{Inspectors, Observation, ProbeValue};
 pub use offscreen::{
-    OffscreenError, OffscreenFrame, OffscreenRecord, OffscreenRenderer, OffscreenRun, OffscreenScene, OffscreenStatus, OffscreenVertex,
+    OffscreenError, OffscreenFrame, OffscreenQuad, OffscreenRecord, OffscreenRenderer, OffscreenRun, OffscreenScene, OffscreenStatus,
     run_offscreen_scenario,
 };
 #[cfg(feature = "dx12")]

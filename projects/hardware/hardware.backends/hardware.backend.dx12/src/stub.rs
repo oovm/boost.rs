@@ -201,6 +201,10 @@ impl ResidentScene {
     pub fn define_view(&mut self, _desc: &ResidentViewDesc) -> Result<()> {
         Err(unsupported())
     }
+    /// Setting a clear colour fails without a device.
+    pub fn set_view_clear_color(&mut self, _view_id: &str, _color: [f32; 4]) -> Result<()> {
+        Err(unsupported())
+    }
     /// Setting visibility fails without a device.
     pub fn set_visibility(&mut self, _view_id: &str, _visible: &[ViewVisibility]) -> Result<()> {
         Err(unsupported())

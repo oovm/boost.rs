@@ -2371,6 +2371,7 @@ struct SceneView {
     desc: ResidentViewDesc,
     groups: BTreeMap<BatchKey, SceneBatch>,
     object_group: BTreeMap<u32, BatchKey>,
+    clear_color: [f32; 4],
 }
 
 struct SceneGpuGeometry {
@@ -2867,9 +2868,28 @@ impl ResidentScene {
                 view.desc = desc.clone();
             }
             None => {
-                self.views.insert(desc.id.clone(), SceneView { desc: desc.clone(), groups: BTreeMap::new(), object_group: BTreeMap::new() });
+                self.views.insert(
+                    desc.id.clone(),
+                    SceneView { desc: desc.clone(), groups: BTreeMap::new(), object_group: BTreeMap::new(), clear_color: [0.0; 4] },
+                );
             }
         }
+        Ok(())
+    }
+
+    /// Sets a view's clear colour (straight RGBA, defaults to transparent black).
+    ///
+    /// # Errors
+    /// Unknown view or non-finite colour component.
+    pub fn set_view_clear_color(&mut self, view_id: &str, color: [f32; 4]) -> Result<()> {
+        if color.iter().any(|component| !component.is_finite()) {
+            return Err(map_backend_err(BackendError("scene clear colour must be finite".into())));
+        }
+        let view = self
+            .views
+            .get_mut(view_id)
+            .ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+        view.clear_color = color;
         Ok(())
     }
 
@@ -2939,7 +2959,7 @@ impl ResidentScene {
         unsafe {
             allocator.Reset().map_err(dx_err)?;
             let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(dx_err)?;
-            list.ClearRenderTargetView(color_rtv, &[0.0, 0.0, 0.0, 0.0], None);
+            list.ClearRenderTargetView(color_rtv, &view.clear_color, None);
             list.ClearRenderTargetView(id_rtv, &[0.0, 0.0, 0.0, 0.0], None);
             list.ClearDepthStencilView(dsv, windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAG_DEPTH, 1.0, 0, None);
             let viewport = D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: view.desc.width as f32, Height: view.desc.height as f32, MinDepth: 0.0, MaxDepth: 1.0 };
