@@ -2,10 +2,11 @@
 //!
 //! 该入口只作产品命令行的薄驱动，不读取游戏安装或归档，不修改场景文件。
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use sparkle_harness::{Expectation, ProbeValue, Scenario, Tolerance, run_offscreen_scenario, run_scenario};
-use sparkle_ra3::{Ra3AdapterScenario, Ra3Scene};
+use sparkle_harness::{Expectation, OffscreenFrame, ProbeValue, Tolerance, run_offscreen_scenario, run_scenario};
+use sparkle_ra3::{GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene};
 use sparkle_runtime::{InputEventKind, KEY_ENTER, KEY_ESCAPE};
 
 fn value_after(args: &[String], name: &str) -> Option<String> {
@@ -17,7 +18,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(scene_path) = value_after(&args, "--scene").map(PathBuf::from)
     else {
-        eprintln!("usage: ra3-sparkle-adapter --scene <scene.json> [--case sim|offscreen] [--steps N] [--out <dir>]");
+        eprintln!("usage: ra3-sparkle-adapter --scene <scene.json> [--case sim|offscreen|gpu-depth] [--steps N] [--out <dir>]");
         std::process::exit(2);
     };
     let case = value_after(&args, "--case").unwrap_or_else(|| "sim".to_string());
@@ -40,8 +41,9 @@ fn main() {
     match case.as_str() {
         "sim" => run_simulation(&scene, steps),
         "offscreen" => run_offscreen(&scene, steps.max(1), out),
+        "gpu-depth" => run_gpu_depth(&scene, out),
         other => {
-            eprintln!("未知用例 `{other}`，只支持 sim 或 offscreen");
+            eprintln!("未知用例 `{other}`，只支持 sim、offscreen 或 gpu-depth");
             std::process::exit(2);
         }
     }
@@ -134,6 +136,123 @@ fn run_offscreen(scene: &Ra3Scene, frames: u64, out: Option<PathBuf>) {
             println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"offscreen\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
             std::process::exit(1);
         }
+    }
+}
+
+fn run_gpu_depth(scene: &Ra3Scene, out: Option<PathBuf>) {
+    let proxy = match build_gpu_proxy_scene(scene) {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+    };
+    let mut renderer = match sparkle_harness::Dx12Offscreen3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+    };
+    let device = renderer.device_identity().to_string();
+    let frame = match renderer.render(&proxy) {
+        Ok(frame) => frame,
+        Err(error) => {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+    };
+    let (opaque_pixels, identified_pixels) = frame.coverage_counts();
+    let mut distinct_ids = BTreeSet::new();
+    let mut matches = 0usize;
+    let mut mismatches = 0usize;
+    let mut sample: Option<(u32, u32, usize, usize)> = None;
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let Some(gpu_index) = frame.pick_instance(x, y)
+            else {
+                continue;
+            };
+            if gpu_index >= scene.objects.len() {
+                mismatches += 1;
+                continue;
+            }
+            distinct_ids.insert(gpu_index);
+            let cpu_pick = scene.pick_at_image(x as f32 + 0.5, y as f32 + 0.5);
+            match cpu_pick {
+                Some(cpu_index) if cpu_index == gpu_index => {
+                    matches += 1;
+                    if sample.is_none() {
+                        sample = Some((x, y, gpu_index, cpu_index));
+                    }
+                }
+                _ => mismatches += 1,
+            }
+        }
+    }
+    let ok = opaque_pixels == identified_pixels && opaque_pixels > 0 && !distinct_ids.is_empty() && matches > 0;
+    let (sample_x, sample_y, sample_gpu, sample_cpu) = match sample {
+        Some((x, y, gpu, cpu)) => (i64::from(x), i64::from(y), gpu as i64, cpu as i64),
+        None => (-1, -1, -1, -1),
+    };
+    let sample_type = sample.map(|(_, _, gpu, _)| scene.objects[gpu].type_name.as_str()).unwrap_or("");
+    let mut color_png = String::new();
+    let mut ids_png = String::new();
+    if let Some(dir) = out {
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&format!("无法创建输出目录：{error}")));
+            std::process::exit(1);
+        }
+        let color_path = dir.join("gpu-depth.png");
+        let ids_path = dir.join("gpu-ids.png");
+        let raw_ok = OffscreenFrame::new(frame.width, frame.height, frame.color.clone()).and_then(|raw| raw.write_png(&color_path));
+        if let Err(error) = raw_ok {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+        let mut palette = Vec::with_capacity(frame.object_ids.len() * 4);
+        for id in &frame.object_ids {
+            if *id == 0 {
+                palette.extend_from_slice(&[0, 0, 0, 0]);
+            }
+            else {
+                palette.extend_from_slice(&[((id * 53) % 256) as u8, ((id * 97) % 256) as u8, ((id * 193) % 256) as u8, 255]);
+            }
+        }
+        let id_ok = OffscreenFrame::new(frame.width, frame.height, palette).and_then(|raw| raw.write_png(&ids_path));
+        if let Err(error) = id_ok {
+            println!("{{\"schema\":\"ra3.gpu-depth-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            std::process::exit(1);
+        }
+        color_png = color_path.to_string_lossy().into_owned();
+        ids_png = ids_path.to_string_lossy().into_owned();
+    }
+    println!(
+        "{{\"schema\":\"ra3.gpu-depth-run/v1\",\"proxy_schema\":{},\"ok\":{},\"backend\":\"hardware-backend-dx12\",\"device\":{},\"width\":{},\"height\":{},\"objects\":{},\"instances\":{},\"triangles\":{},\"draw_calls\":{},\"opaque_pixels\":{},\"identified_pixels\":{},\"distinct_visible_ids\":{},\"cpu_gpu_match_pixels\":{},\"cpu_gpu_mismatch_pixels\":{},\"sample_image_x\":{},\"sample_image_y\":{},\"sample_gpu_index\":{},\"sample_cpu_index\":{},\"sample_type\":{},\"color_png_path\":{},\"ids_png_path\":{}}}",
+        json_string(GPU_PROXY_SCHEMA),
+        ok,
+        json_string(&device),
+        frame.width,
+        frame.height,
+        scene.objects.len(),
+        frame.instances,
+        frame.triangles,
+        frame.draw_calls,
+        opaque_pixels,
+        identified_pixels,
+        distinct_ids.len(),
+        matches,
+        mismatches,
+        sample_x,
+        sample_y,
+        sample_gpu,
+        sample_cpu,
+        json_string(sample_type),
+        json_string(&color_png),
+        json_string(&ids_png)
+    );
+    if !ok {
+        std::process::exit(1);
     }
 }
 

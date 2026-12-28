@@ -12,6 +12,7 @@ pub mod debug;
 pub mod driver;
 pub mod observe;
 pub mod offscreen;
+pub mod offscreen3d;
 pub mod protocol;
 pub mod replay;
 pub mod report;
@@ -34,6 +35,9 @@ pub use offscreen::{
 };
 #[cfg(feature = "dx12")]
 pub use offscreen::{Dx12OffscreenRenderer, default_offscreen_renderer};
+pub use offscreen3d::{Offscreen3dFrame, Offscreen3dScene, OffscreenVertex3d};
+#[cfg(feature = "dx12")]
+pub use offscreen3d::Dx12Offscreen3dRenderer;
 pub use protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest};
 pub use replay::{
     FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, recording_from_report_json,

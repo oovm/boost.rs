@@ -1,7 +1,8 @@
 //! Red Alert 3 只读场景适配层：消费产品导出的场景 JSON，接入 Sparkle 固定步长运行时与无头 harness。
 //!
 //! 本层只维护输入、坐标、选择和退出状态，不另设计时器；暂停、单步、回放、输入注入与
-//! 离屏取证全部使用 Sparkle 公共能力。当前不包含深度遮挡、拾取缓冲、UI 或 DPI 缩放实现。
+//! 离屏取证全部使用 Sparkle 公共能力。当前提供通用 GPU 代理面片的深度与对象 ID 读回；
+//! 原版模型、真实 UI 与 DPI 布局合同仍未实现。
 
 use sparkle_ecs::World;
 use sparkle_harness::{
@@ -14,6 +15,9 @@ use sparkle_runtime::{
 
 mod scene;
 pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SceneAxes, SceneObject};
+
+pub mod gpu;
+pub use gpu::{GPU_PROXY_SCHEMA, PROXY_COLOR, PROXY_HALF_EXTENT, build_gpu_proxy_scene, proxy_depth};
 
 /// 光标移动键码（PC 常见扫描码兼容值，仅作为输入注入的键位）。
 pub const RA3_KEY_LEFT: u32 = 37;
