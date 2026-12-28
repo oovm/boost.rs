@@ -1,0 +1,377 @@
+//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v1` JSON。
+//!
+//! 场景只描述地图尺度与对象世界坐标，不持有运行时状态，也不包含任何材质或模拟规则。
+
+use std::collections::BTreeMap;
+
+/// 产品场景格式标识。
+pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v1";
+
+/// 坐标轴说明，与产品统一坐标合同保持同一文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneAxes {
+    /// 地图格 X 轴。
+    pub grid_x: String,
+    /// 地图格 Y 轴。
+    pub grid_y: String,
+    /// 图像 X 轴。
+    pub image_x: String,
+    /// 图像 Y 轴。
+    pub image_y: String,
+    /// 纵轴换算规则。
+    pub vertical_rule: String,
+}
+
+/// 地图尺度。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapExtent {
+    /// 地图格宽度。
+    pub width: u32,
+    /// 地图格高度。
+    pub height: u32,
+    /// 边界圈格数。
+    pub border_width: u32,
+    /// 每格世界单位。
+    pub cell_world_size: f32,
+    /// 坐标轴说明。
+    pub axes: SceneAxes,
+}
+
+/// 只读地图对象。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneObject {
+    /// 对象类型名。
+    pub type_name: String,
+    /// 世界横坐标。
+    pub world_x: f32,
+    /// 世界纵坐标。
+    pub world_y: f32,
+}
+
+/// 一份只读场景。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ra3Scene {
+    /// 地图尺度。
+    pub map: MapExtent,
+    /// 有效对象列表，保持产品导出顺序。
+    pub objects: Vec<SceneObject>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    index: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { bytes: text.as_bytes(), index: 0 }
+    }
+
+    fn parse(mut self) -> Result<Json, String> {
+        self.skip_space();
+        let value = self.value()?;
+        self.skip_space();
+        if self.index != self.bytes.len() {
+            return Err(format!("JSON 末尾存在多余内容，位置 {}", self.index));
+        }
+        Ok(value)
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(byte) = self.bytes.get(self.index) {
+            if matches!(byte, b' ' | b'\n' | b'\r' | b'\t') {
+                self.index += 1;
+            }
+            else {
+                break;
+            }
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.skip_space();
+        match self.bytes.get(self.index) {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => self.string().map(Json::String),
+            Some(b't') => self.literal(b"true", Json::Bool(true)),
+            Some(b'f') => self.literal(b"false", Json::Bool(false)),
+            Some(b'n') => self.literal(b"null", Json::Null),
+            Some(b'-') | Some(b'0'..=b'9') => self.number(),
+            Some(byte) => Err(format!("JSON 位置 {} 出现非法字节 {byte}", self.index)),
+            None => Err("JSON 意外结束".to_string()),
+        }
+    }
+
+    fn literal(&mut self, expected: &[u8], value: Json) -> Result<Json, String> {
+        if self.bytes[self.index..].starts_with(expected) {
+            self.index += expected.len();
+            Ok(value)
+        }
+        else {
+            Err(format!("JSON 位置 {} 字面量不匹配", self.index))
+        }
+    }
+
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.index;
+        if self.bytes.get(self.index) == Some(&b'-') {
+            self.index += 1;
+        }
+        let digits_start = self.index;
+        while matches!(self.bytes.get(self.index), Some(b'0'..=b'9')) {
+            self.index += 1;
+        }
+        if self.index == digits_start {
+            return Err(format!("JSON 位置 {start} 数字缺少整数部分"));
+        }
+        if self.bytes.get(self.index) == Some(&b'.') {
+            self.index += 1;
+            let fraction_start = self.index;
+            while matches!(self.bytes.get(self.index), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+            if self.index == fraction_start {
+                return Err(format!("JSON 位置 {} 数字缺少小数部分", self.index));
+            }
+        }
+        if matches!(self.bytes.get(self.index), Some(b'e') | Some(b'E')) {
+            self.index += 1;
+            if matches!(self.bytes.get(self.index), Some(b'+') | Some(b'-')) {
+                self.index += 1;
+            }
+            let exponent_start = self.index;
+            while matches!(self.bytes.get(self.index), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+            if self.index == exponent_start {
+                return Err(format!("JSON 位置 {} 数字缺少指数部分", self.index));
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.index]).map_err(|_| "JSON 数字不是 UTF-8".to_string())?;
+        let value = text.parse::<f64>().map_err(|_| format!("JSON 数字无法解析：{text}"))?;
+        if !value.is_finite() {
+            return Err(format!("JSON 数字不是有限值：{text}"));
+        }
+        Ok(Json::Number(value))
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        if self.bytes.get(self.index) != Some(&b'"') {
+            return Err(format!("JSON 位置 {} 需要字符串", self.index));
+        }
+        self.index += 1;
+        let mut output = String::new();
+        while let Some(&byte) = self.bytes.get(self.index) {
+            self.index += 1;
+            match byte {
+                b'"' => return Ok(output),
+                b'\\' => {
+                    let escaped = *self.bytes.get(self.index).ok_or_else(|| "JSON 字符串转义意外结束".to_string())?;
+                    self.index += 1;
+                    match escaped {
+                        b'"' => output.push('"'),
+                        b'\\' => output.push('\\'),
+                        b'/' => output.push('/'),
+                        b'b' => output.push('\u{0008}'),
+                        b'f' => output.push('\u{000c}'),
+                        b'n' => output.push('\n'),
+                        b'r' => output.push('\r'),
+                        b't' => output.push('\t'),
+                        b'u' => {
+                            let code = self.hex4()?;
+                            let ch = if (0xD800..=0xDBFF).contains(&code) {
+                                if self.bytes.get(self.index) != Some(&b'\\') || self.bytes.get(self.index + 1) != Some(&b'u') {
+                                    return Err("JSON 高代理项后缺少低代理项".to_string());
+                                }
+                                self.index += 2;
+                                let low = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err("JSON 低代理项范围非法".to_string());
+                                }
+                                let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                                char::from_u32(combined).ok_or_else(|| "JSON 代理对无法解码".to_string())?
+                            }
+                            else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err("JSON 出现孤立低代理项".to_string());
+                            }
+                            else {
+                                char::from_u32(code).ok_or_else(|| "JSON Unicode 转义非法".to_string())?
+                            };
+                            output.push(ch);
+                        }
+                        other => return Err(format!("JSON 位置 {} 未知转义字节 {other}", self.index - 1)),
+                    }
+                }
+                0x00..=0x1F => return Err(format!("JSON 字符串位置 {} 出现未转义控制字符", self.index - 1)),
+                0x20..=0x7F => output.push(byte as char),
+                _ => {
+                    // 非 ASCII UTF-8 字节序列：从起始字节回退后按完整字符解析。
+                    self.index -= 1;
+                    let rest = std::str::from_utf8(&self.bytes[self.index..]).map_err(|_| "JSON 字符串不是合法 UTF-8".to_string())?;
+                    let ch = rest.chars().next().ok_or_else(|| "JSON 字符串意外结束".to_string())?;
+                    output.push(ch);
+                    self.index += ch.len_utf8();
+                }
+            }
+        }
+        Err("JSON 字符串缺少结尾引号".to_string())
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let slice = self.bytes.get(self.index..self.index + 4).ok_or_else(|| "JSON Unicode 转义不完整".to_string())?;
+        let text = std::str::from_utf8(slice).map_err(|_| "JSON Unicode 转义不是 ASCII".to_string())?;
+        let value = u32::from_str_radix(text, 16).map_err(|_| format!("JSON Unicode 转义非法：{text}"))?;
+        self.index += 4;
+        Ok(value)
+    }
+
+    fn array(&mut self) -> Result<Json, String> {
+        self.index += 1;
+        let mut items = Vec::new();
+        self.skip_space();
+        if self.bytes.get(self.index) == Some(&b']') {
+            self.index += 1;
+            return Ok(Json::Array(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip_space();
+            match self.bytes.get(self.index) {
+                Some(b',') => self.index += 1,
+                Some(b']') => {
+                    self.index += 1;
+                    return Ok(Json::Array(items));
+                }
+                _ => return Err(format!("JSON 数组位置 {} 需要逗号或右中括号", self.index)),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, String> {
+        self.index += 1;
+        let mut entries = BTreeMap::new();
+        self.skip_space();
+        if self.bytes.get(self.index) == Some(&b'}') {
+            self.index += 1;
+            return Ok(Json::Object(entries));
+        }
+        loop {
+            self.skip_space();
+            let key = self.string()?;
+            self.skip_space();
+            if self.bytes.get(self.index) != Some(&b':') {
+                return Err(format!("JSON 对象位置 {} 需要冒号", self.index));
+            }
+            self.index += 1;
+            let value = self.value()?;
+            if entries.insert(key.clone(), value).is_some() {
+                return Err(format!("JSON 对象出现重复键 `{key}`"));
+            }
+            self.skip_space();
+            match self.bytes.get(self.index) {
+                Some(b',') => self.index += 1,
+                Some(b'}') => {
+                    self.index += 1;
+                    return Ok(Json::Object(entries));
+                }
+                _ => return Err(format!("JSON 对象位置 {} 需要逗号或右大括号", self.index)),
+            }
+        }
+    }
+}
+
+fn object<'a>(value: &'a Json, context: &str) -> Result<&'a BTreeMap<String, Json>, String> {
+    match value {
+        Json::Object(entries) => Ok(entries),
+        _ => Err(format!("{context} 必须是对象")),
+    }
+}
+
+fn array<'a>(value: &'a Json, context: &str) -> Result<&'a [Json], String> {
+    match value {
+        Json::Array(items) => Ok(items),
+        _ => Err(format!("{context} 必须是数组")),
+    }
+}
+
+fn string_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
+    match entries.get(field) {
+        Some(Json::String(text)) => Ok(text.clone()),
+        _ => Err(format!("{context}.{field} 必须是非空字符串")),
+    }
+}
+
+fn number_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<f64, String> {
+    match entries.get(field) {
+        Some(Json::Number(value)) if value.is_finite() => Ok(*value),
+        _ => Err(format!("{context}.{field} 必须是有限数字")),
+    }
+}
+
+fn unsigned_integer(value: f64, context: &str) -> Result<u32, String> {
+    if value >= 0.0 && value <= f64::from(u32::MAX) && value.fract() == 0.0 {
+        Ok(value as u32)
+    }
+    else {
+        Err(format!("{context} 必须是非负整数"))
+    }
+}
+
+impl Ra3Scene {
+    /// 解析并校验场景 JSON；任何字段缺失或类型不符都返回可读错误。
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let parsed = Parser::new(text).parse()?;
+        let root = object(&parsed, "根节点")?;
+        let schema = string_field(root, "schema", "根节点")?;
+        if schema != SCENE_SCHEMA {
+            return Err(format!("不支持的场景 schema `{schema}`，需要 `{SCENE_SCHEMA}`"));
+        }
+        let map = object(root.get("map").ok_or_else(|| "缺少 map".to_string())?, "map")?;
+        let width = unsigned_integer(number_field(map, "width", "map")?, "map.width")?;
+        let height = unsigned_integer(number_field(map, "height", "map")?, "map.height")?;
+        if width == 0 || height == 0 {
+            return Err("map.width 与 map.height 必须大于零".to_string());
+        }
+        let border_width = unsigned_integer(number_field(map, "borderWidth", "map")?, "map.borderWidth")?;
+        let cell_world_size = number_field(map, "cellWorldSize", "map")?;
+        if cell_world_size <= 0.0 {
+            return Err("map.cellWorldSize 必须大于零".to_string());
+        }
+        let axes = object(map.get("axes").ok_or_else(|| "缺少 map.axes".to_string())?, "map.axes")?;
+        let axes = SceneAxes {
+            grid_x: string_field(axes, "gridX", "map.axes")?,
+            grid_y: string_field(axes, "gridY", "map.axes")?,
+            image_x: string_field(axes, "imageX", "map.axes")?,
+            image_y: string_field(axes, "imageY", "map.axes")?,
+            vertical_rule: string_field(axes, "verticalRule", "map.axes")?,
+        };
+        let raw_objects = array(root.get("objects").ok_or_else(|| "缺少 objects".to_string())?, "objects")?;
+        let mut objects = Vec::with_capacity(raw_objects.len());
+        for (index, item) in raw_objects.iter().enumerate() {
+            let context = format!("objects[{index}]");
+            let entry = object(item, &context)?;
+            let type_name = string_field(entry, "typeName", &context)?;
+            if type_name.is_empty() {
+                return Err(format!("{context}.typeName 不能为空"));
+            }
+            let world_x = number_field(entry, "worldX", &context)?;
+            let world_y = number_field(entry, "worldY", &context)?;
+            if !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&world_x) || !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&world_y) {
+                return Err(format!("{context} 世界坐标超出 f32 范围"));
+            }
+            objects.push(SceneObject { type_name, world_x: world_x as f32, world_y: world_y as f32 });
+        }
+        Ok(Self { map: MapExtent { width, height, border_width, cell_world_size: cell_world_size as f32, axes }, objects })
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "sparkle-ra3"
+description = "Red Alert 3 read-only scene adapter over Sparkle runtime and headless harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+sparkle-ecs = { workspace = true }
+sparkle-harness = { workspace = true }
+sparkle-runtime = { workspace = true }

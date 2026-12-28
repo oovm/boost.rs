@@ -6105,6 +6105,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparkle-ra3"
+version = "0.1.0"
+dependencies = [
+ "sparkle-ecs",
+ "sparkle-harness",
+ "sparkle-runtime",
+]
+
+[[package]]
 name = "sparkle-runtime"
 version = "0.1.0"
 dependencies = [
