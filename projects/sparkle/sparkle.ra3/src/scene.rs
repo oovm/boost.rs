@@ -1,11 +1,14 @@
-//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v1` JSON。
+//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v2` JSON，并兼容缺少高度与朝向的 v1。
 //!
-//! 场景只描述地图尺度与对象世界坐标，不持有运行时状态，也不包含任何材质或模拟规则。
+//! 场景只描述地图尺度与对象世界坐标、真实高度及朝向，不持有运行时状态，也不包含任何材质或模拟规则。
 
 use std::collections::BTreeMap;
 
-/// 产品场景格式标识。
-pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v1";
+/// 产品场景格式标识；v2 起每个对象必须带 `worldZ` 与 `angle`。
+pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v2";
+
+/// 旧版场景标识；仅用于兼容读取，未提供的高度与朝向按 0 处理。
+pub const SCENE_SCHEMA_V1: &str = "ra3.sparkle-scene/v1";
 
 /// 坐标轴说明，与产品统一坐标合同保持同一文字。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,10 @@ pub struct SceneObject {
     pub world_x: f32,
     /// 世界纵坐标。
     pub world_y: f32,
+    /// 对象真实世界高度（地图 ObjectsList 的 position.z），未重算或平滑。
+    pub world_z: f32,
+    /// 对象朝向弧度（地图 ObjectsList 的 angle），绕世界 XY 平面旋转代理面片。
+    pub angle: f32,
 }
 
 /// 一份只读场景。
@@ -334,9 +341,13 @@ impl Ra3Scene {
         let parsed = Parser::new(text).parse()?;
         let root = object(&parsed, "根节点")?;
         let schema = string_field(root, "schema", "根节点")?;
-        if schema != SCENE_SCHEMA {
-            return Err(format!("不支持的场景 schema `{schema}`，需要 `{SCENE_SCHEMA}`"));
-        }
+        let has_height_and_heading = match schema.as_str() {
+            SCENE_SCHEMA => true,
+            SCENE_SCHEMA_V1 => false,
+            other => {
+                return Err(format!("不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}` 或 `{SCENE_SCHEMA_V1}`"));
+            }
+        };
         let map = object(root.get("map").ok_or_else(|| "缺少 map".to_string())?, "map")?;
         let width = unsigned_integer(number_field(map, "width", "map")?, "map.width")?;
         let height = unsigned_integer(number_field(map, "height", "map")?, "map.height")?;
@@ -367,10 +378,24 @@ impl Ra3Scene {
             }
             let world_x = number_field(entry, "worldX", &context)?;
             let world_y = number_field(entry, "worldY", &context)?;
-            if !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&world_x) || !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&world_y) {
-                return Err(format!("{context} 世界坐标超出 f32 范围"));
+            let (world_z, angle) = if has_height_and_heading {
+                (number_field(entry, "worldZ", &context)?, number_field(entry, "angle", &context)?)
             }
-            objects.push(SceneObject { type_name, world_x: world_x as f32, world_y: world_y as f32 });
+            else {
+                (0.0, 0.0)
+            };
+            for (name, value) in [("worldX", world_x), ("worldY", world_y), ("worldZ", world_z), ("angle", angle)] {
+                if !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&value) {
+                    return Err(format!("{context}.{name} 超出 f32 范围"));
+                }
+            }
+            objects.push(SceneObject {
+                type_name,
+                world_x: world_x as f32,
+                world_y: world_y as f32,
+                world_z: world_z as f32,
+                angle: angle as f32,
+            });
         }
         Ok(Self { map: MapExtent { width, height, border_width, cell_world_size: cell_world_size as f32, axes }, objects })
     }

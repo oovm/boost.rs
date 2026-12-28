@@ -10,7 +10,7 @@ use sparkle_ra3::{
 use sparkle_runtime::{Advance, InputEventKind, KEY_ENTER, KEY_ESCAPE, Phase, Runtime, RuntimeStatus};
 
 const SCENE_JSON: &str = r#"{
-  "schema": "ra3.sparkle-scene/v1",
+  "schema": "ra3.sparkle-scene/v2",
   "map": {
     "width": 4,
     "height": 4,
@@ -25,8 +25,8 @@ const SCENE_JSON: &str = r#"{
     }
   },
   "objects": [
-    {"typeName": "TestTank", "worldX": 10, "worldY": 20},
-    {"typeName": "PowerPlant", "worldX": -5, "worldY": -5}
+    {"typeName": "TestTank", "worldX": 10, "worldY": 20, "worldZ": 12.5, "angle": 0.5},
+    {"typeName": "PowerPlant", "worldX": -5, "worldY": -5, "worldZ": -3.25, "angle": -1.25}
   ]
 }"#;
 
@@ -59,9 +59,19 @@ fn scene_parser_accepts_product_schema_and_rejects_bad_contracts() {
     assert_eq!(parsed.map.border_width, 1);
     assert_eq!(parsed.objects.len(), 2);
     assert_eq!(parsed.objects[0].type_name, "TestTank");
+    assert_eq!(parsed.objects[0].world_z, 12.5);
+    assert_eq!(parsed.objects[0].angle, 0.5);
+    assert_eq!(parsed.objects[1].world_z, -3.25);
+    assert_eq!(parsed.objects[1].angle, -1.25);
     assert!(parsed.world_to_image(10.0, 20.0) == (2.0, 1.0));
-    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("ra3.sparkle-scene/v1", "wrong/v9")).is_err());
-    assert!(Ra3Scene::from_json(r#"{"schema":"ra3.sparkle-scene/v1","map":{},"objects":[]}"#).is_err());
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("ra3.sparkle-scene/v2", "wrong/v9")).is_err());
+    assert!(Ra3Scene::from_json(r#"{"schema":"ra3.sparkle-scene/v2","map":{},"objects":[]}"#).is_err());
+    let missing_height = SCENE_JSON.replace(",\n \"worldZ\": 12.5", "").replace("\"worldZ\": 12.5, ", "");
+    assert!(Ra3Scene::from_json(&missing_height).is_err(), "v2 缺少 worldZ 必须拒绝");
+    let legacy = r#"{"schema":"ra3.sparkle-scene/v1","map":{"width":4,"height":4,"borderWidth":0,"cellWorldSize":10,"axes":{"gridX":"x","gridY":"y","imageX":"ix","imageY":"iy","verticalRule":"r"}},"objects":[{"typeName":"Legacy","worldX":1,"worldY":2}]}"#;
+    let old = Ra3Scene::from_json(legacy).expect("v1 兼容读取");
+    assert_eq!(old.objects[0].world_z, 0.0);
+    assert_eq!(old.objects[0].angle, 0.0);
 }
 
 #[test]

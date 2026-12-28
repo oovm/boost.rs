@@ -1,7 +1,14 @@
-//! RA3 GPU 代理布局的深度与对象 ID 读回合同测试。
+//! RA3 GPU 代理布局的真实高度深度、朝向与对象 ID 读回合同测试。
 
 use sparkle_harness::Dx12Offscreen3dRenderer;
-use sparkle_ra3::{MapExtent, Ra3Scene, SceneAxes, SceneObject, build_gpu_proxy_scene, proxy_depth};
+use sparkle_ra3::{
+    MapExtent, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, Ra3Scene, SceneAxes, SceneObject, build_gpu_proxy_scene,
+    proxy_depth, world_z_range,
+};
+
+fn object(type_name: &str, world_x: f32, world_y: f32, world_z: f32, angle: f32) -> SceneObject {
+    SceneObject { type_name: type_name.to_string(), world_x, world_y, world_z, angle }
+}
 
 fn scene_with(objects: Vec<SceneObject>) -> Ra3Scene {
     Ra3Scene {
@@ -23,18 +30,18 @@ fn scene_with(objects: Vec<SceneObject>) -> Ra3Scene {
 }
 
 #[test]
-fn gpu_proxy_layout_follows_coordinate_contract_one_instance_per_object() {
-    let scene = scene_with(vec![
-        SceneObject { type_name: "A".to_string(), world_x: 10.5, world_y: 50.5 },
-        SceneObject { type_name: "B".to_string(), world_x: 32.0, world_y: 32.0 },
-    ]);
+fn gpu_proxy_uses_object_height_for_depth_and_angle_for_rotation() {
+    let scene = scene_with(vec![object("A", 10.5, 50.5, 5.0, 0.0), object("B", 32.0, 32.0, 25.0, std::f32::consts::FRAC_PI_4)]);
+    assert_eq!(world_z_range(&scene), (5.0, 25.0));
     let proxy = build_gpu_proxy_scene(&scene).expect("proxy scene");
     assert_eq!(proxy.width, 64);
     assert_eq!(proxy.height, 64);
     assert_eq!(proxy.vertices.len(), 4);
     assert_eq!(proxy.indices.len(), 6);
     assert_eq!(proxy.instances.len(), scene.objects.len());
-    // 第一对象：世界 (10.5,50.5) -> 图像 (10.5,13.5) -> NDC 左上附近。
+    let scale_x = PROXY_HALF_EXTENT * 2.0 / 64.0;
+    let scale_y = PROXY_HALF_EXTENT * 2.0 / 64.0;
+    // 第一对象：世界 (10.5,50.5) -> 图像 (10.5,13.5)；z=5 为最低高度，深度取远端值，朝向 0 不旋转。
     let first = proxy.instances[0];
     let image_x = 10.5f32;
     let image_y = 13.5f32;
@@ -42,30 +49,49 @@ fn gpu_proxy_layout_follows_coordinate_contract_one_instance_per_object() {
     let expected_y = 1.0 - 2.0 * image_y / 64.0;
     assert!((first[3][0] - expected_x).abs() < 1e-6);
     assert!((first[3][1] - expected_y).abs() < 1e-6);
-    assert!((first[3][2] - proxy_depth(0)).abs() < f32::EPSILON);
-    // 第二个实例下标 1 的稳定代理深度比第一个更近（值更小）。
-    assert!(proxy_depth(1) < proxy_depth(0));
+    assert!((first[3][2] - PROXY_FAR_DEPTH).abs() < 1e-6);
+    assert!((first[0][0] - scale_x).abs() < 1e-6 && first[0][1].abs() < 1e-6);
+    assert!(first[1][0].abs() < 1e-6 && (first[1][1] - scale_y).abs() < 1e-6);
+    // 第二对象：z=25 为最高高度，深度取近端值且比第一对象更近；45° 朝向进入旋转矩阵。
+    let second = proxy.instances[1];
+    assert!((second[3][2] - PROXY_NEAR_DEPTH).abs() < 1e-6);
+    assert!(second[3][2] < first[3][2]);
+    let (sin, cos) = (std::f32::consts::FRAC_PI_4.sin(), std::f32::consts::FRAC_PI_4.cos());
+    assert!((second[0][0] - scale_x * cos).abs() < 1e-6);
+    assert!((second[0][1] - scale_y * sin).abs() < 1e-6);
+    assert!((second[1][0] + scale_x * sin).abs() < 1e-6);
+    assert!((second[1][1] - scale_y * cos).abs() < 1e-6);
+    // 线性映射、夹紧与退化高度。
+    assert!((proxy_depth(15.0, 5.0, 25.0) - 0.5).abs() < 1e-6);
+    assert!((proxy_depth(-100.0, 5.0, 25.0) - PROXY_FAR_DEPTH).abs() < 1e-6);
+    assert!((proxy_depth(100.0, 5.0, 25.0) - PROXY_NEAR_DEPTH).abs() < 1e-6);
+    assert!((proxy_depth(7.0, 7.0, 7.0) - 0.5).abs() < 1e-6);
 }
 
 #[test]
-fn gpu_proxy_empty_layout_is_rejected_before_device_use() {
-    assert!(proxy_depth(0).is_finite() && proxy_depth(0) > 0.0 && proxy_depth(0) < 1.0);
+fn gpu_proxy_empty_or_non_finite_layout_is_rejected_before_device_use() {
+    assert!(proxy_depth(0.0, 0.0, 70.0).is_finite() && proxy_depth(0.0, 0.0, 70.0) > 0.0 && proxy_depth(0.0, 0.0, 70.0) < 1.0);
     let empty = scene_with(Vec::new());
+    assert_eq!(world_z_range(&empty), (0.0, 0.0));
     // 空对象没有任何实例，必须在构造阶段拒绝，避免提交伪几何或空绘制。
     let error = build_gpu_proxy_scene(&empty).expect_err("空布局不能构造 GPU 场景");
     assert!(error.to_string().contains("at least one instance"));
+    let mut non_finite = scene_with(vec![object("Broken", 32.0, 32.0, 0.0, 0.0)]);
+    non_finite.objects[0].world_z = f32::NAN;
+    let error = build_gpu_proxy_scene(&non_finite).expect_err("非有限高度不能构造 GPU 场景");
+    assert!(error.to_string().contains("非有限"));
 }
 
 #[test]
-fn gpu_proxy_depth_and_id_pick_beats_cpu_tie_for_overlapping_objects() {
+fn gpu_proxy_depth_and_id_pick_uses_real_height_for_overlapping_objects() {
     let Ok(mut renderer) = Dx12Offscreen3dRenderer::new()
     else {
         eprintln!("跳过：没有可用 DX12 适配器");
         return;
     };
     let scene = scene_with(vec![
-        SceneObject { type_name: "FarOrNear".to_string(), world_x: 32.0, world_y: 32.0 },
-        SceneObject { type_name: "NearerProxy".to_string(), world_x: 32.0, world_y: 32.0 },
+        object("LowObject", 32.0, 32.0, 0.0, 0.0),
+        object("HighObject", 32.0, 32.0, 70.0, 0.0),
     ]);
     let proxy = build_gpu_proxy_scene(&scene).expect("proxy scene");
     let frame = renderer.render(&proxy).expect("GPU proxy render");
@@ -75,7 +101,7 @@ fn gpu_proxy_depth_and_id_pick_beats_cpu_tie_for_overlapping_objects() {
     assert_eq!(frame.instances, 2);
     assert_eq!(frame.draw_calls, 1);
     assert_eq!(frame.triangles, 2, "代理面片由两个三角形组成");
-    // 两个对象位置相同：CPU 等距拾取按较低索引选 0；GPU 深度更近的是索引 1，ID 读回必须选 1。
+    // 两个对象平面位置相同：CPU 等距拾取按较低索引选 0；GPU 必须按真实高度让索引 1（z=70）胜出。
     assert_eq!(scene.pick_at_image(32.5, 32.5), Some(0));
     assert_eq!(frame.pick_instance(32, 32), Some(1));
     assert_eq!(frame.object_id(32, 32), Some(2));
@@ -91,7 +117,7 @@ fn gpu_proxy_single_object_picks_only_at_its_coordinate_image_pixel() {
         eprintln!("跳过：没有可用 DX12 适配器");
         return;
     };
-    let scene = scene_with(vec![SceneObject { type_name: "Isolated".to_string(), world_x: 10.5, world_y: 50.5 }]);
+    let scene = scene_with(vec![object("Isolated", 10.5, 50.5, 0.0, 0.0)]);
     let proxy = build_gpu_proxy_scene(&scene).expect("proxy scene");
     let frame = renderer.render(&proxy).expect("GPU proxy render");
     // 图像 (10.5,13.5) 精确落在像素 (10,13) 的中心。

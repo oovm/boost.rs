@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use sparkle_harness::{Expectation, OffscreenFrame, ProbeValue, Tolerance, run_offscreen_scenario, run_scenario};
-use sparkle_ra3::{GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene};
+use sparkle_ra3::{GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene, world_z_range};
 use sparkle_runtime::{InputEventKind, KEY_ENTER, KEY_ESCAPE};
 
 fn value_after(args: &[String], name: &str) -> Option<String> {
@@ -140,6 +140,12 @@ fn run_offscreen(scene: &Ra3Scene, frames: u64, out: Option<PathBuf>) {
 }
 
 fn run_gpu_depth(scene: &Ra3Scene, out: Option<PathBuf>) {
+    let (min_world_z, max_world_z) = world_z_range(scene);
+    let depth_bits = |value: f32| if value == 0.0 { 0u32 } else { value.to_bits() };
+    let distinct_world_z: BTreeSet<u32> = scene.objects.iter().map(|object| depth_bits(object.world_z)).collect();
+    let distinct_angles: BTreeSet<u32> = scene.objects.iter().map(|object| depth_bits(object.angle)).collect();
+    let nonzero_z_objects = scene.objects.iter().filter(|object| object.world_z != 0.0).count();
+    let oriented_objects = scene.objects.iter().filter(|object| object.angle != 0.0).count();
     let proxy = match build_gpu_proxy_scene(scene) {
         Ok(proxy) => proxy,
         Err(error) => {
@@ -190,7 +196,11 @@ fn run_gpu_depth(scene: &Ra3Scene, out: Option<PathBuf>) {
             }
         }
     }
-    let ok = opaque_pixels == identified_pixels && opaque_pixels > 0 && !distinct_ids.is_empty() && matches > 0;
+    let ok = opaque_pixels == identified_pixels
+        && opaque_pixels > 0
+        && !distinct_ids.is_empty()
+        && matches > 0
+        && frame.instances as usize == scene.objects.len();
     let (sample_x, sample_y, sample_gpu, sample_cpu) = match sample {
         Some((x, y, gpu, cpu)) => (i64::from(x), i64::from(y), gpu as i64, cpu as i64),
         None => (-1, -1, -1, -1),
@@ -228,7 +238,7 @@ fn run_gpu_depth(scene: &Ra3Scene, out: Option<PathBuf>) {
         ids_png = ids_path.to_string_lossy().into_owned();
     }
     println!(
-        "{{\"schema\":\"ra3.gpu-depth-run/v1\",\"proxy_schema\":{},\"ok\":{},\"backend\":\"hardware-backend-dx12\",\"device\":{},\"width\":{},\"height\":{},\"objects\":{},\"instances\":{},\"triangles\":{},\"draw_calls\":{},\"opaque_pixels\":{},\"identified_pixels\":{},\"distinct_visible_ids\":{},\"cpu_gpu_match_pixels\":{},\"cpu_gpu_mismatch_pixels\":{},\"sample_image_x\":{},\"sample_image_y\":{},\"sample_gpu_index\":{},\"sample_cpu_index\":{},\"sample_type\":{},\"color_png_path\":{},\"ids_png_path\":{}}}",
+        "{{\"schema\":\"ra3.gpu-depth-run/v1\",\"proxy_schema\":{},\"ok\":{},\"backend\":\"hardware-backend-dx12\",\"device\":{},\"width\":{},\"height\":{},\"objects\":{},\"instances\":{},\"nonzero_z_objects\":{},\"oriented_objects\":{},\"distinct_world_z\":{},\"distinct_angles\":{},\"world_z_min\":{},\"world_z_max\":{},\"triangles\":{},\"draw_calls\":{},\"opaque_pixels\":{},\"identified_pixels\":{},\"distinct_visible_ids\":{},\"cpu_gpu_match_pixels\":{},\"cpu_gpu_mismatch_pixels\":{},\"sample_image_x\":{},\"sample_image_y\":{},\"sample_gpu_index\":{},\"sample_cpu_index\":{},\"sample_type\":{},\"color_png_path\":{},\"ids_png_path\":{}}}",
         json_string(GPU_PROXY_SCHEMA),
         ok,
         json_string(&device),
@@ -236,6 +246,12 @@ fn run_gpu_depth(scene: &Ra3Scene, out: Option<PathBuf>) {
         frame.height,
         scene.objects.len(),
         frame.instances,
+        nonzero_z_objects,
+        oriented_objects,
+        distinct_world_z.len(),
+        distinct_angles.len(),
+        min_world_z,
+        max_world_z,
         frame.triangles,
         frame.draw_calls,
         opaque_pixels,
