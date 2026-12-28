@@ -842,45 +842,31 @@ fn parse_animation(
     let attachments_section = a.get("attachments").and_then(Value::as_object);
     if let Some(att_map) = attachments_section {
         for (skin_name, slot_obj) in att_map {
-            let skin_idx = skins.iter().position(|s| s.name == *skin_name).unwrap_or(0);
-            let skin = &skins[skin_idx];
             if let Some(slot_map) = slot_obj.as_object() {
                 for (slot_name, att_obj) in slot_map {
                     let slot_index = find_slot_idx(slots, slot_name)?;
                     if let Some(att_map) = att_obj.as_object() {
                         for (att_key, body) in att_map {
                             if let Some(deform_arr) = body.get("deform").and_then(Value::as_array) {
-                                let Some(att) = skin.find(slot_index, att_key).or_else(|| {
-                                    skins.iter().find(|s| s.name == "default").and_then(|s| s.find(slot_index, att_key))
-                                }) else {
-                                    return Err(SpineJsonError(format!("deform targets missing attachment `{skin_name}/{slot_name}/{att_key}`")));
-                                };
-                                let vsrc = attachment_vertices(att).unwrap();
-                                let base_xy = vsrc.base_deform_xy();
-                                let mut frames = Vec::with_capacity(deform_arr.len());
-                                for f in deform_arr {
-                                    let mut offsets = vec![0.0_f32; base_xy.len()];
-                                    if let Some(arr) = f.get("vertices").and_then(Value::as_array) {
-                                        let start = usize_field(f, "offset", 0);
-                                        for (k, v) in arr.iter().enumerate() {
-                                            if let (Some(dst), Some(src)) = (offsets.get_mut(start + k), v.as_f64()) {
-                                                *dst = src as f32;
-                                            }
-                                        }
-                                    }
-                                    let positions = base_xy.iter().zip(offsets.iter()).map(|(b, o)| b + o).collect();
-                                    frames.push(SpineDeformFrame { time: num(f, "time", 0.0), curve: curve_spec(f, 1), positions });
-                                }
-                                out.deform_timelines.push(SpineDeformTimeline {
-                                    skin_name: skin.name.clone(),
+                                push_deform_timeline(
+                                    &mut out,
+                                    skins,
+                                    skin_name,
                                     slot_index,
-                                    attachment_name: att_key.clone(),
-                                    weighted: vsrc.weighted,
-                                    pair_to_vertex_and_bone: vsrc.pair_to_vertex_and_bone(),
-                                    frames,
-                                });
+                                    slot_name,
+                                    att_key,
+                                    deform_arr,
+                                )?;
                             }
                             if let Some(seq_arr) = body.get("sequence").and_then(Value::as_array) {
+                                let skin = skins
+                                    .iter()
+                                    .find(|s| s.name == *skin_name)
+                                    .or_else(|| skins.iter().find(|s| s.name == "default"))
+                                    .or_else(|| skins.first())
+                                    .ok_or_else(|| {
+                                        SpineJsonError(format!("sequence targets missing skin `{skin_name}`"))
+                                    })?;
                                 let frames = seq_arr.iter().map(|f| {
                                     let raw_idx = i32_field(f, "index", i32_field(f, "modeAndIndex", 0));
                                     let (mode, index) = if f.get("mode").is_some() {
@@ -899,6 +885,32 @@ fn parse_animation(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Spine 3.7/3.8 JSON stores deform timelines at animation.deform[skin][slot][attachment] = frames.
+    if let Some(deform_map) = a.get("deform").and_then(Value::as_object) {
+        for (skin_name, slot_obj) in deform_map {
+            let Some(slot_map) = slot_obj.as_object() else { continue };
+            for (slot_name, att_obj) in slot_map {
+                let slot_index = find_slot_idx(slots, slot_name)?;
+                let Some(att_map) = att_obj.as_object() else { continue };
+                for (att_key, raw_frames) in att_map {
+                    let Some(deform_arr) = raw_frames.as_array() else { continue };
+                    if deform_arr.is_empty() {
+                        continue;
+                    }
+                    push_deform_timeline(
+                        &mut out,
+                        skins,
+                        skin_name,
+                        slot_index,
+                        slot_name,
+                        att_key,
+                        deform_arr,
+                    )?;
                 }
             }
         }
@@ -942,6 +954,69 @@ fn parse_animation(
     Ok(out)
 }
 
+fn push_deform_timeline(
+    out: &mut SpineAnimation,
+    skins: &[SpineSkin],
+    skin_name: &str,
+    slot_index: usize,
+    slot_name: &str,
+    att_key: &str,
+    deform_arr: &[Value],
+) -> Result<(), SpineJsonError> {
+    let Some(skin) = skins
+        .iter()
+        .find(|s| s.name == skin_name)
+        .or_else(|| skins.iter().find(|s| s.name == "default"))
+        .or_else(|| skins.first())
+    else {
+        return Err(SpineJsonError(format!(
+            "deform targets missing attachment `{skin_name}/{slot_name}/{att_key}`"
+        )));
+    };
+    let Some(att) = skin.find(slot_index, att_key).or_else(|| {
+        skins
+            .iter()
+            .find(|s| s.name == "default")
+            .and_then(|s| s.find(slot_index, att_key))
+    }) else {
+        return Err(SpineJsonError(format!(
+            "deform targets missing attachment `{skin_name}/{slot_name}/{att_key}`"
+        )));
+    };
+    let Some(vsrc) = attachment_vertices(att) else {
+        return Err(SpineJsonError(format!(
+            "deform targets non-vertex attachment `{skin_name}/{slot_name}/{att_key}`"
+        )));
+    };
+    let base_xy = vsrc.base_deform_xy();
+    let mut frames = Vec::with_capacity(deform_arr.len());
+    for f in deform_arr {
+        let mut offsets = vec![0.0_f32; base_xy.len()];
+        if let Some(arr) = f.get("vertices").and_then(Value::as_array) {
+            let start = usize_field(f, "offset", 0);
+            for (k, v) in arr.iter().enumerate() {
+                if let (Some(dst), Some(src)) = (offsets.get_mut(start + k), v.as_f64()) {
+                    *dst = src as f32;
+                }
+            }
+        }
+        let positions = base_xy.iter().zip(offsets.iter()).map(|(b, o)| b + o).collect();
+        frames.push(SpineDeformFrame {
+            time: num(f, "time", 0.0),
+            curve: curve_spec(f, 1),
+            positions,
+        });
+    }
+    out.deform_timelines.push(SpineDeformTimeline {
+        skin_name: skin.name.clone(),
+        slot_index,
+        attachment_name: att_key.to_owned(),
+        weighted: vsrc.weighted,
+        pair_to_vertex_and_bone: vsrc.pair_to_vertex_and_bone(),
+        frames,
+    });
+    Ok(())
+}
 
 /// Returns vertex storage for mesh / boundingbox / path / clipping attachments.
 pub fn attachment_vertices(att: &SpineAttachment) -> Option<&SpineVertices> {
@@ -1106,5 +1181,42 @@ mod tests {
         assert!((tl.frames[1].values[4] - 1.0).abs() < 1e-4, "dark red preserved");
         assert!((tl.frames[1].values[5] - 0x80 as f32 / 255.0).abs() < 1e-4, "dark green preserved");
         assert!((tl.frames[1].values[6] - 0x40 as f32 / 255.0).abs() < 1e-4, "dark blue preserved");
+    }
+
+    #[test]
+    fn spine_38_legacy_deform_section_parses_ffd_mesh_timeline() {
+        let text = r##"{
+  "skeleton": { "spine": "3.8.75" },
+  "bones": [ { "name": "root" } ],
+  "slots": [ { "name": "s1", "bone": "root", "attachment": "m0" } ],
+  "skins": {
+    "default": {},
+    "01": { "s1": { "m0": {
+      "type": "mesh",
+      "uvs": [0,0, 1,0, 1,1, 0,1],
+      "triangles": [0,1,2, 0,2,3],
+      "vertices": [1,0, 21,0, 21,20, 1,20],
+      "hull": 4
+    } } }
+  },
+  "animations": { "action": { "deform": { "01": { "s1": { "m0": [
+    { "time": 0.6 },
+    { "time": 1.5, "offset": 2, "vertices": [5, 6] }
+  ] } } } } }
+}"##;
+        let sk = parse_json(text).expect("3.8 legacy deform parse");
+        let anim = sk.animation("action").unwrap();
+        assert_eq!(anim.deform_timelines.len(), 1);
+        let tl = &anim.deform_timelines[0];
+        assert_eq!(tl.skin_name, "01");
+        assert_eq!(tl.slot_index, 0);
+        assert_eq!(tl.attachment_name, "m0");
+        assert!(!tl.weighted);
+        assert_eq!(tl.frames.len(), 2);
+        let mid = sample_deform_positions(&tl.frames, 1.05);
+        assert!((mid[2] - 23.5).abs() < 1e-3, "t=1.05 expected x=23.5, got {}", mid[2]);
+        assert!((mid[3] - 3.0).abs() < 1e-3, "t=1.05 expected y=3.0, got {}", mid[3]);
+        let end = sample_deform_positions(&tl.frames, 1.5);
+        assert!((end[2] - 26.0).abs() < 1e-3 && (end[3] - 6.0).abs() < 1e-3);
     }
 }
