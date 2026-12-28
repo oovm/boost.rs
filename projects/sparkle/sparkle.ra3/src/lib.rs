@@ -1,22 +1,25 @@
 //! Red Alert 3 只读场景适配层：消费产品导出的场景 JSON，接入 Sparkle 固定步长运行时与无头 harness。
 //!
 //! 本层维护输入、坐标、选择、实体命令/移动/伤害与退出状态，不另设计时器；暂停、单步、回放、输入注入与
-//! 离屏取证全部使用 Sparkle 公共能力。场景 v3 保留对象真实高度、朝向与初始玩法属性，ECS 实体持有运行时生命、
-//! 命令与位置；原版完整数值平衡、模型网格、材质与 UI 仍未实现。
+//! 离屏取证全部使用 Sparkle 公共能力。场景 v4 带对象真实高度、朝向、初始玩法属性与真实地形不可通行位图，
+//! ECS 实体持有运行时生命、命令、位置与寻路路径；移动按真实位图寻路并沿路径推进，不直线穿越不可通行格。
+//! 原版完整数值平衡、建筑占地碰撞、模型网格、材质与 UI 仍未实现。
 
 use sparkle_ecs::{Entity, World};
 use sparkle_harness::{
-    Capabilities, Expectation, FramePlan, HarnessError, Inspectors, OffscreenScene, OffscreenVertex, ProbeValue, Scenario, ScenarioSpec,
-    TestMode,
+    Capabilities, Expectation, FramePlan, HarnessError, Inspectors, OffscreenQuad, OffscreenScene, ProbeValue, Scenario, ScenarioSpec, TestMode,
 };
 use sparkle_runtime::{InputSnapshot, KEY_ENTER, KEY_ESCAPE, Runtime, RuntimeCommand, StepContext, StepMailbox};
 
 mod scene;
-pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SceneAxes, SceneGameplay, SceneObject};
+pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SCENE_SCHEMA_V3, SceneAxes, SceneGameplay, SceneObject};
+
+pub mod terrain;
+pub use terrain::{MAX_GOAL_ADJUST_RADIUS, MovePathError, PlannedPath, TERRAIN_ENCODING, TerrainGrid};
 
 pub mod logic;
 pub use logic::{
-    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GameEntity, MOVE_ARRIVAL_EPSILON, Ra3EntityMap, Ra3GameRules, UnitOrder, apply_damage,
+    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GameEntity, MOVE_ARRIVAL_EPSILON, MovePathSummary, Ra3EntityMap, Ra3GameRules, UnitOrder, apply_damage,
     default_player_owner, is_commandable_owner, is_mobile_type_name, spawn_gameplay_entities,
 };
 
@@ -81,17 +84,9 @@ impl Ra3Scene {
     pub fn offscreen_scene(&self) -> Result<OffscreenScene, HarnessError> {
         let width = self.map.width;
         let height = self.map.height;
-        let mut vertices = Vec::with_capacity(6 + self.objects.len() * 6);
+        let mut quads = Vec::with_capacity(1 + self.objects.len());
         let background = [0.08, 0.10, 0.14, 1.0];
-        let quad = |left: f32, top: f32, right: f32, bottom: f32, color: [f32; 4], out: &mut Vec<OffscreenVertex>| {
-            out.push(OffscreenVertex::new([left, top], color));
-            out.push(OffscreenVertex::new([right, top], color));
-            out.push(OffscreenVertex::new([right, bottom], color));
-            out.push(OffscreenVertex::new([left, top], color));
-            out.push(OffscreenVertex::new([right, bottom], color));
-            out.push(OffscreenVertex::new([left, bottom], color));
-        };
-        quad(0.0, 0.0, width as f32, height as f32, background, &mut vertices);
+        quads.push(OffscreenQuad::new([0.0, 0.0], [width as f32, height as f32], background));
         for object in &self.objects {
             let (px, py) = self.world_to_image(object.world_x, object.world_y);
             let hash = object.type_name.bytes().fold(17u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(u32::from(byte)));
@@ -102,9 +97,9 @@ impl Ra3Scene {
                 1.0,
             ];
             let radius = 1.75;
-            quad(px - radius, py - radius, px + radius, py + radius, color, &mut vertices);
+            quads.push(OffscreenQuad::new([px - radius, py - radius], [px + radius, py + radius], color));
         }
-        OffscreenScene::new(width, height, vertices).map_err(|error| HarnessError::Scenario(error.to_string()))
+        OffscreenScene::new(width, height, background, quads).map_err(|error| HarnessError::Scenario(error.to_string()))
     }
 }
 
@@ -137,6 +132,16 @@ pub struct Ra3State {
     pub selected_angle: f32,
     /// 当前选中实体命令名。
     pub selected_order: String,
+    /// 最近一次移动路径长度（世界单位）。
+    pub selected_path_length: f32,
+    /// 最近一次移动路径点数量。
+    pub selected_path_waypoints: i64,
+    /// 最近一次移动实际目标格横坐标；无移动记录为 -1。
+    pub selected_goal_cell_x: i64,
+    /// 最近一次移动实际目标格纵坐标；无移动记录为 -1。
+    pub selected_goal_cell_y: i64,
+    /// 最近一次移动路径进入的不可通行格数量，必须为 0。
+    pub selected_path_blocked_cells: i64,
     /// 最近一次选择/命令处理结果。
     pub last_command: String,
     /// 当前玩家控制的所有者名称。
@@ -161,6 +166,11 @@ impl Default for Ra3State {
             selected_world_y: 0.0,
             selected_angle: 0.0,
             selected_order: String::new(),
+            selected_path_length: 0.0,
+            selected_path_waypoints: 0,
+            selected_goal_cell_x: -1,
+            selected_goal_cell_y: -1,
+            selected_path_blocked_cells: 0,
             last_command: String::new(),
             player_owner: String::new(),
             exit_requested: false,
@@ -201,7 +211,7 @@ fn issue_move_order(world: &mut World, scene: &Ra3Scene, rules: &Ra3GameRules, s
     else {
         return "move_rejected:no_selection".to_string();
     };
-    let Some(component) = world.get_mut::<GameEntity>(entity)
+    let Some(component) = world.get::<GameEntity>(entity)
     else {
         return "move_rejected:missing_entity".to_string();
     };
@@ -212,7 +222,33 @@ fn issue_move_order(world: &mut World, scene: &Ra3Scene, rules: &Ra3GameRules, s
     if !target_world_x.is_finite() || !target_world_y.is_finite() {
         return "move_rejected:invalid_target".to_string();
     }
-    component.order = UnitOrder::MoveTo { target_world_x, target_world_y };
+    let Some(terrain) = &scene.terrain
+    else {
+        return "move_rejected:no_terrain".to_string();
+    };
+    let planned = match terrain.plan_path(
+        scene.map.border_width as f32,
+        scene.map.cell_world_size,
+        (component.world_x, component.world_y),
+        (target_world_x, target_world_y),
+    ) {
+        Ok(planned) => planned,
+        Err(MovePathError::InvalidTarget) => return "move_rejected:invalid_target".to_string(),
+        Err(MovePathError::Unreachable) => return "move_rejected:unreachable".to_string(),
+    };
+    let summary = MovePathSummary {
+        target_world_x: planned.target_world.0,
+        target_world_y: planned.target_world.1,
+        goal_cell_x: planned.goal_cell.0,
+        goal_cell_y: planned.goal_cell.1,
+        waypoint_count: planned.waypoints.len(),
+        path_length: planned.path_length,
+        blocked_entered_cells: planned.blocked_entered_cells,
+    };
+    if let Some(component) = world.get_mut::<GameEntity>(entity) {
+        component.last_move = Some(summary);
+        component.order = UnitOrder::Move { waypoints: planned.waypoints, next: 0 };
+    }
     "move_accepted".to_string()
 }
 
@@ -295,6 +331,7 @@ pub fn ra3_system(world: &mut World) {
                 component.world_y,
                 component.angle,
                 component.order_name().to_string(),
+                component.last_move.clone(),
             )
         })
     });
@@ -311,7 +348,7 @@ pub fn ra3_system(world: &mut World) {
         state.cell_y = grid_y.floor() as i64;
         state.selected_entity = selected_entity;
         match selected {
-            Some((index, ref type_name, health, world_x, world_y, angle, ref order)) => {
+            Some((index, ref type_name, health, world_x, world_y, angle, ref order, ref last_move)) => {
                 state.selected_index = index;
                 state.selected_type = type_name.clone();
                 state.selected_health = health;
@@ -319,6 +356,22 @@ pub fn ra3_system(world: &mut World) {
                 state.selected_world_y = world_y;
                 state.selected_angle = angle;
                 state.selected_order = order.clone();
+                match last_move {
+                    Some(summary) => {
+                        state.selected_path_length = summary.path_length;
+                        state.selected_path_waypoints = summary.waypoint_count as i64;
+                        state.selected_goal_cell_x = i64::from(summary.goal_cell_x);
+                        state.selected_goal_cell_y = i64::from(summary.goal_cell_y);
+                        state.selected_path_blocked_cells = i64::from(summary.blocked_entered_cells);
+                    }
+                    None => {
+                        state.selected_path_length = 0.0;
+                        state.selected_path_waypoints = 0;
+                        state.selected_goal_cell_x = -1;
+                        state.selected_goal_cell_y = -1;
+                        state.selected_path_blocked_cells = 0;
+                    }
+                }
             }
             None => {
                 state.selected_index = -1;
@@ -328,6 +381,11 @@ pub fn ra3_system(world: &mut World) {
                 state.selected_world_y = 0.0;
                 state.selected_angle = 0.0;
                 state.selected_order.clear();
+                state.selected_path_length = 0.0;
+                state.selected_path_waypoints = 0;
+                state.selected_goal_cell_x = -1;
+                state.selected_goal_cell_y = -1;
+                state.selected_path_blocked_cells = 0;
             }
         }
         state.last_command = last_command;
@@ -379,6 +437,11 @@ pub fn register_probes(inspectors: &mut Inspectors) {
     inspectors.insert("selected_world_y", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_y)));
     inspectors.insert("selected_angle", |world| ProbeValue::Float(f64::from(state_of(world).selected_angle)));
     inspectors.insert("selected_order", |world| ProbeValue::Text(state_of(world).selected_order));
+    inspectors.insert("selected_path_length", |world| ProbeValue::Float(f64::from(state_of(world).selected_path_length)));
+    inspectors.insert("selected_path_waypoints", |world| ProbeValue::Int(state_of(world).selected_path_waypoints));
+    inspectors.insert("selected_goal_cell_x", |world| ProbeValue::Int(state_of(world).selected_goal_cell_x));
+    inspectors.insert("selected_goal_cell_y", |world| ProbeValue::Int(state_of(world).selected_goal_cell_y));
+    inspectors.insert("selected_path_blocked_cells", |world| ProbeValue::Int(state_of(world).selected_path_blocked_cells));
     inspectors.insert("last_command", |world| ProbeValue::Text(state_of(world).last_command));
     inspectors.insert("player_owner", |world| ProbeValue::Text(state_of(world).player_owner));
     inspectors.insert("exit_requested", |world| ProbeValue::Bool(state_of(world).exit_requested));

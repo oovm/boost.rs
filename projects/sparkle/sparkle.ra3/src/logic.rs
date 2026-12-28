@@ -13,17 +13,36 @@ pub const DEFAULT_MOVE_SPEED_WORLD_PER_TICK: f32 = 0.5;
 pub const MOVE_ARRIVAL_EPSILON: f32 = 1e-4;
 
 /// 单位当前命令。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UnitOrder {
     /// 无命令。
     Idle,
-    /// 向世界坐标目标移动；每步朝向目标推进，到达后自动回到 [`UnitOrder::Idle`]。
-    MoveTo {
-        /// 目标世界横坐标。
-        target_world_x: f32,
-        /// 目标世界纵坐标。
-        target_world_y: f32,
+    /// 沿真实地形寻路得到的路径点移动；`next` 为下一个待到达路径点下标。
+    Move {
+        /// 世界坐标路径点，最后一个为实际终点。
+        waypoints: Vec<(f32, f32)>,
+        /// 下一个待到达路径点下标。
+        next: usize,
     },
+}
+
+/// 最近一次接受的移动路径摘要，供状态探针与验收核对。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovePathSummary {
+    /// 实际目标世界横坐标。
+    pub target_world_x: f32,
+    /// 实际目标世界纵坐标。
+    pub target_world_y: f32,
+    /// 实际目标格横坐标。
+    pub goal_cell_x: u32,
+    /// 实际目标格纵坐标。
+    pub goal_cell_y: u32,
+    /// 路径点数量。
+    pub waypoint_count: usize,
+    /// 沿路径点累计的世界长度。
+    pub path_length: f32,
+    /// 路径进入的不可通行格数量，必须为 0。
+    pub blocked_entered_cells: u32,
 }
 
 /// 一个地图对象的可变运行时状态组件。
@@ -67,6 +86,8 @@ pub struct GameEntity {
     pub angle: f32,
     /// 当前命令。
     pub order: UnitOrder,
+    /// 最近一次接受的移动路径摘要；未下过移动命令为 `None`。
+    pub last_move: Option<MovePathSummary>,
 }
 
 /// 规则参数；`player_owner` 是从地图真实所有者中选定的受控阵营。
@@ -127,14 +148,15 @@ impl GameEntity {
             world_z: object.world_z,
             angle: object.angle,
             order: UnitOrder::Idle,
+            last_move: None,
         }
     }
 
     /// 当前命令的稳定文本名，供探针输出。
     pub fn order_name(&self) -> &'static str {
-        match self.order {
+        match &self.order {
             UnitOrder::Idle => "idle",
-            UnitOrder::MoveTo { .. } => "move",
+            UnitOrder::Move { .. } => "move",
         }
     }
 
@@ -163,38 +185,55 @@ impl GameEntity {
         }
     }
 
-    /// 推进一个逻辑步；非法或失效状态下自动清空命令。
+    /// 推进一个逻辑步；非法或失效状态下自动清空命令。沿路径点逐段推进并结转剩余步长。
     pub fn tick(&mut self, move_speed: f32) {
-        let UnitOrder::MoveTo { target_world_x, target_world_y } = self.order
-        else {
+        if matches!(self.order, UnitOrder::Idle) {
             return;
-        };
+        }
         if self.move_rejection_for_tick(move_speed).is_some() {
             self.order = UnitOrder::Idle;
             return;
         }
-        let dx = target_world_x - self.world_x;
-        let dy = target_world_y - self.world_y;
-        let distance = (dx * dx + dy * dy).sqrt();
-        if !distance.is_finite() {
+        let finished = {
+            let UnitOrder::Move { waypoints, next } = &mut self.order
+            else {
+                return;
+            };
+            let mut remaining = move_speed;
+            while remaining > 0.0 {
+                let Some(&(target_x, target_y)) = waypoints.get(*next)
+                else {
+                    break;
+                };
+                let dx = target_x - self.world_x;
+                let dy = target_y - self.world_y;
+                let segment = (dx * dx + dy * dy).sqrt();
+                if !segment.is_finite() {
+                    break;
+                }
+                if segment <= MOVE_ARRIVAL_EPSILON {
+                    self.world_x = target_x;
+                    self.world_y = target_y;
+                    *next += 1;
+                    continue;
+                }
+                self.angle = dy.atan2(dx);
+                if segment <= remaining {
+                    self.world_x = target_x;
+                    self.world_y = target_y;
+                    remaining -= segment;
+                    *next += 1;
+                }
+                else {
+                    self.world_x += dx / segment * remaining;
+                    self.world_y += dy / segment * remaining;
+                    remaining = 0.0;
+                }
+            }
+            *next >= waypoints.len()
+        };
+        if finished {
             self.order = UnitOrder::Idle;
-            return;
-        }
-        if distance <= MOVE_ARRIVAL_EPSILON {
-            self.world_x = target_world_x;
-            self.world_y = target_world_y;
-            self.order = UnitOrder::Idle;
-            return;
-        }
-        self.angle = dy.atan2(dx);
-        if distance <= move_speed {
-            self.world_x = target_world_x;
-            self.world_y = target_world_y;
-            self.order = UnitOrder::Idle;
-        }
-        else {
-            self.world_x += dx / distance * move_speed;
-            self.world_y += dy / distance * move_speed;
         }
     }
 

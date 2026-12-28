@@ -25,6 +25,7 @@ fn scene_with(objects: Vec<SceneObject>) -> Ra3Scene {
                 vertical_rule: "imageY=height-gridY".to_string(),
             },
         },
+        terrain: None,
         objects,
     }
 }

@@ -5,12 +5,13 @@ use sparkle_harness::{
     run_offscreen_scenario, run_scenario,
 };
 use sparkle_ra3::{
-    RA3_KEY_RIGHT, RA3_KEY_STOP, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, apply_damage, build_runtime, register_probes, state_of,
+    GameEntity, MovePathError, RA3_KEY_RIGHT, RA3_KEY_STOP, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, TerrainGrid, UnitOrder, apply_damage,
+    build_runtime, register_probes, state_of,
 };
 use sparkle_runtime::{Advance, InputEventKind, KEY_ENTER, KEY_ESCAPE, Phase, Runtime, RuntimeStatus};
 
 const SCENE_JSON: &str = r#"{
-  "schema": "ra3.sparkle-scene/v3",
+  "schema": "ra3.sparkle-scene/v4",
   "map": {
     "width": 4,
     "height": 4,
@@ -24,6 +25,7 @@ const SCENE_JSON: &str = r#"{
       "verticalRule": "imageY = (gridHeight - gridY) * scale"
     }
   },
+  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0},
   "objects": [
     {"typeName": "TestTank", "worldX": 10, "worldY": 20, "worldZ": 12.5, "angle": 0.5, "gameplay": {"owner": "Allied01", "team": "teamAllied01", "uniqueId": "TestTank 1", "initialHealth": 120, "enabled": true, "powered": true, "targetable": true, "sleeping": false, "recruitableAI": true, "indestructible": false, "unsellable": false, "basePriority": 40, "basePhase": 1}},
     {"typeName": "PowerPlant", "worldX": -5, "worldY": -5, "worldZ": -3.25, "angle": -1.25, "gameplay": {"owner": "Allied01", "team": "teamAllied01", "uniqueId": "PowerPlant 1", "initialHealth": 100, "enabled": true, "powered": true, "targetable": false, "sleeping": false, "recruitableAI": true, "indestructible": false, "unsellable": false, "basePriority": 40, "basePhase": 1}}
@@ -69,9 +71,19 @@ fn scene_parser_accepts_product_schema_and_rejects_bad_contracts() {
     assert_eq!(parsed.objects[1].world_z, -3.25);
     assert_eq!(parsed.objects[1].angle, -1.25);
     assert_eq!(parsed.objects[1].gameplay.initial_health, 100);
+    let terrain = parsed.terrain.as_ref().expect("v4 必须带真实地形位图");
+    assert_eq!((terrain.width, terrain.height, terrain.row_stride, terrain.true_count), (4, 4, 1, 0));
     assert!(parsed.world_to_image(10.0, 20.0) == (2.0, 1.0));
-    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("ra3.sparkle-scene/v3", "wrong/v9")).is_err());
-    assert!(Ra3Scene::from_json(r#"{"schema":"ra3.sparkle-scene/v3","map":{},"objects":[]}"#).is_err());
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("ra3.sparkle-scene/v4", "wrong/v9")).is_err());
+    assert!(Ra3Scene::from_json(r#"{"schema":"ra3.sparkle-scene/v4","map":{},"objects":[]}"#).is_err());
+    let terrain_line = r#"  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0},
+"#;
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace(terrain_line, "")).is_err(), "v4 缺少 terrain 必须拒绝");
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("hex-rows-lsb", "raw-bits")).is_err(), "未知 terrain 编码必须拒绝");
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"rowStride\": 1", "\"rowStride\": 2")).is_err(), "行跨度不符必须拒绝");
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"trueCount\": 0", "\"trueCount\": 1")).is_err(), "置位计数不符必须拒绝");
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"impassability\": \"00000000\"", "\"impassability\": \"000000\"")).is_err(), "位图截断必须拒绝");
+    assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"width\": 4, \"height\": 4, \"rowStride\": 1", "\"width\": 3, \"height\": 4, \"rowStride\": 1")).is_err(), "地形尺寸与地图不符必须拒绝");
     let missing_height = SCENE_JSON.replace("\"worldZ\": 12.5, ", "");
     assert!(Ra3Scene::from_json(&missing_height).is_err(), "缺少 worldZ 必须拒绝");
     let missing_gameplay = SCENE_JSON.replace(
@@ -88,6 +100,9 @@ fn scene_parser_accepts_product_schema_and_rejects_bad_contracts() {
     let v2 = Ra3Scene::from_json(legacy_v2).expect("v2 兼容读取");
     assert_eq!(v2.objects[0].gameplay.owner, "");
     assert_eq!(v2.objects[0].gameplay.initial_health, 0);
+    let legacy_v3 = r#"{"schema":"ra3.sparkle-scene/v3","map":{"width":4,"height":4,"borderWidth":0,"cellWorldSize":10,"axes":{"gridX":"x","gridY":"y","imageX":"ix","imageY":"iy","verticalRule":"r"}},"objects":[]}"#;
+    let v3 = Ra3Scene::from_json(legacy_v3).expect("v3 兼容读取");
+    assert!(v3.terrain.is_none(), "v3 不带地形位图");
 }
 
 #[test]
@@ -271,9 +286,149 @@ fn pointer_button(step: u64, button: u8, pressed: bool) -> (u64, InputEventKind)
 }
 
 #[test]
-fn owned_selection_move_order_turns_heading_and_arrives_without_leaving_map() {
-    use sparkle_ra3::UnitOrder;
+fn real_terrain_pathfinding_detours_around_wall_and_never_enters_blocked_cells() {
+    // 7×5，x=4 整列不可通行，仅 y=4 留缺口；起点格 (1,2) 与目标格 (5,2) 同行但必须绕路。
+    let terrain = TerrainGrid::from_hex(7, 5, 1, "1010101000", 4).expect("valid wall terrain");
+    assert!(terrain.is_blocked_cell(4, 0) && terrain.is_blocked_cell(4, 3));
+    assert!(!terrain.is_blocked_cell(4, 4));
+    let planned = terrain.plan_path(1.0, 10.0, (5.0, 15.0), (45.0, 15.0)).expect("path around wall");
+    assert!(!planned.adjusted_goal);
+    assert_eq!(planned.goal_cell, (5, 2));
+    assert_eq!(planned.blocked_entered_cells, 0);
+    assert!(planned.path_length > 40.0 + 1e-3, "直线 40 被墙阻挡，实际路径 {}", planned.path_length);
+    assert!(planned.cells.iter().skip(1).all(|&(x, y)| !terrain.is_blocked_cell(x, y)));
+    assert!(planned.cells.iter().any(|&(_, y)| y == 4), "路径必须经过缺口行 y=4");
 
+    let base = scene();
+    let mut entity = GameEntity::from_scene_object(0, &base.objects[0]);
+    entity.world_x = 5.0;
+    entity.world_y = 15.0;
+    entity.order = UnitOrder::Move { waypoints: planned.waypoints.clone(), next: 0 };
+    for _ in 0..2000 {
+        entity.tick(0.5);
+        if entity.order == UnitOrder::Idle {
+            break;
+        }
+        let cell = terrain.world_to_cell(1.0, 10.0, entity.world_x, entity.world_y).expect("unit stays on map");
+        assert!(!terrain.is_blocked_cell(cell.0, cell.1), "移动中进入不可通行格 {cell:?}");
+    }
+    assert_eq!(entity.order, UnitOrder::Idle);
+    assert!((entity.world_x - 45.0).abs() < 1e-3 && (entity.world_y - 15.0).abs() < 1e-3);
+}
+
+#[test]
+fn gameplay_move_order_follows_real_terrain_path_and_reports_clearance() {
+    let mut custom = scene();
+    custom.map.width = 7;
+    custom.map.height = 5;
+    custom.terrain = Some(TerrainGrid::from_hex(7, 5, 1, "1010101000", 4).expect("valid wall terrain"));
+    let mut tank = custom.objects[0].clone();
+    tank.world_x = 5.0;
+    tank.world_y = 15.0;
+    tank.angle = 0.0;
+    custom.objects = vec![tank];
+    let (start_x, start_y) = custom.world_to_image(5.0, 15.0);
+    let (target_x, target_y) = custom.world_to_image(45.0, 15.0);
+    let state = run_driver_case(
+        custom,
+        "Allied01",
+        300,
+        vec![
+            pointer_move(1, start_x, start_y),
+            pointer_button(2, 0, true),
+            pointer_button(3, 0, false),
+            pointer_move(4, target_x, target_y),
+            pointer_button(5, 2, true),
+            pointer_button(6, 2, false),
+        ],
+    );
+    assert_eq!(state.last_command, "move_accepted");
+    assert_eq!(state.selected_order, "idle");
+    assert_eq!(state.selected_index, 0);
+    assert_eq!(state.selected_path_blocked_cells, 0);
+    assert_eq!((state.selected_goal_cell_x, state.selected_goal_cell_y), (5, 2));
+    assert!(state.selected_path_waypoints > 4, "绕墙路径应包含多个路径点");
+    assert!(state.selected_path_length > 40.0 + 1e-3);
+    assert!((state.selected_world_x - 45.0).abs() < 1e-2, "x={}", state.selected_world_x);
+    assert!((state.selected_world_y - 15.0).abs() < 1e-2, "y={}", state.selected_world_y);
+}
+
+#[test]
+fn blocked_click_adjusts_to_nearest_reachable_passable_cell() {
+    // 7×7，仅 (3,3) 不可通行；点击其中心应改选相邻可达可通行格。
+    let terrain = TerrainGrid::from_hex(7, 7, 1, "00000008000000", 1).expect("valid single blocked cell");
+    let planned = terrain.plan_path(1.0, 10.0, (5.0, 25.0), (25.0, 25.0)).expect("adjust blocked click");
+    assert!(planned.adjusted_goal);
+    assert_ne!(planned.goal_cell, (3, 3));
+    assert!(!terrain.is_blocked_cell(planned.goal_cell.0, planned.goal_cell.1));
+    assert_eq!(planned.blocked_entered_cells, 0);
+    let expected_center = terrain.cell_center_world(1.0, 10.0, planned.goal_cell.0, planned.goal_cell.1);
+    assert_eq!(planned.target_world, expected_center);
+}
+
+#[test]
+fn diagonal_corner_cut_is_forbidden_and_surrounded_goal_is_unreachable() {
+    // 3×3，(1,0) 与 (0,1) 不可通行；从 (0,0) 到 (1,1) 不得穿角，必须判为不可达。
+    let corner = TerrainGrid::from_hex(3, 3, 1, "020100", 2).expect("valid corner terrain");
+    assert_eq!(corner.plan_path(0.0, 10.0, (5.0, 5.0), (15.0, 15.0)), Err(MovePathError::Unreachable));
+
+    // 5×5，目标格 (3,2) 可通行但四邻均不可通行；点击该格必须拒绝移动且不改变位置。
+    let mut custom = scene();
+    custom.map.width = 5;
+    custom.map.height = 5;
+    custom.terrain = Some(TerrainGrid::from_hex(5, 5, 1, "0008140800", 4).expect("valid enclosed target terrain"));
+    let mut tank = custom.objects[0].clone();
+    tank.world_x = 5.0;
+    tank.world_y = 15.0;
+    tank.angle = 0.0;
+    custom.objects = vec![tank];
+    let (start_x, start_y) = custom.world_to_image(5.0, 15.0);
+    let (target_x, target_y) = custom.world_to_image(25.0, 15.0);
+    let state = run_driver_case(
+        custom,
+        "Allied01",
+        10,
+        vec![
+            pointer_move(1, start_x, start_y),
+            pointer_button(2, 0, true),
+            pointer_button(3, 0, false),
+            pointer_move(4, target_x, target_y),
+            pointer_button(5, 2, true),
+            pointer_button(6, 2, false),
+        ],
+    );
+    assert_eq!(state.last_command, "move_rejected:unreachable");
+    assert_eq!(state.selected_order, "idle");
+    assert!((state.selected_world_x - 5.0).abs() < 1e-4);
+    assert!((state.selected_world_y - 15.0).abs() < 1e-4);
+}
+
+#[test]
+fn v3_scene_without_terrain_rejects_movement_commands() {
+    let mut legacy = scene();
+    legacy.terrain = None;
+    let state = run_driver_case(
+        legacy,
+        "Allied01",
+        8,
+        vec![
+            pointer_move(1, 2.0, 1.0),
+            pointer_button(2, 0, true),
+            pointer_button(3, 0, false),
+            pointer_move(4, 3.0, 1.0),
+            pointer_button(5, 2, true),
+            pointer_button(6, 2, false),
+        ],
+    );
+    assert_eq!(state.selected_index, 0);
+    assert_eq!(state.selected_order, "idle");
+    assert_eq!(state.last_command, "move_rejected:no_terrain");
+    assert!((state.selected_world_x - 10.0).abs() < 1e-4);
+    assert!((state.selected_world_y - 20.0).abs() < 1e-4);
+}
+
+#[test]
+fn owned_selection_move_order_turns_heading_and_arrives_without_leaving_map() {
     let state = run_driver_case(
         scene(),
         "Allied01",
@@ -369,8 +524,6 @@ fn move_order_to_building_or_enemy_is_rejected_by_real_owner_and_type_rules() {
 
 #[test]
 fn damage_uses_real_health_and_indestructible_flag_and_death_clears_order() {
-    use sparkle_ra3::{GameEntity, UnitOrder};
-
     let parsed = scene();
     let mut runtime = build_runtime(&parsed, 60, 8).expect("runtime");
     let entity = runtime.world().resources.get::<Ra3EntityMap>().expect("entity map").entities[0];
@@ -378,7 +531,7 @@ fn damage_uses_real_health_and_indestructible_flag_and_death_clears_order() {
         let world = runtime.world_mut();
         let tank = world.get_mut::<GameEntity>(entity).expect("tank component");
         assert_eq!(tank.move_rejection("Japan01"), Some("not_owned"));
-        tank.order = UnitOrder::MoveTo { target_world_x: 100.0, target_world_y: 20.0 };
+        tank.order = UnitOrder::Move { waypoints: vec![(100.0, 20.0)], next: 0 };
         tank.powered = false;
         assert_eq!(tank.move_rejection("Allied01"), Some("unpowered"));
         tank.powered = true;

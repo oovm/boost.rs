@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use sparkle_harness::{Expectation, HeadlessDriver, OffscreenFrame, ProbeValue, Scenario, Tolerance, run_offscreen_scenario, run_scenario};
 use sparkle_ra3::{
-    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GPU_PROXY_SCHEMA, Ra3AdapterScenario, Ra3Scene, build_gpu_proxy_scene, default_player_owner,
-    is_commandable_owner, is_mobile_type_name, register_probes, state_of, world_z_range,
+    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GPU_PROXY_SCHEMA, PlannedPath, Ra3AdapterScenario, Ra3Scene, SceneObject, build_gpu_proxy_scene,
+    default_player_owner, is_commandable_owner, is_mobile_type_name, register_probes, state_of, world_z_range,
 };
 use sparkle_runtime::{InputEventKind, KEY_ENTER, KEY_ESCAPE};
 
@@ -119,10 +119,53 @@ fn run_simulation(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     }
 }
 
+fn choose_gameplay_target(scene: &Ra3Scene, unit: &SceneObject) -> Option<((f32, f32), PlannedPath)> {
+    let terrain = scene.terrain.as_ref()?;
+    let border = scene.map.border_width as f32;
+    let cell = scene.map.cell_world_size;
+    let start = (unit.world_x, unit.world_y);
+    let (start_cell_x, start_cell_y) = terrain.world_to_cell(border, cell, start.0, start.1)?;
+    let mut best: Option<(f32, (f32, f32), PlannedPath)> = None;
+    // 优先找有真实绕路的较远目标；必须在真实不可通行位图上规划成功后才采纳，找不到绕路目标则回退到最佳可达目标。
+    for radius in [24i64, 20, 16] {
+        for step in 0..32 {
+            let angle = step as f32 * std::f32::consts::TAU / 32.0;
+            let dx = (angle.cos() * radius as f32).round() as i64;
+            let dy = (angle.sin() * radius as f32).round() as i64;
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let cell_x = i64::from(start_cell_x) + dx;
+            let cell_y = i64::from(start_cell_y) + dy;
+            if cell_x < 0 || cell_y < 0 || cell_x >= i64::from(terrain.width) || cell_y >= i64::from(terrain.height) {
+                continue;
+            }
+            let (cell_x, cell_y) = (cell_x as u32, cell_y as u32);
+            if terrain.is_blocked_cell(cell_x, cell_y) {
+                continue;
+            }
+            let target = terrain.cell_center_world(border, cell, cell_x, cell_y);
+            let Ok(planned) = terrain.plan_path(border, cell, start, target)
+            else {
+                continue;
+            };
+            let straight = ((target.0 - start.0).powi(2) + (target.1 - start.1).powi(2)).sqrt();
+            let detour = planned.path_length - straight;
+            if detour >= cell {
+                return Some((target, planned));
+            }
+            if best.as_ref().is_none_or(|(best_detour, _, _)| detour > *best_detour) {
+                best = Some((detour, target, planned));
+            }
+        }
+    }
+    best.map(|(_, target, planned)| (target, planned))
+}
+
 fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     let player_owner = player_owner.map(str::to_string).unwrap_or_else(|| default_player_owner(scene));
     if !is_commandable_owner(&player_owner) {
-        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
+        println!("{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
         std::process::exit(1);
     }
     let Some((index, unit)) = scene.objects.iter().enumerate().find(|(_, object)| {
@@ -134,34 +177,18 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
             && is_mobile_type_name(&object.type_name)
     })
     else {
-        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":\"no_owned_mobile_unit\"}}");
+        println!("{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":false,\"reason\":\"no_owned_mobile_unit\"}}");
+        std::process::exit(1);
+    };
+    let Some(((target_world_x, target_world_y), planned)) = choose_gameplay_target(scene, unit)
+    else {
+        println!("{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":false,\"reason\":\"no_reachable_terrain_target\"}}");
         std::process::exit(1);
     };
     let (image_x, image_y) = scene.world_to_image(unit.world_x, unit.world_y);
-    let (min_world_x, min_world_y) = scene.image_to_world_clamped(0.0, 0.0);
-    let (max_world_x, max_world_y) = scene.image_to_world_clamped(scene.map.width as f32, scene.map.height as f32);
-    let delta = 4.0f32;
-    let target_world_x = if unit.world_x + delta <= max_world_x {
-        unit.world_x + delta
-    }
-    else if unit.world_x - delta >= min_world_x {
-        unit.world_x - delta
-    }
-    else {
-        unit.world_x
-    };
-    let target_world_y = if unit.world_y + delta <= max_world_y {
-        unit.world_y + delta
-    }
-    else if unit.world_y - delta >= min_world_y {
-        unit.world_y - delta
-    }
-    else {
-        unit.world_y
-    };
     let (target_image_x, target_image_y) = scene.world_to_image(target_world_x, target_world_y);
     let expected_distance = ((target_world_x - unit.world_x).powi(2) + (target_world_y - unit.world_y).powi(2)).sqrt();
-    let travel_steps = ((expected_distance / DEFAULT_MOVE_SPEED_WORLD_PER_TICK).ceil() as u64).max(1);
+    let travel_steps = ((planned.path_length / DEFAULT_MOVE_SPEED_WORLD_PER_TICK).ceil() as u64).max(1);
     let steps = steps.max(6 + travel_steps + 2);
     let inputs = vec![
         (1, InputEventKind::PointerMove { x: image_x, y: image_y }),
@@ -177,14 +204,14 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     let runtime = match scenario.build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+            println!("{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
             std::process::exit(1);
         }
     };
     let mut driver = HeadlessDriver::new(runtime);
     register_probes(driver.inspectors_mut());
     if let Err(error) = driver.prepare_inputs(&spec) {
-        println!("{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
+        println!("{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":false,\"reason\":{}}}", json_string(&error.to_string()));
         std::process::exit(1);
     }
     let execution = sparkle_harness::driver::execute_plan(&mut driver, &spec.plan);
@@ -192,6 +219,7 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     let execution_ok = execution.is_ok();
     let moved = ((state.selected_world_x - unit.world_x).powi(2) + (state.selected_world_y - unit.world_y).powi(2)).sqrt();
     let final_error = ((state.selected_world_x - target_world_x).powi(2) + (state.selected_world_y - target_world_y).powi(2)).sqrt();
+    let path_blocked_cells = state.selected_path_blocked_cells.max(i64::from(planned.blocked_entered_cells));
     let ok = execution_ok
         && !state.exit_requested
         && state.player_owner == player_owner
@@ -201,9 +229,14 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
         && state.selected_order == "idle"
         && state.last_command == "move_accepted"
         && moved >= expected_distance - 1e-3
-        && final_error <= 1e-2;
+        && final_error <= 1e-2
+        && path_blocked_cells == 0
+        && state.selected_path_waypoints == planned.waypoints.len() as i64
+        && state.selected_goal_cell_x == i64::from(planned.goal_cell.0)
+        && state.selected_goal_cell_y == i64::from(planned.goal_cell.1)
+        && (state.selected_path_length - planned.path_length).abs() <= 1e-2;
     println!(
-        "{{\"schema\":\"ra3.gameplay-run/v1\",\"ok\":{},\"player_owner\":{},\"objects\":{},\"steps\":{},\"frames\":{},\"windows_created\":{},\"selected_index\":{},\"selected_type\":{},\"max_health\":{},\"health\":{},\"order\":{},\"last_command\":{},\"start_world_x\":{},\"start_world_y\":{},\"target_world_x\":{},\"target_world_y\":{},\"final_world_x\":{},\"final_world_y\":{},\"final_angle\":{},\"expected_distance\":{},\"moved_distance\":{},\"final_error\":{}}}",
+        "{{\"schema\":\"ra3.gameplay-run/v2\",\"ok\":{},\"player_owner\":{},\"objects\":{},\"steps\":{},\"frames\":{},\"windows_created\":{},\"selected_index\":{},\"selected_type\":{},\"max_health\":{},\"health\":{},\"order\":{},\"last_command\":{},\"start_world_x\":{},\"start_world_y\":{},\"target_world_x\":{},\"target_world_y\":{},\"final_world_x\":{},\"final_world_y\":{},\"final_angle\":{},\"expected_distance\":{},\"moved_distance\":{},\"final_error\":{},\"path_length\":{},\"path_waypoint_count\":{},\"goal_cell_x\":{},\"goal_cell_y\":{},\"path_blocked_cells\":{}}}",
         ok,
         json_string(&player_owner),
         scene.objects.len(),
@@ -225,7 +258,12 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
         state.selected_angle,
         expected_distance,
         moved,
-        final_error
+        final_error,
+        planned.path_length,
+        planned.waypoints.len(),
+        planned.goal_cell.0,
+        planned.goal_cell.1,
+        path_blocked_cells
     );
     if !ok {
         eprintln!("gameplay execution failed: {:?}", execution.err());

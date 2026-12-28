@@ -1,11 +1,17 @@
-//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v3` JSON，并兼容缺少玩法属性的 v2 与缺少高度朝向的 v1。
+//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v4` JSON（含真实不可通行地形位图），
+//! 并兼容 v3（含玩法属性但无地形位图）、v2（无玩法属性）与 v1（无高度朝向）。
 //!
-//! 场景只描述地图尺度、对象世界坐标与初始玩法状态；运行时生命、命令和移动结果由 ECS 实体持有，不回写场景。
+//! 场景只描述地图尺度、真实地形位图、对象世界坐标与初始玩法状态；运行时生命、命令和移动结果由 ECS 实体持有，不回写场景。
 
 use std::collections::BTreeMap;
 
-/// 产品场景格式标识；v3 起每个对象必须带 `gameplay` 初始玩法状态。
-pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v3";
+use crate::terrain::{TERRAIN_ENCODING, TerrainGrid};
+
+/// 产品场景格式标识；v4 起必须带真实地形不可通行位图。
+pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v4";
+
+/// 上一版场景标识；保留玩法属性但不提供地形位图，移动命令会被拒绝。
+pub const SCENE_SCHEMA_V3: &str = "ra3.sparkle-scene/v3";
 
 /// 上一版场景标识；仅用于兼容读取，对象初始玩法属性按空所有者与零生命处理。
 pub const SCENE_SCHEMA_V2: &str = "ra3.sparkle-scene/v2";
@@ -116,6 +122,8 @@ pub struct SceneObject {
 pub struct Ra3Scene {
     /// 地图尺度。
     pub map: MapExtent,
+    /// v4 的真实地形不可通行位图；v3 及更旧场景为 `None`。
+    pub terrain: Option<TerrainGrid>,
     /// 有效对象列表，保持产品导出顺序。
     pub objects: Vec<SceneObject>,
 }
@@ -436,12 +444,15 @@ impl Ra3Scene {
         let parsed = Parser::new(text).parse()?;
         let root = object(&parsed, "根节点")?;
         let schema = string_field(root, "schema", "根节点")?;
-        let (has_height_and_heading, has_gameplay) = match schema.as_str() {
-            SCENE_SCHEMA => (true, true),
-            SCENE_SCHEMA_V2 => (true, false),
-            SCENE_SCHEMA_V1 => (false, false),
+        let (has_height_and_heading, has_gameplay, requires_terrain) = match schema.as_str() {
+            SCENE_SCHEMA => (true, true, true),
+            SCENE_SCHEMA_V3 => (true, true, false),
+            SCENE_SCHEMA_V2 => (true, false, false),
+            SCENE_SCHEMA_V1 => (false, false, false),
             other => {
-                return Err(format!("不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}`、`{SCENE_SCHEMA_V2}` 或 `{SCENE_SCHEMA_V1}`"));
+                return Err(format!(
+                    "不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}`、`{SCENE_SCHEMA_V3}`、`{SCENE_SCHEMA_V2}` 或 `{SCENE_SCHEMA_V1}`"
+                ));
             }
         };
         let map = object(root.get("map").ok_or_else(|| "缺少 map".to_string())?, "map")?;
@@ -462,6 +473,27 @@ impl Ra3Scene {
             image_x: string_field(axes, "imageX", "map.axes")?,
             image_y: string_field(axes, "imageY", "map.axes")?,
             vertical_rule: string_field(axes, "verticalRule", "map.axes")?,
+        };
+        let terrain = if requires_terrain {
+            let entry = object(root.get("terrain").ok_or_else(|| "v4 场景缺少 terrain".to_string())?, "terrain")?;
+            let encoding = string_field(entry, "encoding", "terrain")?;
+            if encoding != TERRAIN_ENCODING {
+                return Err(format!("terrain.encoding 不支持 `{encoding}`，需要 `{TERRAIN_ENCODING}`"));
+            }
+            let terrain_width = unsigned_integer(number_field(entry, "width", "terrain")?, "terrain.width")?;
+            let terrain_height = unsigned_integer(number_field(entry, "height", "terrain")?, "terrain.height")?;
+            if terrain_width != width || terrain_height != height {
+                return Err(format!(
+                    "terrain 尺寸 {terrain_width}×{terrain_height} 与 map 尺寸 {width}×{height} 不一致"
+                ));
+            }
+            let row_stride = unsigned_integer(number_field(entry, "rowStride", "terrain")?, "terrain.rowStride")?;
+            let impassability = string_field(entry, "impassability", "terrain")?;
+            let true_count = unsigned_integer(number_field(entry, "trueCount", "terrain")?, "terrain.trueCount")?;
+            Some(TerrainGrid::from_hex(terrain_width, terrain_height, row_stride, &impassability, true_count)?)
+        }
+        else {
+            None
         };
         let raw_objects = array(root.get("objects").ok_or_else(|| "缺少 objects".to_string())?, "objects")?;
         let mut objects = Vec::with_capacity(raw_objects.len());
@@ -495,6 +527,6 @@ impl Ra3Scene {
                 gameplay,
             });
         }
-        Ok(Self { map: MapExtent { width, height, border_width, cell_world_size: cell_world_size as f32, axes }, objects })
+        Ok(Self { map: MapExtent { width, height, border_width, cell_world_size: cell_world_size as f32, axes }, terrain, objects })
     }
 }
