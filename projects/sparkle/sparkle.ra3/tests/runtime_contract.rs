@@ -36,6 +36,19 @@ fn scene() -> Ra3Scene {
     Ra3Scene::from_json(SCENE_JSON).expect("valid scene")
 }
 
+const V5_TERRAIN_LINE: &str = r#"  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0, "elevationEncoding": "u16le-hex-rows", "elevationHex": "0100020003000400050006000700080009000a000b000c000d000e000f001000", "elevationVerticalScale": 0.0390625, "elevationWorldHeightOffset": 256, "minElevation": 1, "maxElevation": 16},
+"#;
+const V4_TERRAIN_LINE: &str = r#"  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0},
+"#;
+
+fn scene_v5_json() -> String {
+    SCENE_JSON.replace("ra3.sparkle-scene/v4", "ra3.sparkle-scene/v5").replace(V4_TERRAIN_LINE, V5_TERRAIN_LINE)
+}
+
+fn scene_v5() -> Ra3Scene {
+    Ra3Scene::from_json(&scene_v5_json()).expect("valid v5 scene")
+}
+
 fn inputs() -> Vec<(u64, InputEventKind)> {
     vec![
         (1, InputEventKind::PointerMove { x: 2.0, y: 1.0 }),
@@ -73,6 +86,21 @@ fn scene_parser_accepts_product_schema_and_rejects_bad_contracts() {
     assert_eq!(parsed.objects[1].gameplay.initial_health, 100);
     let terrain = parsed.terrain.as_ref().expect("v4 必须带真实地形位图");
     assert_eq!((terrain.width, terrain.height, terrain.row_stride, terrain.true_count), (4, 4, 1, 0));
+    assert!(terrain.elevations.is_none(), "v4 场景没有高程");
+    let parsed_v5 = scene_v5();
+    let terrain_v5 = parsed_v5.terrain.as_ref().expect("v5 必须带真实地形与高程");
+    assert_eq!(terrain_v5.elevations.as_deref(), Some([1u16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].as_slice()));
+    assert!((terrain_v5.vertical_scale - 0.0390625).abs() < 1e-7);
+    assert!((terrain_v5.world_height_offset - 256.0).abs() < 1e-6);
+    assert_eq!(
+        terrain_v5.world_z(1.0, 10.0, 5.0, 15.0),
+        Some(10.0 * 0.0390625 - 256.0),
+        "格 (1,2) 中心必须精确命中高程 10"
+    );
+    let midpoint = terrain_v5.world_z(1.0, 10.0, 0.0, -5.0).expect("two-cell midpoint");
+    assert!((midpoint - (1.5 * 0.0390625 - 256.0)).abs() < 1e-4, "两格中心中点应双线性插值为 1.5，得到 {midpoint}");
+    assert_eq!(terrain_v5.world_z(1.0, 10.0, -10.0, -10.0), terrain_v5.world_z(1.0, 10.0, -5.0, -5.0), "地图边缘应夹取到第一格中心");
+    assert!(terrain_v5.world_z(1.0, 10.0, 100.0, 100.0).is_none(), "越界不得采样");
     assert!(parsed.world_to_image(10.0, 20.0) == (2.0, 1.0));
     assert!(Ra3Scene::from_json(&SCENE_JSON.replace("ra3.sparkle-scene/v4", "wrong/v9")).is_err());
     assert!(Ra3Scene::from_json(r#"{"schema":"ra3.sparkle-scene/v4","map":{},"objects":[]}"#).is_err());
@@ -84,6 +112,12 @@ fn scene_parser_accepts_product_schema_and_rejects_bad_contracts() {
     assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"trueCount\": 0", "\"trueCount\": 1")).is_err(), "置位计数不符必须拒绝");
     assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"impassability\": \"00000000\"", "\"impassability\": \"000000\"")).is_err(), "位图截断必须拒绝");
     assert!(Ra3Scene::from_json(&SCENE_JSON.replace("\"width\": 4, \"height\": 4, \"rowStride\": 1", "\"width\": 3, \"height\": 4, \"rowStride\": 1")).is_err(), "地形尺寸与地图不符必须拒绝");
+    let v5_json = scene_v5_json();
+    assert!(Ra3Scene::from_json(&v5_json.replace("\"elevationEncoding\": \"u16le-hex-rows\"", "\"elevationEncoding\": \"raw\"" )).is_err(), "未知高程编码必须拒绝");
+    assert!(Ra3Scene::from_json(&v5_json.replace("\"elevationHex\": \"0100020003000400050006000700080009000a000b000c000d000e000f001000\"", "\"elevationHex\": \"0100\"")).is_err(), "高程截断必须拒绝");
+    assert!(Ra3Scene::from_json(&v5_json.replace("\"minElevation\": 1", "\"minElevation\": 2")).is_err(), "高程最小声明不符必须拒绝");
+    assert!(Ra3Scene::from_json(&v5_json.replace("\"elevationVerticalScale\": 0.0390625", "\"elevationVerticalScale\": 0")).is_err(), "高程比例为零必须拒绝");
+    assert!(Ra3Scene::from_json(&v5_json.replace(", \"elevationEncoding\": \"u16le-hex-rows\", \"elevationHex\": \"0100020003000400050006000700080009000a000b000c000d000e000f001000\", \"elevationVerticalScale\": 0.0390625, \"elevationWorldHeightOffset\": 256, \"minElevation\": 1, \"maxElevation\": 16", "")).is_err(), "v5 缺少高程字段必须拒绝");
     let missing_height = SCENE_JSON.replace("\"worldZ\": 12.5, ", "");
     assert!(Ra3Scene::from_json(&missing_height).is_err(), "缺少 worldZ 必须拒绝");
     let missing_gameplay = SCENE_JSON.replace(
@@ -520,6 +554,61 @@ fn move_order_to_building_or_enemy_is_rejected_by_real_owner_and_type_rules() {
     assert_eq!(enemy_state.selected_index, -1);
     assert_eq!(enemy_state.selected_type, "");
     assert_eq!(enemy_state.last_command, "move_rejected:no_selection");
+}
+
+#[test]
+fn drag_box_selects_two_owned_units_group_move_assigns_distinct_goal_cells_and_follows_terrain_height() {
+    let mut custom = scene_v5();
+    let tank = custom.objects[0].clone();
+    let mut second = tank.clone();
+    second.world_x = 20.0;
+    second.world_y = 20.0;
+    second.gameplay.unique_id = "TestTank 2".to_string();
+    custom.objects = vec![tank.clone(), second];
+    let case = Ra3AdapterScenario::simulation("group-move", custom.clone(), 120)
+        .with_player_owner("Allied01")
+        .with_inputs(vec![
+            pointer_move(1, 0.4, 0.2),
+            pointer_button(2, 0, true),
+            pointer_move(3, 3.9, 1.8),
+            pointer_button(4, 0, false),
+            pointer_move(5, 2.0, 3.0),
+            pointer_button(6, 2, true),
+            pointer_button(7, 2, false),
+        ]);
+    let spec = case.spec().clone();
+    let runtime = case.build().expect("runtime");
+    let mut driver = HeadlessDriver::new(runtime);
+    register_probes(driver.inspectors_mut());
+    driver.prepare_inputs(&spec).expect("prepare inputs");
+    sparkle_harness::driver::execute_plan(&mut driver, &spec.plan).expect("execute plan");
+    let world = driver.runtime().world();
+    let state = state_of(world);
+    assert_eq!(state.last_command, "move_accepted");
+    assert_eq!(state.selected_indices, vec![0, 1]);
+    assert_eq!(state.selected_count, 2);
+    assert_eq!(state.selected_index, 0);
+    let entity_map = world.resources.get::<Ra3EntityMap>().expect("entity map");
+    let terrain = custom.terrain.as_ref().expect("v5 terrain");
+    let border = custom.map.border_width as f32;
+    let cell = custom.map.cell_world_size;
+    let mut goal_cells = Vec::new();
+    for (scene_index, start_x, start_y) in [(0usize, 10.0f32, 20.0f32), (1usize, 20.0f32, 20.0f32)] {
+        let entity = entity_map.entities[scene_index];
+        let component = world.get::<GameEntity>(entity).expect("tank component");
+        assert_eq!(component.order, UnitOrder::Idle, "unit {scene_index} 应完成移动");
+        let summary = component.last_move.as_ref().expect("move summary");
+        assert_eq!(summary.blocked_entered_cells, 0);
+        goal_cells.push((summary.goal_cell_x, summary.goal_cell_y));
+        let moved = ((component.world_x - start_x).powi(2) + (component.world_y - start_y).powi(2)).sqrt();
+        assert!(moved > 10.0, "unit {scene_index} 应实际移动，moved={moved}");
+        let terrain_z = terrain.world_z(border, cell, component.world_x, component.world_y).expect("terrain z");
+        assert!((component.world_z - terrain_z).abs() <= 1e-4, "unit {scene_index} world_z={} terrain_z={terrain_z}", component.world_z);
+        assert!((component.world_z - tank.world_z).abs() > 1.0, "贴地移动应显著改变真实高度");
+    }
+    assert_ne!(goal_cells[0], goal_cells[1], "组内两个单位必须分配不同的落点格");
+    assert!((state.selected_world_z - terrain.world_z(border, cell, state.selected_world_x, state.selected_world_y).expect("selected terrain z")).abs() <= 1e-4);
+    assert!((state.selected_terrain_z - state.selected_world_z).abs() <= 1e-4);
 }
 
 #[test]

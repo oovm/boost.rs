@@ -1,9 +1,11 @@
 //! Red Alert 3 只读场景适配层：消费产品导出的场景 JSON，接入 Sparkle 固定步长运行时与无头 harness。
 //!
 //! 本层维护输入、坐标、选择、实体命令/移动/伤害与退出状态，不另设计时器；暂停、单步、回放、输入注入与
-//! 离屏取证全部使用 Sparkle 公共能力。场景 v4 带对象真实高度、朝向、初始玩法属性与真实地形不可通行位图，
-//! ECS 实体持有运行时生命、命令、位置与寻路路径；移动按真实位图寻路并沿路径推进，不直线穿越不可通行格。
-//! 原版完整数值平衡、建筑占地碰撞、模型网格、材质与 UI 仍未实现。
+//! 离屏取证全部使用 Sparkle 公共能力。场景 v5 带对象真实高度、朝向、初始玩法属性、真实地形不可通行位图与真实高程，
+//! ECS 实体持有运行时生命、命令、位置、地形高程与寻路路径；移动按真实位图寻路并沿路径推进，按真实高程更新 `world_z`，
+//! 支持拖拽框选多单位并编队寻路。原版完整数值平衡、建筑占地碰撞、模型网格、材质与 UI 仍未实现。
+
+use std::collections::BTreeSet;
 
 use sparkle_ecs::{Entity, World};
 use sparkle_harness::{
@@ -12,10 +14,12 @@ use sparkle_harness::{
 use sparkle_runtime::{InputSnapshot, KEY_ENTER, KEY_ESCAPE, Runtime, RuntimeCommand, StepContext, StepMailbox};
 
 mod scene;
-pub use scene::{MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SCENE_SCHEMA_V3, SceneAxes, SceneGameplay, SceneObject};
+pub use scene::{
+    MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SCENE_SCHEMA_V3, SCENE_SCHEMA_V4, SceneAxes, SceneGameplay, SceneObject,
+};
 
 pub mod terrain;
-pub use terrain::{MAX_GOAL_ADJUST_RADIUS, MovePathError, PlannedPath, TERRAIN_ENCODING, TerrainGrid};
+pub use terrain::{ELEVATION_ENCODING, MAX_GOAL_ADJUST_RADIUS, MovePathError, PlannedPath, TERRAIN_ENCODING, TerrainGrid};
 
 pub mod logic;
 pub use logic::{
@@ -42,6 +46,23 @@ pub const RA3_KEY_STOP: u32 = 83;
 pub const CURSOR_STEP: f32 = 1.0;
 /// 拾取距离上限（图像格单位）。
 pub const PICK_RADIUS: f32 = 1.5;
+/// 左键按下后拖动超过该图像距离才视为框选；否则仍按单击处理。
+pub const DRAG_SELECT_THRESHOLD_IMAGE: f32 = 3.0;
+
+#[derive(Debug, Clone)]
+struct SelectionRuntime {
+    group: Vec<Entity>,
+    pointer0_held: bool,
+    drag_start_x: f32,
+    drag_start_y: f32,
+    drag_candidate: bool,
+}
+
+impl Default for SelectionRuntime {
+    fn default() -> Self {
+        Self { group: Vec::new(), pointer0_held: false, drag_start_x: 0.0, drag_start_y: 0.0, drag_candidate: false }
+    }
+}
 
 impl Ra3Scene {
     /// 世界坐标到连续图像坐标，与产品坐标合同 `worldToImage` 同式。
@@ -128,8 +149,16 @@ pub struct Ra3State {
     pub selected_world_x: f32,
     /// 当前选中实体世界纵坐标。
     pub selected_world_y: f32,
+    /// 当前选中实体世界高度。
+    pub selected_world_z: f32,
+    /// 当前选中实体位置对应的真实地形高度；无高程场景为 0。
+    pub selected_terrain_z: f32,
     /// 当前选中实体朝向弧度。
     pub selected_angle: f32,
+    /// 当前选中组内全部场景对象索引（按场景导出顺序）。
+    pub selected_indices: Vec<i64>,
+    /// 当前选中组数量。
+    pub selected_count: i64,
     /// 当前选中实体命令名。
     pub selected_order: String,
     /// 最近一次移动路径长度（世界单位）。
@@ -164,7 +193,11 @@ impl Default for Ra3State {
             selected_health: 0,
             selected_world_x: 0.0,
             selected_world_y: 0.0,
+            selected_world_z: 0.0,
+            selected_terrain_z: 0.0,
             selected_angle: 0.0,
+            selected_indices: Vec::new(),
+            selected_count: 0,
             selected_order: String::new(),
             selected_path_length: 0.0,
             selected_path_waypoints: 0,
@@ -206,17 +239,110 @@ fn pick_owned_entity(world: &World, scene: &Ra3Scene, owner: &str, image_x: f32,
     best.map(|(entity, _, _)| entity)
 }
 
-fn issue_move_order(world: &mut World, scene: &Ra3Scene, rules: &Ra3GameRules, selected: Option<Entity>, image_x: f32, image_y: f32) -> String {
-    let Some(entity) = selected
-    else {
+fn sync_world_z(scene: &Ra3Scene, component: &mut GameEntity) {
+    if let Some(terrain) = &scene.terrain {
+        let border = scene.map.border_width as f32;
+        let cell = scene.map.cell_world_size;
+        if let Some(z) = terrain.world_z(border, cell, component.world_x, component.world_y) {
+            component.world_z = z;
+        }
+    }
+}
+
+fn apply_planned_path(scene: &Ra3Scene, component: &mut GameEntity, planned: PlannedPath) {
+    component.last_move = Some(MovePathSummary {
+        target_world_x: planned.target_world.0,
+        target_world_y: planned.target_world.1,
+        goal_cell_x: planned.goal_cell.0,
+        goal_cell_y: planned.goal_cell.1,
+        waypoint_count: planned.waypoints.len(),
+        path_length: planned.path_length,
+        blocked_entered_cells: planned.blocked_entered_cells,
+    });
+    component.order = UnitOrder::Move { waypoints: planned.waypoints, next: 0 };
+    sync_world_z(scene, component);
+}
+
+fn select_owned_in_box(
+    world: &World,
+    scene: &Ra3Scene,
+    owner: &str,
+    image_x0: f32,
+    image_y0: f32,
+    image_x1: f32,
+    image_y1: f32,
+) -> Vec<Entity> {
+    let min_x = image_x0.min(image_x1);
+    let max_x = image_x0.max(image_x1);
+    let min_y = image_y0.min(image_y1);
+    let max_y = image_y0.max(image_y1);
+    let mut hits: Vec<(usize, Entity)> = Vec::new();
+    world.for_each::<GameEntity>(|entity, component| {
+        if component.owner != owner || !component.alive || !component.enabled || !component.mobile {
+            return;
+        }
+        let (px, py) = scene.world_to_image(component.world_x, component.world_y);
+        if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
+            hits.push((component.scene_index, entity));
+        }
+    });
+    hits.sort_by_key(|(scene_index, _)| *scene_index);
+    hits.into_iter().map(|(_, entity)| entity).collect()
+}
+
+fn formation_candidates(terrain: &TerrainGrid, target_gx: f32, target_gy: f32) -> Vec<(u32, u32)> {
+    let target_cell = (target_gx.floor() as u32, target_gy.floor() as u32);
+    let min_x = target_cell.0.saturating_sub(MAX_GOAL_ADJUST_RADIUS);
+    let max_x = target_cell.0.saturating_add(MAX_GOAL_ADJUST_RADIUS).min(terrain.width - 1);
+    let min_y = target_cell.1.saturating_sub(MAX_GOAL_ADJUST_RADIUS);
+    let max_y = target_cell.1.saturating_add(MAX_GOAL_ADJUST_RADIUS).min(terrain.height - 1);
+    let mut candidates: Vec<(f32, u32, u32)> = Vec::new();
+    for cell_y in min_y..=max_y {
+        for cell_x in min_x..=max_x {
+            if terrain.is_blocked_cell(cell_x, cell_y) {
+                continue;
+            }
+            let dx = cell_x as f32 + 0.5 - target_gx;
+            let dy = cell_y as f32 + 0.5 - target_gy;
+            candidates.push((dx * dx + dy * dy, cell_x, cell_y));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)).then(a.1.cmp(&b.1)));
+    candidates.into_iter().map(|(_, cell_x, cell_y)| (cell_x, cell_y)).collect()
+}
+
+fn issue_move_order(
+    world: &mut World,
+    scene: &Ra3Scene,
+    rules: &Ra3GameRules,
+    selected: &[Entity],
+    image_x: f32,
+    image_y: f32,
+) -> String {
+    if selected.is_empty() {
         return "move_rejected:no_selection".to_string();
-    };
-    let Some(component) = world.get::<GameEntity>(entity)
-    else {
-        return "move_rejected:missing_entity".to_string();
-    };
-    if let Some(reason) = component.move_rejection(&rules.player_owner) {
-        return format!("move_rejected:{reason}");
+    }
+    let mut commandable: Vec<(Entity, f32, f32)> = Vec::new();
+    let mut first_rejection: Option<&'static str> = None;
+    for &entity in selected {
+        match world.get::<GameEntity>(entity) {
+            None => {
+                if first_rejection.is_none() {
+                    first_rejection = Some("missing_entity");
+                }
+            }
+            Some(component) => match component.move_rejection(&rules.player_owner) {
+                Some(reason) => {
+                    if first_rejection.is_none() {
+                        first_rejection = Some(reason);
+                    }
+                }
+                None => commandable.push((entity, component.world_x, component.world_y)),
+            },
+        }
+    }
+    if commandable.is_empty() {
+        return format!("move_rejected:{}", first_rejection.unwrap_or("no_selection"));
     }
     let (target_world_x, target_world_y) = scene.image_to_world_clamped(image_x, image_y);
     if !target_world_x.is_finite() || !target_world_y.is_finite() {
@@ -226,46 +352,103 @@ fn issue_move_order(world: &mut World, scene: &Ra3Scene, rules: &Ra3GameRules, s
     else {
         return "move_rejected:no_terrain".to_string();
     };
-    let planned = match terrain.plan_path(
-        scene.map.border_width as f32,
-        scene.map.cell_world_size,
-        (component.world_x, component.world_y),
-        (target_world_x, target_world_y),
-    ) {
-        Ok(planned) => planned,
-        Err(MovePathError::InvalidTarget) => return "move_rejected:invalid_target".to_string(),
-        Err(MovePathError::Unreachable) => return "move_rejected:unreachable".to_string(),
-    };
-    let summary = MovePathSummary {
-        target_world_x: planned.target_world.0,
-        target_world_y: planned.target_world.1,
-        goal_cell_x: planned.goal_cell.0,
-        goal_cell_y: planned.goal_cell.1,
-        waypoint_count: planned.waypoints.len(),
-        path_length: planned.path_length,
-        blocked_entered_cells: planned.blocked_entered_cells,
-    };
-    if let Some(component) = world.get_mut::<GameEntity>(entity) {
-        component.last_move = Some(summary);
-        component.order = UnitOrder::Move { waypoints: planned.waypoints, next: 0 };
+    let border = scene.map.border_width as f32;
+    let cell = scene.map.cell_world_size;
+    if commandable.len() == 1 {
+        let (entity, start_x, start_y) = commandable[0];
+        let planned = match terrain.plan_path(border, cell, (start_x, start_y), (target_world_x, target_world_y)) {
+            Ok(planned) => planned,
+            Err(MovePathError::InvalidTarget) => return "move_rejected:invalid_target".to_string(),
+            Err(MovePathError::Unreachable) => return "move_rejected:unreachable".to_string(),
+        };
+        if let Some(component) = world.get_mut::<GameEntity>(entity) {
+            apply_planned_path(scene, component, planned);
+        }
+        return "move_accepted".to_string();
     }
-    "move_accepted".to_string()
+    let Some((target_gx, target_gy)) = terrain.world_to_grid_f(border, cell, target_world_x, target_world_y)
+    else {
+        return "move_rejected:invalid_target".to_string();
+    };
+    let target_cell = (target_gx.floor() as u32, target_gy.floor() as u32);
+    let candidates = formation_candidates(terrain, target_gx, target_gy);
+    let mut used: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut accepted = 0usize;
+    let total = commandable.len();
+    for (index, (entity, start_x, start_y)) in commandable.into_iter().enumerate() {
+        let mut chosen: Option<PlannedPath> = None;
+        if index == 0 && !terrain.is_blocked_cell(target_cell.0, target_cell.1) {
+            if let Ok(planned) = terrain.plan_path(border, cell, (start_x, start_y), (target_world_x, target_world_y)) {
+                if !used.contains(&planned.goal_cell) {
+                    chosen = Some(planned);
+                }
+            }
+        }
+        if chosen.is_none() {
+            for &(cell_x, cell_y) in &candidates {
+                if used.contains(&(cell_x, cell_y)) {
+                    continue;
+                }
+                let destination = terrain.cell_center_world(border, cell, cell_x, cell_y);
+                if let Ok(planned) = terrain.plan_path(border, cell, (start_x, start_y), destination) {
+                    if planned.goal_cell == (cell_x, cell_y) {
+                        chosen = Some(planned);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(planned) = chosen {
+            used.insert(planned.goal_cell);
+            if let Some(component) = world.get_mut::<GameEntity>(entity) {
+                apply_planned_path(scene, component, planned);
+                accepted += 1;
+            }
+        }
+    }
+    if accepted == 0 {
+        "move_rejected:unreachable".to_string()
+    }
+    else if accepted < total {
+        format!("move_partial:{accepted}/{total}")
+    }
+    else {
+        "move_accepted".to_string()
+    }
 }
 
-fn issue_stop_order(world: &mut World, rules: &Ra3GameRules, selected: Option<Entity>) -> String {
-    let Some(entity) = selected
-    else {
+fn issue_stop_order(world: &mut World, rules: &Ra3GameRules, selected: &[Entity]) -> String {
+    if selected.is_empty() {
         return "stop_rejected:no_selection".to_string();
-    };
-    let Some(component) = world.get_mut::<GameEntity>(entity)
-    else {
-        return "stop_rejected:missing_entity".to_string();
-    };
-    if let Some(reason) = component.move_rejection(&rules.player_owner) {
-        return format!("stop_rejected:{reason}");
     }
-    component.order = UnitOrder::Idle;
-    "stop_accepted".to_string()
+    let mut accepted = 0usize;
+    let mut first_rejection: Option<&'static str> = None;
+    for &entity in selected {
+        match world.get_mut::<GameEntity>(entity) {
+            None => {
+                if first_rejection.is_none() {
+                    first_rejection = Some("missing_entity");
+                }
+            }
+            Some(component) => match component.move_rejection(&rules.player_owner) {
+                Some(reason) => {
+                    if first_rejection.is_none() {
+                        first_rejection = Some(reason);
+                    }
+                }
+                None => {
+                    component.order = UnitOrder::Idle;
+                    accepted += 1;
+                }
+            },
+        }
+    }
+    if accepted == 0 {
+        format!("stop_rejected:{}", first_rejection.unwrap_or("no_selection"))
+    }
+    else {
+        "stop_accepted".to_string()
+    }
 }
 
 /// 固定步长系统：读取输入快照，推进光标、选择、命令与实体移动，并按需提交退出命令。
@@ -278,6 +461,7 @@ pub fn ra3_system(world: &mut World) {
         let state = world.resources.get::<Ra3State>().expect("RA3 状态资源");
         (state.step, state.cursor_x, state.cursor_y, state.selected_entity, state.last_command.clone())
     };
+    let mut selection = world.resources.get::<SelectionRuntime>().cloned().unwrap_or_default();
     let step = context.map(|ctx| ctx.step).unwrap_or(prior_step.saturating_add(1));
     let delta = CURSOR_STEP;
     if snapshot.is_held(RA3_KEY_LEFT) {
@@ -299,36 +483,101 @@ pub fn ra3_system(world: &mut World) {
     cursor_x = cursor_x.clamp(0.0, scene.map.width as f32);
     cursor_y = cursor_y.clamp(0.0, scene.map.height as f32);
 
-    let select_pressed = snapshot.pressed.contains(&KEY_ENTER) || snapshot.pointer_down.contains(&0);
-    if select_pressed {
+    let left_down = snapshot.pointer_down.contains(&0);
+    let drag_started = left_down && !selection.pointer0_held;
+    if drag_started {
+        selection.pointer0_held = true;
+        selection.drag_start_x = cursor_x;
+        selection.drag_start_y = cursor_y;
+        selection.drag_candidate = true;
+    }
+    let drag_released = !left_down && selection.pointer0_held;
+    if drag_started || snapshot.pressed.contains(&KEY_ENTER) {
         match pick_owned_entity(world, &scene, &rules.player_owner, cursor_x, cursor_y) {
             Some(entity) => {
                 selected_entity = Some(entity);
+                selection.group = vec![entity];
                 last_command = "select_owned".to_string();
             }
             None => {
                 selected_entity = None;
+                selection.group.clear();
                 last_command = "select_empty".to_string();
             }
         }
     }
+    if drag_released {
+        let dx = cursor_x - selection.drag_start_x;
+        let dy = cursor_y - selection.drag_start_y;
+        if selection.drag_candidate && dx * dx + dy * dy > DRAG_SELECT_THRESHOLD_IMAGE * DRAG_SELECT_THRESHOLD_IMAGE {
+            let hits = select_owned_in_box(
+                world,
+                &scene,
+                &rules.player_owner,
+                selection.drag_start_x,
+                selection.drag_start_y,
+                cursor_x,
+                cursor_y,
+            );
+            if hits.is_empty() {
+                selected_entity = None;
+                selection.group.clear();
+                last_command = "select_empty".to_string();
+            }
+            else {
+                selected_entity = hits.first().copied();
+                selection.group = hits;
+                last_command = "select_group".to_string();
+            }
+        }
+        selection.pointer0_held = false;
+        selection.drag_candidate = false;
+    }
     if snapshot.pointer_down.contains(&2) {
-        last_command = issue_move_order(world, &scene, &rules, selected_entity, cursor_x, cursor_y);
+        last_command = issue_move_order(world, &scene, &rules, &selection.group, cursor_x, cursor_y);
     }
     if snapshot.pressed.contains(&RA3_KEY_STOP) {
-        last_command = issue_stop_order(world, &rules, selected_entity);
+        last_command = issue_stop_order(world, &rules, &selection.group);
     }
     let request_exit = snapshot.pressed.contains(&KEY_ESCAPE);
-    world.for_each_mut::<GameEntity>(|_entity, component| component.tick(rules.move_speed_world_per_tick));
-
+    world.for_each_mut::<GameEntity>(|_entity, component| {
+        component.tick(rules.move_speed_world_per_tick);
+        if component.last_move.is_some() {
+            sync_world_z(&scene, component);
+        }
+    });
+    selection.group.retain(|&entity| {
+        world.get::<GameEntity>(entity).is_some_and(|component| component.alive && component.owner == rules.player_owner)
+    });
+    if let Some(primary) = selected_entity {
+        let primary_alive = world.get::<GameEntity>(primary).is_some_and(|component| component.alive && component.owner == rules.player_owner);
+        if !primary_alive {
+            selected_entity = selection.group.first().copied();
+        }
+    }
+    let selected_indices: Vec<i64> = selection
+        .group
+        .iter()
+        .filter_map(|&entity| world.get::<GameEntity>(entity).map(|component| component.scene_index as i64))
+        .collect();
+    let selected_count = selected_indices.len() as i64;
+    let border = scene.map.border_width as f32;
+    let cell_world = scene.map.cell_world_size;
     let selected = selected_entity.and_then(|entity| {
         world.get::<GameEntity>(entity).map(|component| {
+            let terrain_z = scene
+                .terrain
+                .as_ref()
+                .and_then(|terrain| terrain.world_z(border, cell_world, component.world_x, component.world_y))
+                .unwrap_or(0.0);
             (
                 component.scene_index as i64,
                 component.type_name.clone(),
                 component.health as i64,
                 component.world_x,
                 component.world_y,
+                component.world_z,
+                terrain_z,
                 component.angle,
                 component.order_name().to_string(),
                 component.last_move.clone(),
@@ -347,13 +596,17 @@ pub fn ra3_system(world: &mut World) {
         state.cell_x = grid_x.floor() as i64;
         state.cell_y = grid_y.floor() as i64;
         state.selected_entity = selected_entity;
+        state.selected_indices = selected_indices;
+        state.selected_count = selected_count;
         match selected {
-            Some((index, ref type_name, health, world_x, world_y, angle, ref order, ref last_move)) => {
+            Some((index, ref type_name, health, world_x, world_y, world_z, terrain_z, angle, ref order, ref last_move)) => {
                 state.selected_index = index;
                 state.selected_type = type_name.clone();
                 state.selected_health = health;
                 state.selected_world_x = world_x;
                 state.selected_world_y = world_y;
+                state.selected_world_z = world_z;
+                state.selected_terrain_z = terrain_z;
                 state.selected_angle = angle;
                 state.selected_order = order.clone();
                 match last_move {
@@ -379,6 +632,8 @@ pub fn ra3_system(world: &mut World) {
                 state.selected_health = 0;
                 state.selected_world_x = 0.0;
                 state.selected_world_y = 0.0;
+                state.selected_world_z = 0.0;
+                state.selected_terrain_z = 0.0;
                 state.selected_angle = 0.0;
                 state.selected_order.clear();
                 state.selected_path_length = 0.0;
@@ -391,6 +646,9 @@ pub fn ra3_system(world: &mut World) {
         state.last_command = last_command;
         state.player_owner = rules.player_owner.clone();
         state.exit_requested = request_exit;
+    }
+    if let Some(resource) = world.resources.get_mut::<SelectionRuntime>() {
+        *resource = selection;
     }
     if request_exit {
         if let Some(mailbox) = world.resources.get_mut::<StepMailbox>() {
@@ -413,6 +671,7 @@ pub fn build_runtime_with_rules(
     runtime.world_mut().resources.insert(rules);
     runtime.world_mut().resources.insert(entity_map);
     runtime.world_mut().resources.insert(state);
+    runtime.world_mut().resources.insert(SelectionRuntime::default());
     runtime.add_system_fn("ra3-scene", ra3_system);
     Ok(runtime)
 }
@@ -435,6 +694,9 @@ pub fn register_probes(inspectors: &mut Inspectors) {
     inspectors.insert("selected_health", |world| ProbeValue::Int(state_of(world).selected_health));
     inspectors.insert("selected_world_x", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_x)));
     inspectors.insert("selected_world_y", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_y)));
+    inspectors.insert("selected_world_z", |world| ProbeValue::Float(f64::from(state_of(world).selected_world_z)));
+    inspectors.insert("selected_terrain_z", |world| ProbeValue::Float(f64::from(state_of(world).selected_terrain_z)));
+    inspectors.insert("selected_count", |world| ProbeValue::Int(state_of(world).selected_count));
     inspectors.insert("selected_angle", |world| ProbeValue::Float(f64::from(state_of(world).selected_angle)));
     inspectors.insert("selected_order", |world| ProbeValue::Text(state_of(world).selected_order));
     inspectors.insert("selected_path_length", |world| ProbeValue::Float(f64::from(state_of(world).selected_path_length)));

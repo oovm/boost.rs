@@ -1,14 +1,17 @@
-//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v4` JSON（含真实不可通行地形位图），
-//! 并兼容 v3（含玩法属性但无地形位图）、v2（无玩法属性）与 v1（无高度朝向）。
+//! 只读场景合同：解析产品导出的 `ra3.sparkle-scene/v5` JSON（含真实不可通行地形位图与真实高程），
+//! 并兼容 v4（只有不可通行位图）、v3（无地形位图）、v2（无玩法属性）与 v1（无高度朝向）。
 //!
-//! 场景只描述地图尺度、真实地形位图、对象世界坐标与初始玩法状态；运行时生命、命令和移动结果由 ECS 实体持有，不回写场景。
+//! 场景只描述地图尺度、真实地形位图与高程、对象世界坐标与初始玩法状态；运行时生命、命令和移动结果由 ECS 实体持有，不回写场景。
 
 use std::collections::BTreeMap;
 
-use crate::terrain::{TERRAIN_ENCODING, TerrainGrid};
+use crate::terrain::{ELEVATION_ENCODING, TERRAIN_ENCODING, TerrainGrid};
 
-/// 产品场景格式标识；v4 起必须带真实地形不可通行位图。
-pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v4";
+/// 产品场景格式标识；v5 起必须带真实地形不可通行位图与真实高程。
+pub const SCENE_SCHEMA: &str = "ra3.sparkle-scene/v5";
+
+/// 上一版场景标识；带真实不可通行位图但没有高程。
+pub const SCENE_SCHEMA_V4: &str = "ra3.sparkle-scene/v4";
 
 /// 上一版场景标识；保留玩法属性但不提供地形位图，移动命令会被拒绝。
 pub const SCENE_SCHEMA_V3: &str = "ra3.sparkle-scene/v3";
@@ -122,7 +125,7 @@ pub struct SceneObject {
 pub struct Ra3Scene {
     /// 地图尺度。
     pub map: MapExtent,
-    /// v4 的真实地形不可通行位图；v3 及更旧场景为 `None`。
+    /// v4 及以后场景的真实地形；v3 及更旧场景为 `None`。v5 带高程，v4 无高程。
     pub terrain: Option<TerrainGrid>,
     /// 有效对象列表，保持产品导出顺序。
     pub objects: Vec<SceneObject>,
@@ -444,14 +447,15 @@ impl Ra3Scene {
         let parsed = Parser::new(text).parse()?;
         let root = object(&parsed, "根节点")?;
         let schema = string_field(root, "schema", "根节点")?;
-        let (has_height_and_heading, has_gameplay, requires_terrain) = match schema.as_str() {
-            SCENE_SCHEMA => (true, true, true),
-            SCENE_SCHEMA_V3 => (true, true, false),
-            SCENE_SCHEMA_V2 => (true, false, false),
-            SCENE_SCHEMA_V1 => (false, false, false),
+        let (has_height_and_heading, has_gameplay, terrain_kind) = match schema.as_str() {
+            SCENE_SCHEMA => (true, true, Some(true)),
+            SCENE_SCHEMA_V4 => (true, true, Some(false)),
+            SCENE_SCHEMA_V3 => (true, true, None),
+            SCENE_SCHEMA_V2 => (true, false, None),
+            SCENE_SCHEMA_V1 => (false, false, None),
             other => {
                 return Err(format!(
-                    "不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}`、`{SCENE_SCHEMA_V3}`、`{SCENE_SCHEMA_V2}` 或 `{SCENE_SCHEMA_V1}`"
+                    "不支持的场景 schema `{other}`，需要 `{SCENE_SCHEMA}`、`{SCENE_SCHEMA_V4}`、`{SCENE_SCHEMA_V3}`、`{SCENE_SCHEMA_V2}` 或 `{SCENE_SCHEMA_V1}`"
                 ));
             }
         };
@@ -474,8 +478,8 @@ impl Ra3Scene {
             image_y: string_field(axes, "imageY", "map.axes")?,
             vertical_rule: string_field(axes, "verticalRule", "map.axes")?,
         };
-        let terrain = if requires_terrain {
-            let entry = object(root.get("terrain").ok_or_else(|| "v4 场景缺少 terrain".to_string())?, "terrain")?;
+        let terrain = if let Some(requires_elevation) = terrain_kind {
+            let entry = object(root.get("terrain").ok_or_else(|| format!("{schema} 场景缺少 terrain"))?, "terrain")?;
             let encoding = string_field(entry, "encoding", "terrain")?;
             if encoding != TERRAIN_ENCODING {
                 return Err(format!("terrain.encoding 不支持 `{encoding}`，需要 `{TERRAIN_ENCODING}`"));
@@ -490,7 +494,29 @@ impl Ra3Scene {
             let row_stride = unsigned_integer(number_field(entry, "rowStride", "terrain")?, "terrain.rowStride")?;
             let impassability = string_field(entry, "impassability", "terrain")?;
             let true_count = unsigned_integer(number_field(entry, "trueCount", "terrain")?, "terrain.trueCount")?;
-            Some(TerrainGrid::from_hex(terrain_width, terrain_height, row_stride, &impassability, true_count)?)
+            let mut grid = TerrainGrid::from_hex(terrain_width, terrain_height, row_stride, &impassability, true_count)?;
+            if requires_elevation {
+                let elevation_encoding = string_field(entry, "elevationEncoding", "terrain")?;
+                if elevation_encoding != ELEVATION_ENCODING {
+                    return Err(format!(
+                        "terrain.elevationEncoding 不支持 `{elevation_encoding}`，需要 `{ELEVATION_ENCODING}`"
+                    ));
+                }
+                let elevation_hex = string_field(entry, "elevationHex", "terrain")?;
+                let vertical_scale = number_field(entry, "elevationVerticalScale", "terrain")?;
+                let world_height_offset = number_field(entry, "elevationWorldHeightOffset", "terrain")?;
+                let min_elevation = unsigned_integer(number_field(entry, "minElevation", "terrain")?, "terrain.minElevation")?;
+                let max_elevation = unsigned_integer(number_field(entry, "maxElevation", "terrain")?, "terrain.maxElevation")?;
+                grid = grid.with_elevation_hex(
+                    &elevation_encoding,
+                    &elevation_hex,
+                    vertical_scale,
+                    world_height_offset,
+                    min_elevation,
+                    max_elevation,
+                )?;
+            }
+            Some(grid)
         }
         else {
             None

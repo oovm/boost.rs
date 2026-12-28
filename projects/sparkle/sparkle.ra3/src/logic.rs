@@ -80,7 +80,7 @@ pub struct GameEntity {
     pub world_x: f32,
     /// 世界纵坐标。
     pub world_y: f32,
-    /// 真实世界高度；水平移动不改变地形高度。
+    /// 真实世界高度；v5 场景下单位接受移动命令及移动中按真实地形高程采样更新。
     pub world_z: f32,
     /// 朝向弧度。
     pub angle: f32,

@@ -1,13 +1,16 @@
-//! 真实地形不可通行网格与网格寻路。
+//! 真实地形不可通行网格、真实高程采样与网格寻路。
 //!
 //! 位图来自产品导出的 `BlendTileData.impassability`：行主序、每行 `ceil(width/8)` 字节、字节内 LSB 对应更小的 X 格。
-//! 本模块只按位图判定可通行格并做 A* 寻路；不推断建筑占地、单位占位或动态阻挡。
+//! 高程来自产品导出的 `HeightMapData.elevations`：按格行主序的 u16 LE 原始值，世界高度为
+//! `elevation * verticalScale - worldHeightOffset`。本模块只按位图判定可通行格并做 A* 寻路；不推断建筑占地、单位占位或动态阻挡。
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
 /// 产品导出的位图编码标识。
 pub const TERRAIN_ENCODING: &str = "hex-rows-lsb";
+/// 产品导出的高程编码标识。
+pub const ELEVATION_ENCODING: &str = "u16le-hex-rows";
 /// 点击到不可通行格时，在目标周围搜索最近可达可通行格的最大切比雪夫半径（格）。
 pub const MAX_GOAL_ADJUST_RADIUS: u32 = 8;
 
@@ -52,8 +55,8 @@ pub struct PlannedPath {
     pub adjusted_goal: bool,
 }
 
-/// 真实地形不可通行位图与寻路实现。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 真实地形不可通行位图、可选真实高程与寻路实现。
+#[derive(Debug, Clone, PartialEq)]
 pub struct TerrainGrid {
     /// 地图格宽度。
     pub width: u32,
@@ -65,6 +68,12 @@ pub struct TerrainGrid {
     pub impassability: Vec<u8>,
     /// 真实置位（不可通行）格数。
     pub true_count: u32,
+    /// v5 场景的真实高程数组（行主序 u16 原始值）；v4 及更旧场景为 `None`。
+    pub elevations: Option<Vec<u16>>,
+    /// 高程到世界高度的缩放比例。
+    pub vertical_scale: f32,
+    /// 世界高度零点偏移。
+    pub world_height_offset: f32,
 }
 
 #[derive(Copy, Clone)]
@@ -151,7 +160,101 @@ impl TerrainGrid {
         if true_count != expected_true_count {
             return Err(format!("terrain.trueCount={expected_true_count} 与实际置位数 {true_count} 不一致"));
         }
-        Ok(Self { width, height, row_stride, impassability: raw, true_count })
+        Ok(Self {
+            width,
+            height,
+            row_stride,
+            impassability: raw,
+            true_count,
+            elevations: None,
+            vertical_scale: 0.0,
+            world_height_offset: 0.0,
+        })
+    }
+
+    /// 解析并校验 `u16le-hex-rows` 高程，要求编码、字符长度、u16 往返范围及最小/最大值与声明一致。
+    pub fn with_elevation_hex(
+        mut self,
+        encoding: &str,
+        hex: &str,
+        vertical_scale: f64,
+        world_height_offset: f64,
+        min_elevation: u32,
+        max_elevation: u32,
+    ) -> Result<Self, String> {
+        if encoding != ELEVATION_ENCODING {
+            return Err(format!("terrain.elevationEncoding 不支持 `{encoding}`，需要 `{ELEVATION_ENCODING}`"));
+        }
+        if !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&vertical_scale) || !vertical_scale.is_finite() || vertical_scale <= 0.0 {
+            return Err(format!("terrain.elevationVerticalScale 不合法：{vertical_scale}"));
+        }
+        if !(-f64::from(f32::MAX)..=f64::from(f32::MAX)).contains(&world_height_offset) || !world_height_offset.is_finite() {
+            return Err(format!("terrain.elevationWorldHeightOffset 不合法：{world_height_offset}"));
+        }
+        if min_elevation > max_elevation || max_elevation > 0xffff {
+            return Err(format!("terrain 高程范围不合法：min={min_elevation} max={max_elevation}"));
+        }
+        let area = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .ok_or_else(|| "terrain 高程尺寸溢出".to_string())?;
+        let expected_chars = area.saturating_mul(4);
+        let bytes = hex.as_bytes();
+        if bytes.len() != expected_chars {
+            return Err(format!(
+                "terrain.elevationHex 十六进制长度 {} 与期望 {} 个 u16（{} 个字符）不一致",
+                bytes.len(),
+                area,
+                expected_chars
+            ));
+        }
+        let mut elevations = Vec::with_capacity(area);
+        let mut observed_min = u32::MAX;
+        let mut observed_max = 0u32;
+        for quad in bytes.chunks_exact(4) {
+            let nibbles = [
+                hex_nibble(quad[0]).ok_or_else(|| format!("terrain.elevationHex 含非法十六进制字符 `{}`", quad[0] as char))?,
+                hex_nibble(quad[1]).ok_or_else(|| format!("terrain.elevationHex 含非法十六进制字符 `{}`", quad[1] as char))?,
+                hex_nibble(quad[2]).ok_or_else(|| format!("terrain.elevationHex 含非法十六进制字符 `{}`", quad[2] as char))?,
+                hex_nibble(quad[3]).ok_or_else(|| format!("terrain.elevationHex 含非法十六进制字符 `{}`", quad[3] as char))?,
+            ];
+            let low = (nibbles[0] << 4) | nibbles[1];
+            let high = (nibbles[2] << 4) | nibbles[3];
+            let value = u16::from_le_bytes([low, high]);
+            observed_min = observed_min.min(u32::from(value));
+            observed_max = observed_max.max(u32::from(value));
+            elevations.push(value);
+        }
+        if observed_min != min_elevation || observed_max != max_elevation {
+            return Err(format!(
+                "terrain 高程声明范围 {min_elevation}..{max_elevation} 与实际 {observed_min}..{observed_max} 不一致"
+            ));
+        }
+        self.elevations = Some(elevations);
+        self.vertical_scale = vertical_scale as f32;
+        self.world_height_offset = world_height_offset as f32;
+        Ok(self)
+    }
+
+    /// 世界坐标处的真实地形高度；无高程数据或坐标非法/越界返回 `None`。
+    ///
+    /// 将世界坐标转成连续网格坐标后，在各格中心高程之间做双线性插值，再应用
+    /// `elevation * verticalScale - worldHeightOffset`；地图边缘夹取到最近的格中心。
+    pub fn world_z(&self, border_width: f32, cell_world_size: f32, world_x: f32, world_y: f32) -> Option<f32> {
+        let elevations = self.elevations.as_ref()?;
+        let (grid_x, grid_y) = self.world_to_grid_f(border_width, cell_world_size, world_x, world_y)?;
+        let sample_x = (grid_x - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let sample_y = (grid_y - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let x0 = sample_x.floor() as u32;
+        let y0 = sample_y.floor() as u32;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = sample_x - x0 as f32;
+        let ty = sample_y - y0 as f32;
+        let sample = |cx: u32, cy: u32| f32::from(elevations[cy as usize * self.width as usize + cx as usize]);
+        let top = sample(x0, y0) * (1.0 - tx) + sample(x1, y0) * tx;
+        let bottom = sample(x0, y1) * (1.0 - tx) + sample(x1, y1) * tx;
+        let elevation = top * (1.0 - ty) + bottom * ty;
+        Some(elevation * self.vertical_scale - self.world_height_offset)
     }
 
     /// 指定格是否不可通行；越界视为不可通行。
