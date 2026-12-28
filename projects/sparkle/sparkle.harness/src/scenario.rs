@@ -5,6 +5,7 @@ use std::fmt;
 use sparkle_runtime::{InputEventKind, InputSource, Runtime};
 
 use crate::observe::{Inspectors, ProbeValue};
+use crate::offscreen::OffscreenScene;
 
 /// 产品标识（产品登记 ID）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -495,6 +496,11 @@ pub trait Scenario {
     /// 声明能力；默认支持步进、观测、回放。
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
+    }
+
+    /// 返回该视觉帧（1 起始，等于已完成帧数）的离屏场景；Offscreen 模式必须提供。
+    fn offscreen_scene(&self, _frame: u64) -> Result<Option<OffscreenScene>, HarnessError> {
+        Ok(None)
     }
 }
 

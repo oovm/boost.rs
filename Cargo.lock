@@ -6097,6 +6097,8 @@ dependencies = [
 name = "sparkle-harness"
 version = "0.1.0"
 dependencies = [
+ "data-binary-png",
+ "hardware-backend-dx12",
  "sparkle-ecs",
  "sparkle-runtime",
  "sparkle-types",

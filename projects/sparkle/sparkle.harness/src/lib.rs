@@ -1,7 +1,8 @@
 //! `sparkle-harness`：无头测试、观察、回放、调试与报告。
 //!
-//! 执行与时钟由 `sparkle-runtime` 唯一拥有；本 crate 通过正式相位推进路径驱动实验，不创建窗口、
-//! 不初始化 GPU、不实现第二套 ECS 或时钟。
+//! 执行与时钟由 `sparkle-runtime` 唯一拥有；本 crate 通过正式相位推进路径驱动实验。
+//! 默认无头模式不创建窗口、不初始化 GPU；`TestMode::Offscreen` 通过 [`OffscreenRenderer`]
+//! 在无窗口离屏目标上执行真实 GPU 绘制与像素读回。
 
 #![forbid(missing_docs)]
 
@@ -10,6 +11,7 @@ pub mod cli;
 pub mod debug;
 pub mod driver;
 pub mod observe;
+pub mod offscreen;
 pub mod protocol;
 pub mod replay;
 pub mod report;
@@ -26,6 +28,12 @@ pub use cli::{
 pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView, debug_session_from_report};
 pub use driver::{HeadlessDriver, PlanExecution};
 pub use observe::{Inspectors, Observation, ProbeValue};
+pub use offscreen::{
+    OffscreenError, OffscreenFrame, OffscreenRecord, OffscreenRenderer, OffscreenRun, OffscreenScene, OffscreenStatus, OffscreenVertex,
+    run_offscreen_scenario,
+};
+#[cfg(feature = "dx12")]
+pub use offscreen::{Dx12OffscreenRenderer, default_offscreen_renderer};
 pub use protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest};
 pub use replay::{
     FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, recording_from_report_json,
