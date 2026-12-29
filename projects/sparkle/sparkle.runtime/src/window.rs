@@ -68,6 +68,7 @@ where
         };
         pump.simulate(&frame);
         let update_secs = update_start.elapsed().as_secs_f32();
+        renderer.set_cursor_grab(pump.cursor_grab());
         renderer.set_cursor_visible(pump.cursor_visible());
 
         let draw_start = Instant::now();
@@ -142,6 +143,10 @@ mod tests {
 
         fn should_exit(&self) -> bool {
             self.frames.load(Ordering::SeqCst) >= 2
+        }
+
+        fn cursor_grab(&self) -> bool {
+            true
         }
     }
 
