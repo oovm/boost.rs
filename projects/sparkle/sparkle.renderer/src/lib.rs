@@ -11,6 +11,7 @@ mod draw3d;
 mod frustum;
 mod hud_canvas;
 mod particles;
+mod text2d;
 mod texture;
 mod texture_cache;
 mod ui_batch;

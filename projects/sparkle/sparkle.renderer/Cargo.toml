@@ -14,3 +14,6 @@ sparkle-geometry = { workspace = true }
 sparkle-input = { workspace = true }
 sparkle-texture = { workspace = true }
 sparkle-types = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
