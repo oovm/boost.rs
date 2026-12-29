@@ -124,6 +124,20 @@ pub enum WindowEvent2d {
         /// `true` when the window gained focus.
         focused: bool,
     },
+    /// Pointer lock started or ended.
+    ///
+    /// While locked, mouse motion is reported as movement deltas from the
+    /// client centre; the synthetic cursor position starts at the client
+    /// centre (`x`, `y`) and accumulates motion so delta subtraction in the
+    /// input adapter yields exact per-event movement.
+    PointerGrab {
+        /// `true` when the pointer became locked.
+        grabbed: bool,
+        /// Virtual cursor X in client pixels (centre when locking).
+        x: f32,
+        /// Virtual cursor Y in client pixels (centre when locking).
+        y: f32,
+    },
 }
 
 #[cfg(windows)]
@@ -136,7 +150,7 @@ mod imp {
 
     use hardware_scheduler::{Error as SchedulerError, Result};
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
+        CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
     };
     use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
     use windows::Win32::Graphics::Direct3D::{
@@ -184,15 +198,17 @@ mod imp {
         DXGI_CREATE_FACTORY_FLAGS, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
         DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     };
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        LoadCursorW, PeekMessageW, RegisterClassW, ShowCursor, ShowWindow, TranslateMessage, IDC_ARROW, MSG,
-        PM_REMOVE, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WNDCLASSW,
+        AdjustWindowRectEx, ClipCursor, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetClientRect, IsWindowVisible, LoadCursorW, PeekMessageW, RegisterClassW, SetCursorPos, ShowCursor,
+        ShowWindow, TranslateMessage, IDC_ARROW, MSG, PM_REMOVE, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
     };
     use windows::core::{s, Interface, PCSTR, PCWSTR};
 
@@ -224,6 +240,10 @@ mod imp {
     struct RawWindowState {
         events: VecDeque<WindowEvent2d>,
         pending_high_surrogate: Option<u16>,
+        grab_requested: bool,
+        cursor_grabbed: bool,
+        virtual_x: f32,
+        virtual_y: f32,
     }
 
     thread_local! {
@@ -252,6 +272,77 @@ mod imp {
 
     fn mouse_position(lparam: LPARAM) -> (f32, f32) {
         (low_word_signed(lparam.0) as f32, high_word_signed(lparam.0) as f32)
+    }
+
+    fn client_center_metrics(hwnd: HWND) -> Option<((f32, f32), (POINT, RECT))> {
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut rect).ok()? };
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let cx = width / 2;
+        let cy = height / 2;
+        let mut screen = POINT { x: cx, y: cy };
+        if !unsafe { ClientToScreen(hwnd, &mut screen).as_bool() } {
+            return None;
+        }
+        let clip = RECT {
+            left: screen.x - cx,
+            top: screen.y - cy,
+            right: screen.x + (width - cx),
+            bottom: screen.y + (height - cy),
+        };
+        Some(((cx as f32, cy as f32), (screen, clip)))
+    }
+
+    fn recenter_pointer(hwnd: HWND) {
+        if let Some((_, (screen, clip))) = client_center_metrics(hwnd) {
+            unsafe {
+                let _ = ClipCursor(Some(&clip as *const RECT));
+                let _ = SetCursorPos(screen.x, screen.y);
+            }
+        }
+    }
+
+    fn begin_pointer_grab(hwnd: HWND) {
+        let Some(((cx, cy), (screen, clip))) = client_center_metrics(hwnd) else {
+            return;
+        };
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if visible {
+            unsafe {
+                let _ = ClipCursor(Some(&clip as *const RECT));
+                let _ = SetCapture(hwnd);
+                let _ = SetCursorPos(screen.x, screen.y);
+            }
+        }
+        WINDOW_STATES.with(|cell| {
+            if let Some(state) = cell.borrow_mut().get_mut(&hwnd_key(hwnd)) {
+                if !state.cursor_grabbed {
+                    state.cursor_grabbed = true;
+                    state.virtual_x = cx;
+                    state.virtual_y = cy;
+                    state.events.push_back(WindowEvent2d::PointerGrab { grabbed: true, x: cx, y: cy });
+                }
+            }
+        });
+    }
+
+    fn release_pointer_grab(hwnd: HWND) {
+        unsafe {
+            let _ = ClipCursor(None);
+            let _ = ReleaseCapture();
+        }
+        WINDOW_STATES.with(|cell| {
+            if let Some(state) = cell.borrow_mut().get_mut(&hwnd_key(hwnd)) {
+                if state.cursor_grabbed {
+                    state.cursor_grabbed = false;
+                    state.events.push_back(WindowEvent2d::PointerGrab { grabbed: false, x: 0.0, y: 0.0 });
+                }
+            }
+        });
     }
 
     fn push_text_char(hwnd: HWND, code_unit: u16) {
@@ -327,7 +418,33 @@ mod imp {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = mouse_position(lparam);
-                push_window_event(hwnd, WindowEvent2d::MouseMove { x, y });
+                let grabbed_motion = client_center_metrics(hwnd).and_then(|((cx, cy), _)| {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    if dx == 0.0 && dy == 0.0 {
+                        return None;
+                    }
+                    WINDOW_STATES.with(|cell| {
+                        let mut map = cell.borrow_mut();
+                        let state = map.get_mut(&hwnd_key(hwnd))?;
+                        if !state.cursor_grabbed {
+                            return None;
+                        }
+                        state.virtual_x += dx;
+                        state.virtual_y += dy;
+                        Some((state.virtual_x, state.virtual_y))
+                    })
+                });
+                if let Some((vx, vy)) = grabbed_motion {
+                    if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                        recenter_pointer(hwnd);
+                    }
+                    push_window_event(hwnd, WindowEvent2d::MouseMove { x: vx, y: vy });
+                } else if !WINDOW_STATES.with(|cell| {
+                    cell.borrow().get(&hwnd_key(hwnd)).is_some_and(|state| state.cursor_grabbed)
+                }) {
+                    push_window_event(hwnd, WindowEvent2d::MouseMove { x, y });
+                }
                 LRESULT(0)
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
@@ -348,6 +465,14 @@ mod imp {
             }
             WM_SETFOCUS => {
                 push_window_event(hwnd, WindowEvent2d::Focus { focused: true });
+                let reacquire = WINDOW_STATES.with(|cell| {
+                    cell.borrow()
+                        .get(&hwnd_key(hwnd))
+                        .is_some_and(|state| state.grab_requested && !state.cursor_grabbed)
+                });
+                if reacquire {
+                    begin_pointer_grab(hwnd);
+                }
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
@@ -356,6 +481,7 @@ mod imp {
                         state.pending_high_surrogate = None;
                     }
                 });
+                release_pointer_grab(hwnd);
                 push_window_event(hwnd, WindowEvent2d::Focus { focused: false });
                 LRESULT(0)
             }
@@ -404,6 +530,7 @@ mod imp {
         closed: bool,
         cleaned_up: bool,
         cursor_hidden: bool,
+        cursor_grabbed: bool,
     }
 
     impl Window2d {
@@ -579,6 +706,7 @@ mod imp {
                     closed: false,
                     cleaned_up: false,
                     cursor_hidden: false,
+                    cursor_grabbed: false,
                 })
             }
         }
@@ -642,6 +770,28 @@ mod imp {
                 let _ = ShowCursor(visible);
             }
             self.cursor_hidden = !visible;
+        }
+
+        /// Enables or releases pointer lock.
+        ///
+        /// While locked the cursor is clipped to and centred in the client
+        /// area; mouse motion becomes accumulated relative movement.  Losing
+        /// focus temporarily releases the OS capture and regains it on focus.
+        pub fn set_cursor_grab(&mut self, grab: bool) {
+            if grab == self.cursor_grabbed {
+                return;
+            }
+            self.cursor_grabbed = grab;
+            WINDOW_STATES.with(|cell| {
+                if let Some(state) = cell.borrow_mut().get_mut(&hwnd_key(self.window.hwnd)) {
+                    state.grab_requested = grab;
+                }
+            });
+            if grab {
+                begin_pointer_grab(self.window.hwnd);
+            } else {
+                release_pointer_grab(self.window.hwnd);
+            }
         }
 
         /// Present one complete frame.
@@ -980,6 +1130,10 @@ mod imp {
             }
             self.cleaned_up = true;
             self.closed = true;
+            if self.cursor_grabbed {
+                release_pointer_grab(self.window.hwnd);
+                self.cursor_grabbed = false;
+            }
             unsafe {
                 let _ = DestroyWindow(self.window.hwnd);
                 if self.cursor_hidden {
@@ -1279,6 +1433,57 @@ float4 ps_main(PsIn i) : SV_Target {
             assert_eq!(events[4], WindowEvent2d::Wheel { delta: 1.0 });
             assert_eq!(events[5], WindowEvent2d::Focus { focused: false });
         }
+
+        #[test]
+        fn pointer_grab_emits_relative_motion_and_reacquires_on_focus() {
+            let config = PresentConfig2d {
+                title: "dx12-present-pointer-grab-test".into(),
+                width: 64,
+                height: 48,
+                visible: false,
+            };
+            let mut window = Window2d::new(&config).expect("hidden presenter window");
+            let hwnd = window.window.hwnd;
+            let ((cx, cy), _) = client_center_metrics(hwnd).expect("hidden window has client rect");
+            let (cx_i, cy_i) = (cx as usize, cy as usize);
+            let lparam = |x: usize, y: usize| LPARAM((((y & 0xFFFF) << 16) | (x & 0xFFFF)) as isize);
+            window.set_cursor_grab(true);
+            let events = window.take_events();
+            assert_eq!(events, vec![WindowEvent2d::PointerGrab { grabbed: true, x: cx, y: cy }]);
+
+            unsafe {
+                let _ = wnd_proc(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam(cx_i + 8, cy_i + 6));
+                let _ = wnd_proc(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam(cx_i - 2, cy_i - 4));
+            }
+            let events = window.take_events();
+            assert_eq!(
+                events,
+                vec![
+                    WindowEvent2d::MouseMove { x: cx + 8.0, y: cy + 6.0 },
+                    WindowEvent2d::MouseMove { x: cx + 6.0, y: cy + 2.0 },
+                ]
+            );
+
+            unsafe {
+                let _ = wnd_proc(hwnd, WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+                let _ = wnd_proc(hwnd, WM_SETFOCUS, WPARAM(0), LPARAM(0));
+            }
+            let events = window.take_events();
+            assert_eq!(
+                events,
+                vec![
+                    WindowEvent2d::PointerGrab { grabbed: false, x: 0.0, y: 0.0 },
+                    WindowEvent2d::Focus { focused: false },
+                    WindowEvent2d::Focus { focused: true },
+                    WindowEvent2d::PointerGrab { grabbed: true, x: cx, y: cy },
+                ]
+            );
+            window.set_cursor_grab(false);
+            assert_eq!(
+                window.take_events(),
+                vec![WindowEvent2d::PointerGrab { grabbed: false, x: 0.0, y: 0.0 }]
+            );
+        }
     }
 }
 
@@ -1323,6 +1528,9 @@ mod imp {
 
         /// Cursor control is a no-op off Windows.
         pub fn set_cursor_visible(&mut self, _visible: bool) {}
+
+        /// Pointer locking is a no-op off Windows.
+        pub fn set_cursor_grab(&mut self, _grab: bool) {}
 
         /// DX12 presentation is unavailable off Windows.
         pub fn present(&mut self, _frame: &PresentFrame2d<'_>) -> Result<()> {
