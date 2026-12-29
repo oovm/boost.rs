@@ -136,6 +136,7 @@ mod tests {
                 .create_texture(2, 2, vec![255, 255, 255, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255])
                 .expect("2x2 texture upload");
             draw.tex_rect(texture, Rect::new(40.0, 4.0, 24.0, 24.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+            draw.text(4.0, 34.0, 16.0, Color::rgba(1.0, 1.0, 1.0, 1.0), "Factorio 界面 42");
             self.textured_frames.fetch_add(1, Ordering::SeqCst);
         }
 

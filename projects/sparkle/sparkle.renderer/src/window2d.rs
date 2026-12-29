@@ -5,8 +5,11 @@
 //! module.  This module never touches wgpu/naga: window ownership, swap-chain
 //! presentation and texture residency live in the Boost hardware backend.
 //!
-//! Text commands are currently counted but not rasterised (no font atlas
-//! pipeline yet); callers can observe [`WindowRenderer2d::skipped_texts`].
+//! Text commands are rasterised through the system GDI font engine into a
+//! persistent RGBA8 atlas (`text2d`) and drawn as textured quads after all
+//! other HUD commands.  [`WindowRenderer2d::skipped_texts`] remains available
+//! for hosts that want to assert every text command produced a quad; it stays
+//! zero for rendered runs (empty/whitespace text produces no quad).
 
 use std::collections::HashSet;
 
@@ -20,6 +23,7 @@ use sparkle_types::{Color, Rect};
 
 use crate::{
     draw::{DrawList, QuadCmd, TexQuadCmd},
+    text2d::{TextAtlas, TEXT_ATLAS_TEXTURE_ID},
     texture::TextureId,
     ui_batch::UiRenderBatch,
     WindowConfig,
@@ -47,6 +51,7 @@ pub struct WindowRenderer2d {
     width: u32,
     height: u32,
     input_state: InputAdapterState,
+    text_atlas: TextAtlas,
 }
 
 impl WindowRenderer2d {
@@ -79,6 +84,7 @@ impl WindowRenderer2d {
             width: config.width,
             height: config.height,
             input_state: InputAdapterState::default(),
+            text_atlas: TextAtlas::default(),
         })
     }
 
@@ -142,7 +148,7 @@ impl WindowRenderer2d {
         push_tex_quads(&mut self.batches, &draw.tex_quads);
         push_quads(&mut self.batches, &draw.hud_quads);
         push_tex_quads(&mut self.batches, &draw.hud_tex_quads);
-        self.skipped_texts += draw.texts.len();
+        push_text_quads(&mut self.batches, &mut self.text_atlas, &draw.texts)?;
         Ok(())
     }
 
@@ -150,12 +156,16 @@ impl WindowRenderer2d {
     pub fn push_ui(&mut self, ui: &UiRenderBatch) -> Result<(), String> {
         push_quads(&mut self.batches, &ui.quads);
         push_tex_quads(&mut self.batches, &ui.tex_quads);
-        self.skipped_texts += ui.texts.len();
+        push_text_quads(&mut self.batches, &mut self.text_atlas, &ui.texts)?;
         Ok(())
     }
 
     /// Submits and presents the accumulated frame to the swap chain.
     pub fn present(&mut self) -> Result<(), String> {
+        let atlas_dirty = self.text_atlas.is_dirty();
+        if let Some((id, width, height, rgba)) = self.text_atlas.pending_upload() {
+            self.textures.push(TextureUpload2d { id, width, height, rgba });
+        }
         let frame_batches: Vec<Batch2d<'_>> = self
             .batches
             .iter()
@@ -170,8 +180,43 @@ impl WindowRenderer2d {
         self.window.present(&frame).map_err(|error| error.to_string())?;
         self.textures = frame.textures;
         self.textures.clear();
+        if atlas_dirty {
+            self.text_atlas.mark_clean();
+        }
         Ok(())
     }
+}
+
+fn push_text_quads(
+    batches: &mut Vec<PendingBatch>,
+    atlas: &mut TextAtlas,
+    texts: &[crate::draw::TextCmd],
+) -> Result<(), String> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    // Ensure every run first: a later run may grow or repack the atlas, so
+    // quads are emitted in a second pass using the final atlas geometry.
+    for text in texts {
+        atlas.ensure_run(&text.text, text.size)?;
+    }
+    let mut quads = Vec::with_capacity(texts.len());
+    for text in texts {
+        let Some(placed) = atlas.lookup(&text.text, text.size) else {
+            continue;
+        };
+        quads.push(TexQuadCmd {
+            texture: TextureId(TEXT_ATLAS_TEXTURE_ID),
+            dest: Rect::new(text.pos.x, text.pos.y, placed.width, placed.height),
+            uv: Rect::new(placed.uv.u0, placed.uv.v0, placed.uv.u1 - placed.uv.u0, placed.uv.v1 - placed.uv.v0),
+            color: text.color,
+            angle_rad: 0.0,
+            pivot_x: 0.0,
+            pivot_y: 0.0,
+        });
+    }
+    push_tex_quads(batches, &quads);
+    Ok(())
 }
 
 fn apply_input_event(state: &mut InputAdapterState, input: &mut Input, event: WindowEvent2d) {
