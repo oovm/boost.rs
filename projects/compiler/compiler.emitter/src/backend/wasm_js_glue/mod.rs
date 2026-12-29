@@ -981,10 +981,14 @@ if (typeof testExport !== "function") {{
     process.exit(2);
 }}
 try {{
-    // 测试通过判定与其它 target 共用同一条合同：入口无运行时错误即通过，返回值
-    // 不参与判定（jvm/clr 只看退出码，ovm 只看 Completed）。这里不检查 bool 结果，
-    // 否则同一个 `[test] -> bool` 会在 wasm 上与其它 target 得出相反结论。
-    await callExport(testExportName);
+    // 测试返回值合同：`Bool` 测试必须显式返回 true 才算通过，返回 false 以非零
+    // 退出码判失败；`Unit` 测试正常返回且无 trap/异常即通过。宿主异常、assert
+    // 失败与 panic 均沿 callExport 抛错进入 catch，退出码为 1。
+    const result = await callExport(testExportName);
+    const testSpec = LIBRARY_INVOKE?.exports?.[testExportName];
+    if (abiKind(testSpec?.returns) === "Bool" && result !== true) {{
+        throw new Error("test returned false");
+    }}
 }} catch (error) {{
     process.stderr.write("[wasm-js-glue] test " + JSON.stringify(testName) + " failed: " + ((error && error.message) || String(error)) + "\n");
     process.exit(1);
@@ -1301,6 +1305,7 @@ mod tests {
             .expect("测试包启动壳必须能生成");
         assert!(launcher.contains(r#"const TEST_EXPORT_ENTRIES = {"tests::a":"tests_a"};"#), "{launcher}");
         assert!(launcher.contains("callExport(testExportName)"), "{launcher}");
+        assert!(launcher.contains("abiKind(testSpec?.returns) === \"Bool\" && result !== true"), "{launcher}");
         assert!(launcher.contains("process.exit(2)"), "{launcher}");
     }
 
