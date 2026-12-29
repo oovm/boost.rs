@@ -36,8 +36,7 @@ use windows::{
                 D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
                 D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                 D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_ROOT_CONSTANTS,
                 D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
                 D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER_TYPE_SRV,
@@ -53,10 +52,11 @@ use windows::{
             },
             Dxgi::{
                 Common::{
-                    DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT,
+                    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT,
                     DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
                 },
-                CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4,
+                CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4, IDXGISwapChain3, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
             },
         },
         System::Threading::{CreateEventW, INFINITE, WaitForSingleObject},
@@ -2503,8 +2503,17 @@ struct SceneGpu {
     default_texture: ID3D12Resource,
 }
 
-/// A resident GPU scene: geometry, materials, instances, per-view targets and
-/// the shadow map live on the device across frames.
+/// Native DXGI flip-model swap chain owned by one window. It borrows the
+/// backend's device and queue only when created; presentation copies the
+/// resident scene colour target on the GPU before `Present`.
+pub struct Dx12Swapchain {
+    swapchain: IDXGISwapChain3,
+    width: u32,
+    height: u32,
+}
+
+/// Snapshot of a [ResidentScene] kept across frames to compute instance batches,
+/// materials and target dimensions on the CPU side.
 pub struct ResidentScene {
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -3451,6 +3460,59 @@ impl ResidentScene {
         Ok(frame)
     }
 
+    /// Copies the colour target of `view_id` to the current swap-chain back
+    /// buffer on the GPU and presents it with vertical sync. The resident
+    /// colour target returns to `RENDER_TARGET` so another frame can render
+    /// immediately; no CPU readback is involved.
+    ///
+    /// # Errors
+    /// Unknown view, view/swap-chain size mismatch, or a failed D3D12/DXGI call.
+    pub fn present(&mut self, view_id: &str, swapchain: &mut Dx12Swapchain) -> Result<()> {
+        self.ensure_gpu()?;
+        let ResidentScene { device, queue, allocator, fence, fence_value, fence_event, views, gpu, .. } = self;
+        let allocator = allocator.clone();
+        let fence = fence.clone();
+        let fence_event = *fence_event;
+        let gpu = gpu.as_mut().ok_or_else(|| dx_err_msg("scene gpu missing"))?;
+        let (color, width, height) = {
+            let targets =
+                gpu.views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            let view = views.get(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+            (targets.color.clone(), view.desc.width, view.desc.height)
+        };
+        if width != swapchain.width || height != swapchain.height {
+            return Err(map_backend_err(BackendError(format!(
+                "scene view {view_id} is {width}x{height} but swap chain is {}x{}",
+                swapchain.width, swapchain.height
+            ))));
+        }
+        unsafe {
+            allocator.Reset().map_err(dx_err)?;
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).map_err(dx_err)?;
+            let index = swapchain.swapchain.GetCurrentBackBufferIndex();
+            let backbuffer: ID3D12Resource = swapchain.swapchain.GetBuffer(index).map_err(dx_err)?;
+            transition(&list, &color, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(&list, &backbuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyResource(&backbuffer, &color);
+            transition(&list, &backbuffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+            transition(&list, &color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list.Close().map_err(dx_err)?;
+            let lists = [Some(list.cast().map_err(dx_err)?)];
+            queue.ExecuteCommandLists(&lists);
+            *fence_value += 1;
+            queue.Signal(&fence, *fence_value).map_err(dx_err)?;
+            if fence.GetCompletedValue() < *fence_value {
+                fence.SetEventOnCompletion(*fence_value, fence_event).map_err(dx_err)?;
+                if WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0 {
+                    return Err(dx_err_msg("scene present fence wait failed"));
+                }
+            }
+            swapchain.swapchain.Present(1, DXGI_PRESENT(0)).ok().map_err(dx_err)?;
+        }
+        Ok(())
+    }
+
     /// Reads the whole colour target (explicit acceptance/export readback;
     /// counted separately from interactive frames).
     ///
@@ -3876,5 +3938,40 @@ impl Dx12Backend {
     /// Invalid scene description or a failed D3D12 call.
     pub fn resident_scene(&self, desc: &ResidentSceneDesc) -> Result<ResidentScene> {
         ResidentScene::new(self, desc)
+    }
+
+    /// Creates a two-buffer flip-model swap chain for `hwnd` on this device's
+    /// direct queue. The window must be a valid Win32 HWND in the current
+    /// process. Both dimensions must be non-zero.
+    pub fn create_swapchain(&self, hwnd: isize, width: u32, height: u32) -> Result<Dx12Swapchain> {
+        if width == 0 || height == 0 {
+            return Err(SchedulerError::Backend(
+                "dx12".into(),
+                format!("swap chain dimensions must be non-zero, got {width}x{height}"),
+            ));
+        }
+        unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(dx_err)?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: width,
+                Height: height,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                Flags: 0,
+            };
+            let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
+            let swap1 = factory
+                .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)
+                .map_err(dx_err)?;
+            let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+            let swapchain: IDXGISwapChain3 = swap1.cast().map_err(dx_err)?;
+            Ok(Dx12Swapchain { swapchain, width, height })
+        }
     }
 }

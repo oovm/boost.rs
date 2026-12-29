@@ -405,3 +405,84 @@ fn textured_material_samples_rgba_and_alpha_cutoff_discards_fragments() {
     };
     assert!(backend.resident_scene(&zero).is_err(), "zero-sized texture must be refused");
 }
+
+#[cfg(windows)]
+unsafe extern "system" fn swapchain_test_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(windows)]
+#[test]
+fn resident_scene_presents_twice_through_native_flip_swapchain() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::GetLastError;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, RegisterClassW, CW_USEDEFAULT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+
+    let Some(backend) = open() else {
+        return;
+    };
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }],
+        shadow_size: 64,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    scene.add_instance(&ResidentInstance { object: 1, geometry: 1, material: 1, transform: IDENTITY }).expect("instance");
+    scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
+    scene.set_visibility("main", &[ViewVisibility { object: 1, lod: 0 }]).expect("visibility");
+    assert!(
+        backend.create_swapchain(std::ptr::null_mut::<core::ffi::c_void>() as isize, 0, 0).is_err(),
+        "zero swapchain must be refused"
+    );
+
+    unsafe {
+        let instance = GetModuleHandleW(None).expect("module handle");
+        let class_name = w!("sparkle_dx12_swapchain_test");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(swapchain_test_wndproc),
+            hInstance: instance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let title = w!("sparkle dx12 swapchain test");
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            64,
+            64,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("hidden test window");
+        let _ = GetLastError();
+        let mut swapchain = backend.create_swapchain(hwnd.0 as isize, 64, 64).expect("swapchain");
+        scene.render("main").expect("first render");
+        scene.present("main", &mut swapchain).expect("first present");
+        // Present flips the back-buffer index; a second frame proves the colour
+        // target returns to RENDER_TARGET and the new back buffer is usable.
+        scene.render("main").expect("second render");
+        scene.present("main", &mut swapchain).expect("second present");
+        let (width, height, color) = scene.read_color("main").expect("read after present");
+        assert_eq!((width, height), (64, 64));
+        assert_eq!(pixel(&color, 64, 32, 32), [255, 0, 0, 255]);
+        assert!(scene.define_view(&view("small", 32, 32, IDENTITY)).is_ok());
+        scene.render("small").expect("small render");
+        assert!(scene.present("small", &mut swapchain).is_err(), "size mismatch must be rejected");
+        DestroyWindow(hwnd).expect("destroy hidden window");
+    }
+}

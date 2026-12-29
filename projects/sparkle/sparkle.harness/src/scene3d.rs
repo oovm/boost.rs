@@ -482,6 +482,8 @@ pub struct Dx12Scene3dRenderer {
     device: String,
     submits: u64,
     readbacks: u64,
+    #[cfg(windows)]
+    swapchain: Option<hardware_backend_dx12::Dx12Swapchain>,
 }
 
 #[cfg(feature = "dx12")]
@@ -492,7 +494,7 @@ impl Dx12Scene3dRenderer {
             Ok(backend) => {
                 let device = backend.adapter_info().name.clone();
                 let device = if device.is_empty() { "dx12-adapter".to_string() } else { device };
-                Ok(Self { backend, device, submits: 0, readbacks: 0 })
+                Ok(Self { backend, device, submits: 0, readbacks: 0, #[cfg(windows)] swapchain: None })
             }
             Err(error) => Err(OffscreenError::NoAdapter(error.to_string())),
         }
@@ -501,6 +503,21 @@ impl Dx12Scene3dRenderer {
     /// 打开设备时记录的 DXGI 适配器描述。
     pub fn adapter_info(&self) -> &hardware_backend_dx12::AdapterInfo {
         self.backend.adapter_info()
+    }
+
+    /// 将后续每帧渲染结果通过原生 DXGI 交换链呈现到 `hwnd`。窗口客户区必须与
+    /// 场景视图同尺寸且宽高非零。
+    #[cfg(windows)]
+    pub fn attach_swapchain(&mut self, hwnd: isize, width: u32, height: u32) -> Result<(), OffscreenError> {
+        let swapchain = self.backend.create_swapchain(hwnd, width, height).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        self.swapchain = Some(swapchain);
+        Ok(())
+    }
+
+    /// 是否已挂接原生交换链。
+    #[cfg(windows)]
+    pub fn has_swapchain(&self) -> bool {
+        self.swapchain.is_some()
     }
 }
 
@@ -584,6 +601,10 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
             .collect();
         resident.set_visibility(view_id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
         let stats = resident.render(view_id).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        #[cfg(windows)]
+        if let Some(swapchain) = self.swapchain.as_mut() {
+            resident.present(view_id, swapchain).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        }
         let evidence = resident.read_evidence(view_id).map_err(|error| OffscreenError::Readback(error.to_string()))?;
         if evidence.width != scene.view.width || evidence.height != scene.view.height {
             let expected = scene.view.width as usize * scene.view.height as usize * 4;

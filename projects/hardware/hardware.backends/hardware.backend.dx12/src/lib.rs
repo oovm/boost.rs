@@ -373,7 +373,7 @@ pub fn scene_software_steps() -> Vec<SceneSoftwareStep> {
 }
 
 #[cfg(windows)]
-pub use win::{Dx12Backend, PreviewBatch, PreviewFrame, PreviewRegion, PreviewRequest, PreviewVertex, ResidentScene};
+pub use win::{Dx12Backend, Dx12Swapchain, PreviewBatch, PreviewFrame, PreviewRegion, PreviewRequest, PreviewVertex, ResidentScene};
 
 #[cfg(not(windows))]
 pub use stub::{Dx12Backend, ResidentScene};
