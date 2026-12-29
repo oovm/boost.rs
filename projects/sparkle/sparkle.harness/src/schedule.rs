@@ -15,7 +15,7 @@ use std::{
 use crate::{
     json,
     protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest},
-    report::RunStatus,
+    report::{REPORT_SCHEMA, RunStatus},
     scenario::{HarnessError, TestMode},
 };
 
@@ -108,8 +108,10 @@ pub struct TaskSpec {
     pub build: String,
     /// worker 协议版本；与当前协议不一致时在建会话前拒绝为 `unsupported`。
     pub protocol_version: u32,
-    /// 用例前置输入要求，随协议请求交给 worker；缺失时由用例报告 `blocked`。
+    /// 前置输入要求，随协议请求交给 worker；缺失时由用例报告 `blocked`。
     pub requires: Vec<String>,
+    /// 通过前必须完成的最少逻辑步数；0 表示由产品用例自行约束。
+    pub required_steps: u64,
 }
 
 impl TaskSpec {
@@ -126,6 +128,7 @@ impl TaskSpec {
             build: "local".to_string(),
             protocol_version: PROTOCOL_VERSION,
             requires: Vec::new(),
+            required_steps: 0,
         }
     }
 
@@ -362,6 +365,7 @@ pub fn run_schedule(
     let mut peak_concurrency = 0usize;
     let mut failure_artifacts = 0usize;
     let mut missing_worker_reports = 0usize;
+    let mut spawned_pids: Vec<u32> = Vec::new();
     let poll_interval = Duration::from_millis(config.poll_interval_ms.max(1));
 
     loop {
@@ -434,8 +438,8 @@ pub fn run_schedule(
                     let mut artifacts = failure_artifacts;
                     results[index] = Some(synthetic_result(
                         task,
-                        RunStatus::Skipped,
-                        "queue disabled by config (slots = 0)",
+                        RunStatus::Blocked,
+                        &format!("explicitly requested {} queue is unavailable (slots = 0)", class.as_str()),
                         &failures_dir,
                         &mut artifacts,
                         &mut missing_worker_reports,
@@ -472,6 +476,8 @@ pub fn run_schedule(
                 command.stdout(Stdio::null()).stderr(Stdio::null());
                 match command.spawn() {
                     Ok(child) => {
+                        let pid = child.id();
+                        spawned_pids.push(pid);
                         counts[class_index] += 1;
                         peaks[class_index] = peaks[class_index].max(counts[class_index]);
                         peak_concurrency = peak_concurrency.max(running.len() + 1);
@@ -624,7 +630,7 @@ pub fn run_schedule(
     }
     let windows_created: u32 = final_results.iter().map(extract_windows).sum();
     let lost_reports = final_results.iter().filter(|result| result.report_json.trim().is_empty()).count();
-    let leftover_child_processes = running.len();
+    let leftover_child_processes = observe_and_terminate_descendants(&spawned_pids);
     Ok(ScheduleOutcome {
         results: final_results,
         windows_created,
@@ -664,19 +670,72 @@ fn classify_exit(
     finished_ms: u64,
 ) -> TaskResult {
     let raw = fs::read_to_string(report_path).ok();
-    let parsed = raw.as_deref().and_then(parse_report_status);
-    let (status, synthetic, report_json, detail) = match (raw, parsed) {
-        (Some(text), Some(status)) => {
-            let detail = if status == RunStatus::Passed { None } else { Some(format!("worker reported {}", status.as_str())) };
-            (status, false, text, detail)
+    let parsed = raw.as_deref().map(parse_worker_report);
+    let exit_ok = exit.success();
+
+    let (status, synthetic, report_json, archive_source, mut detail) = match (&raw, parsed) {
+        (Some(text), Some(Ok(facts))) => {
+            if facts.status == RunStatus::Passed {
+                let mut violations = Vec::new();
+                if facts.schema != REPORT_SCHEMA {
+                    violations.push(format!("report schema `{}` is not `{REPORT_SCHEMA}`", facts.schema));
+                }
+                if !exit_ok {
+                    violations.push(format!(
+                        "worker reported passed but exited with code {}",
+                        exit.code().map(|code| code.to_string()).unwrap_or_else(|| "none".to_string())
+                    ));
+                }
+                if facts.assertions == 0 {
+                    violations.push("worker reported passed with no assertions".to_string());
+                }
+                if !facts.assertions_all_passed {
+                    violations.push("worker reported passed while an assertion is not passed".to_string());
+                }
+                if facts.steps_committed < task.required_steps {
+                    violations.push(format!(
+                        "worker committed {} logical step(s) before exiting; required at least {}",
+                        facts.steps_committed, task.required_steps
+                    ));
+                }
+                if facts.pending_inputs != 0 {
+                    violations.push(format!(
+                        "worker reported passed with {} undelivered planned input(s)",
+                        facts.pending_inputs
+                    ));
+                }
+                if is_headless(task.mode) && facts.windows_created != 0 {
+                    violations.push(format!(
+                        "headless worker created {} window(s)",
+                        facts.windows_created
+                    ));
+                }
+                if violations.is_empty() {
+                    (RunStatus::Passed, false, text.clone(), None, None)
+                }
+                else {
+                    *missing_worker_reports += 1;
+                    let reason = violations.join("; ");
+                    let body = synthetic_report_json(task, RunStatus::Crashed, &reason, facts.windows_created);
+                    (RunStatus::Crashed, true, body, Some(text.clone()), Some(reason))
+                }
+            }
+            else {
+                let detail = Some(format!("worker reported {}", facts.status.as_str()));
+                (facts.status, false, text.clone(), Some(text.clone()), detail)
+            }
         }
-        (Some(_text), None) => {
+        (Some(text), Some(Err(reason))) => {
             *missing_worker_reports += 1;
-            let detail = format!(
-                "worker report has no readable status (exit code {})",
-                exit.code().map(|c| c.to_string()).unwrap_or_else(|| "none".to_string())
-            );
-            (RunStatus::Crashed, true, synthetic_report_json(task, RunStatus::Crashed, &detail, 0), Some(detail))
+            let detail = format!("worker report rejected: {reason}");
+            let body = synthetic_report_json(task, RunStatus::Crashed, &detail, 0);
+            (RunStatus::Crashed, true, body, Some(text.clone()), Some(detail))
+        }
+        (Some(text), None) => {
+            *missing_worker_reports += 1;
+            let detail = "worker report missing or unreadable".to_string();
+            let body = synthetic_report_json(task, RunStatus::Crashed, &detail, 0);
+            (RunStatus::Crashed, true, body, Some(text.clone()), Some(detail))
         }
         (None, _) => {
             *missing_worker_reports += 1;
@@ -684,21 +743,33 @@ fn classify_exit(
                 "worker exited without report (exit code {})",
                 exit.code().map(|c| c.to_string()).unwrap_or_else(|| "signal/abort".to_string())
             );
-            (RunStatus::Crashed, true, synthetic_report_json(task, RunStatus::Crashed, &detail, 0), Some(detail))
+            let body = synthetic_report_json(task, RunStatus::Crashed, &detail, 0);
+            (RunStatus::Crashed, true, body, None, Some(detail))
         }
     };
+
     let saved_failure_path = if status == RunStatus::Passed {
         let _ = fs::remove_file(report_path);
         None
     }
     else {
-        let file_name = report_path.file_name().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("unknown.json"));
-        let dest = failures_dir.join(file_name);
-        let _ = fs::write(&dest, &report_json);
-        let _ = fs::remove_file(report_path);
-        *failure_artifacts += 1;
-        Some(dest.display().to_string())
+        let body = archive_source.as_deref().unwrap_or(&report_json);
+        match archive_failure(report_path, failures_dir, body) {
+            Ok(dest) => {
+                *failure_artifacts += 1;
+                Some(dest.display().to_string())
+            }
+            Err(err) => {
+                let note = format!("failure report could not be archived: {err}; original report kept at {}", report_path.display());
+                detail = Some(match detail {
+                    Some(existing) => format!("{existing}; {note}"),
+                    None => note,
+                });
+                Some(report_path.display().to_string())
+            }
+        }
     };
+
     TaskResult {
         task_id: task.id.clone(),
         product: task.product.clone(),
@@ -718,6 +789,93 @@ fn classify_exit(
     }
 }
 
+fn archive_failure(report_path: &Path, failures_dir: &Path, body: &str) -> Result<PathBuf, String> {
+    let file_name = report_path.file_name().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("unknown.json"));
+    let dest = failures_dir.join(&file_name);
+    let temp = failures_dir.join(format!(".{}.{}.tmp", file_name.to_string_lossy(), std::process::id()));
+    fs::write(&temp, body).map_err(|err| format!("write {}: {err}", temp.display()))?;
+    if let Err(err) = fs::rename(&temp, &dest) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("rename to {}: {err}", dest.display()));
+    }
+    let _ = fs::remove_file(report_path);
+    Ok(dest)
+}
+
+struct WorkerReportFacts {
+    schema: String,
+    status: RunStatus,
+    assertions: usize,
+    assertions_all_passed: bool,
+    steps_committed: u64,
+    windows_created: u32,
+    pending_inputs: usize,
+}
+
+fn parse_worker_report(text: &str) -> Result<WorkerReportFacts, String> {
+    let value = json::parse(text)?;
+    let object = value.as_object().ok_or_else(|| "worker report must be an object".to_string())?;
+    let schema = object
+        .get("schema")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| "worker report `schema` must be a string".to_string())?
+        .to_string();
+    let status_name = object
+        .get("status")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| "worker report `status` must be a string".to_string())?;
+    let status = run_status_from_name(status_name)
+        .ok_or_else(|| format!("worker report has unknown status `{status_name}`"))?;
+    let assertions = object
+        .get("assertions")
+        .and_then(json::Value::as_array)
+        .ok_or_else(|| "worker report `assertions` must be an array".to_string())?;
+    let assertions_all_passed = assertions
+        .iter()
+        .all(|item| item.get("passed").and_then(json::Value::as_bool) == Some(true));
+    let steps_committed = object
+        .get("steps_committed")
+        .and_then(json::Value::as_u64)
+        .ok_or_else(|| "worker report `steps_committed` must be an unsigned integer".to_string())?;
+    let windows_created = object
+        .get("windows_created")
+        .and_then(json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| "worker report `windows_created` must be a u32".to_string())?;
+    let pending_inputs = object
+        .get("pending_inputs")
+        .and_then(json::Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or_else(|| "worker report `pending_inputs` must be an unsigned integer".to_string())?;
+    Ok(WorkerReportFacts {
+        schema,
+        status,
+        assertions: assertions.len(),
+        assertions_all_passed,
+        steps_committed,
+        windows_created,
+        pending_inputs,
+    })
+}
+
+fn run_status_from_name(name: &str) -> Option<RunStatus> {
+    match name {
+        "passed" => Some(RunStatus::Passed),
+        "assertion_failed" => Some(RunStatus::AssertionFailed),
+        "crashed" => Some(RunStatus::Crashed),
+        "timed_out" => Some(RunStatus::TimedOut),
+        "blocked" => Some(RunStatus::Blocked),
+        "unsupported" => Some(RunStatus::Unsupported),
+        "skipped" => Some(RunStatus::Skipped),
+        "cancelled" => Some(RunStatus::Cancelled),
+        _ => None,
+    }
+}
+
+fn is_headless(mode: TestMode) -> bool {
+    matches!(mode, TestMode::Sim | TestMode::Frame | TestMode::Audio | TestMode::Offscreen)
+}
+
 fn synthetic_result(
     task: &TaskSpec,
     status: RunStatus,
@@ -730,10 +888,20 @@ fn synthetic_result(
     killed: Option<bool>,
 ) -> TaskResult {
     *missing_worker_reports += 1;
-    let report_json = synthetic_report_json(task, status, reason, 0);
+    let windows = 0;
+    let report_json = synthetic_report_json(task, status, reason, windows);
     let dest = failures_dir.join(format!("{}-synthetic.json", sanitize(&task.id)));
-    let _ = fs::write(&dest, &report_json);
-    *failure_artifacts += 1;
+    let temp = failures_dir.join(format!(".{}-synthetic.{}.tmp", sanitize(&task.id), std::process::id()));
+    let saved_failure_path = match fs::write(&temp, &report_json).and_then(|_| fs::rename(&temp, &dest)) {
+        Ok(()) => {
+            *failure_artifacts += 1;
+            Some(dest.display().to_string())
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&temp);
+            None
+        }
+    };
     TaskResult {
         task_id: task.id.clone(),
         product: task.product.clone(),
@@ -748,26 +916,8 @@ fn synthetic_result(
         killed: killed.unwrap_or(false),
         started_ms,
         finished_ms,
-        saved_failure_path: Some(dest.display().to_string()),
+        saved_failure_path,
         detail: Some(reason.to_string()),
-    }
-}
-
-fn parse_report_status(json: &str) -> Option<RunStatus> {
-    let needle = "\"status\":\"";
-    let start = json.find(needle)? + needle.len();
-    let rest = &json[start..];
-    let end = rest.find('"')?;
-    match &rest[..end] {
-        "passed" => Some(RunStatus::Passed),
-        "assertion_failed" => Some(RunStatus::AssertionFailed),
-        "crashed" => Some(RunStatus::Crashed),
-        "timed_out" => Some(RunStatus::TimedOut),
-        "blocked" => Some(RunStatus::Blocked),
-        "unsupported" => Some(RunStatus::Unsupported),
-        "skipped" => Some(RunStatus::Skipped),
-        "cancelled" => Some(RunStatus::Cancelled),
-        _ => None,
     }
 }
 
@@ -791,6 +941,151 @@ fn synthetic_report_json(task: &TaskSpec, status: RunStatus, reason: &str, windo
         json::escape(&rerun),
         windows
     )
+}
+
+#[cfg(windows)]
+fn observe_and_terminate_descendants(roots: &[u32]) -> usize {
+    use std::collections::HashSet;
+
+    if roots.is_empty() {
+        return 0;
+    }
+    let roots: HashSet<u32> = roots.iter().copied().collect();
+    let table = windows_process_table();
+    let mut descendants: HashSet<u32> = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (pid, parent) in &table {
+            if !descendants.contains(pid) && (roots.contains(parent) || descendants.contains(parent)) {
+                descendants.insert(*pid);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for pid in &descendants {
+        windows_terminate_process(*pid);
+    }
+    descendants.len()
+}
+
+#[cfg(windows)]
+fn windows_process_table() -> Vec<(u32, u32)> {
+    use std::mem;
+
+    type Handle = isize;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32,
+        usage: u32,
+        process_id: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_process_id: u32,
+        pri_class_base: i32,
+        flags: u32,
+        exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    let mut rows = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(0x0000_0002, 0);
+        if snapshot == -1 {
+            return rows;
+        }
+        let mut entry: ProcessEntry32W = mem::zeroed();
+        entry.size = mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                rows.push((entry.process_id, entry.parent_process_id));
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+    }
+    rows
+}
+
+#[cfg(windows)]
+fn windows_terminate_process(pid: u32) {
+    type Handle = isize;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
+        fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    unsafe {
+        let handle = OpenProcess(0x0001, 0, pid);
+        if handle != 0 {
+            let _ = TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn observe_and_terminate_descendants(roots: &[u32]) -> usize {
+    use std::collections::{HashMap, HashSet};
+
+    if roots.is_empty() {
+        return 0;
+    }
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some(rest) = stat.rsplit_once(')').map(|(_, rest)| rest) else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let _state = fields.next();
+            let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+                continue;
+            };
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let roots: HashSet<u32> = roots.iter().copied().collect();
+    let mut descendants = HashSet::new();
+    let mut stack: Vec<u32> = roots.into_iter().collect();
+    while let Some(parent) = stack.pop() {
+        if let Some(pids) = children.get(&parent) {
+            for pid in pids {
+                if descendants.insert(*pid) {
+                    stack.push(*pid);
+                }
+            }
+        }
+    }
+    descendants.len()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn observe_and_terminate_descendants(roots: &[u32]) -> usize {
+    let _ = roots;
+    0
 }
 
 fn sanitize(id: &str) -> String {

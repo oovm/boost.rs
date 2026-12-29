@@ -12,6 +12,9 @@ use crate::{
     scenario::{Expectation, ScenarioSpec},
 };
 
+/// 当前 worker 报告 schema。
+pub const REPORT_SCHEMA: &str = "sparkle.harness.report/v1";
+
 /// 测试结论；各状态互斥。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus {
@@ -187,7 +190,8 @@ impl TestReport {
             None => "null".to_string(),
         };
         format!(
-            "{{\"schema\":\"sparkle.harness.report/v1\",\"product\":{},\"case\":{},\"mode\":{},\"seed\":{},\"status\":{},\"assertions\":[{}],\"steps_committed\":{},\"frames_completed\":{},\"first_diff\":{},\"failure\":{},\"rerun_command\":{},\"windows_created\":{},\"observations\":{},\"dropped_observations\":{},\"pending_inputs\":{},\"runtime_error\":{}}}",
+            "{{\"schema\":{},\"product\":{},\"case\":{},\"mode\":{},\"seed\":{},\"status\":{},\"assertions\":[{}],\"steps_committed\":{},\"frames_completed\":{},\"first_diff\":{},\"failure\":{},\"rerun_command\":{},\"windows_created\":{},\"observations\":{},\"dropped_observations\":{},\"pending_inputs\":{},\"runtime_error\":{}}}",
+            json::escape(REPORT_SCHEMA),
             json::escape(self.product.as_str()),
             json::escape(self.case.as_str()),
             json::escape(self.mode.as_str()),

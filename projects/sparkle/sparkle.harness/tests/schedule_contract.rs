@@ -43,6 +43,7 @@ fn task(id: &str, case: &str, mode: TestMode, seed: u64, timeout_ms: u64) -> Tas
         build: "test-build".to_string(),
         protocol_version: PROTOCOL_VERSION,
         requires: Vec::new(),
+        required_steps: 0,
     }
 }
 
@@ -168,16 +169,16 @@ fn dependencies_skip_downstream_and_single_slot_order_is_respected() {
 }
 
 #[test]
-fn disabled_device_queue_never_spawns_and_reports_skipped() {
+fn h07_requested_device_queue_unavailable_is_blocked_not_passed() {
     let work = temp_work_dir("device-disabled");
     let launcher = ExeLauncher { exe: PathBuf::from("definitely-not-a-real-worker.exe") };
     let desktop = task("desktop-case", "pass", TestMode::Desktop, 7, 1000);
     let outcome = run_schedule(vec![desktop], &ScheduleConfig::default(), &launcher, &work).expect("schedule");
     assert_eq!(outcome.results.len(), 1);
     let result = &outcome.results[0];
-    assert_eq!(result.status, RunStatus::Skipped);
+    assert_eq!(result.status, RunStatus::Blocked);
     assert!(result.synthetic);
-    assert!(result.detail.as_deref().unwrap_or_default().contains("queue disabled by config"));
+    assert!(result.detail.as_deref().unwrap_or_default().contains("queue is unavailable"));
     assert_eq!(outcome.peak_concurrency, 0);
     assert_eq!(outcome.peak_device_concurrency, 0);
     assert_eq!(outcome.windows_created, 0);
@@ -202,6 +203,114 @@ fn unknown_and_cyclic_dependencies_are_reported() {
         assert!(result.detail.as_deref().unwrap_or_default().contains("dependency cycle"));
     }
     assert_eq!(outcome.peak_concurrency, 0);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h01_passed_report_with_nonzero_exit_is_rejected() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h01");
+    let outcome = run_schedule(vec![task("h01", "passed_nonzero", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_ne!(result.status, RunStatus::Passed, "{}", result.report_json);
+    assert_eq!(result.exit_code, Some(7));
+    assert!(result.detail.as_deref().unwrap_or_default().contains("exited with code 7"), "{:?}", result.detail);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h02_passed_report_without_assertions_is_rejected() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h02");
+    let outcome = run_schedule(vec![task("h02", "forged_no_assertions", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_ne!(result.status, RunStatus::Passed, "{}", result.report_json);
+    assert!(result.synthetic);
+    assert!(result.detail.as_deref().unwrap_or_default().contains("no assertions"), "{:?}", result.detail);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h03_early_exit_reports_actual_and_required_steps() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h03");
+    let spec = TaskSpec { required_steps: 20, ..task("h03", "forged_early_exit", TestMode::Sim, 1, 20_000) };
+    let outcome = run_schedule(vec![spec], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_ne!(result.status, RunStatus::Passed, "{}", result.report_json);
+    let detail = result.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("committed 5") && detail.contains("required at least 20"), "{detail}");
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h04_archive_failure_preserves_original_report() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h04");
+    fs::create_dir_all(work.join("failures").join("000-h04.json")).unwrap();
+    let outcome = run_schedule(vec![task("h04", "assertion_fail", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_eq!(result.status, RunStatus::AssertionFailed);
+    let original = work.join("reports").join("000-h04.json");
+    assert!(original.is_file(), "original report must remain after archive failure");
+    assert!(!fs::read_to_string(&original).unwrap().is_empty());
+    assert!(result.detail.as_deref().unwrap_or_default().contains("could not be archived"), "{:?}", result.detail);
+    assert_eq!(result.saved_failure_path.as_deref(), Some(original.to_string_lossy().as_ref()));
+    assert_eq!(outcome.failure_artifacts, 0);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h05_descendant_left_after_worker_exit_is_observed_and_reaped() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h05");
+    let outcome = run_schedule(vec![task("h05", "spawn_stray", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    assert_eq!(outcome.results[0].status, RunStatus::Passed, "{}", outcome.results[0].report_json);
+    assert!(outcome.leftover_child_processes >= 1, "{}", outcome.summary());
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h06_headless_window_claim_fails_case() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h06");
+    let outcome = run_schedule(vec![task("h06", "forged_headless_window", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    assert_ne!(outcome.results[0].status, RunStatus::Passed);
+    assert_eq!(outcome.windows_created, 1);
+    assert!(outcome.results[0].detail.as_deref().unwrap_or_default().contains("created 1 window"));
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h08_pending_planned_input_rejects_passed_report() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h08");
+    let outcome = run_schedule(vec![task("h08", "forged_pending_input", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    assert_ne!(outcome.results[0].status, RunStatus::Passed);
+    assert!(outcome.results[0].detail.as_deref().unwrap_or_default().contains("undelivered planned input"));
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h09_zero_step_frames_do_not_repeat_key_edges() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h09");
+    let spec = TaskSpec { required_steps: 3, ..task("h09", "zero_step_edges", TestMode::Sim, 1, 20_000) };
+    let outcome = run_schedule(vec![spec], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_eq!(result.status, RunStatus::Passed, "{}", result.report_json);
+    assert!(result.report_json.contains("\"steps_committed\":3"), "{}", result.report_json);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn h10_report_schema_mismatch_is_rejected() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_sparkle-harness-worker"));
+    let work = temp_work_dir("h10");
+    let outcome = run_schedule(vec![task("h10", "forged_wrong_schema", TestMode::Sim, 1, 20_000)], &ScheduleConfig::default(), &ExeLauncher { exe }, &work).unwrap();
+    let result = &outcome.results[0];
+    assert_ne!(result.status, RunStatus::Passed);
+    assert!(result.detail.as_deref().unwrap_or_default().contains("report schema"), "{:?}", result.detail);
     let _ = fs::remove_dir_all(&work);
 }
 
