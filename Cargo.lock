@@ -6129,6 +6129,7 @@ dependencies = [
  "sparkle-input",
  "sparkle-texture",
  "sparkle-types",
+ "windows",
 ]
 
 [[package]]
