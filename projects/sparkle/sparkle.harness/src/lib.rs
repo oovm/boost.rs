@@ -52,8 +52,8 @@ pub use scenario::{
 #[cfg(feature = "dx12")]
 pub use scene3d::{Dx12Scene3dRenderer, default_scene3d_renderer};
 pub use scene3d::{
-    Scene3d, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRecord, Scene3dRenderer, Scene3dRun, Scene3dView,
-    run_scene3d_scenario,
+    Scene3d, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRecord, Scene3dRenderer, Scene3dRun, Scene3dTexture,
+    Scene3dView, run_scene3d_scenario,
 };
 pub use schedule::{
     GameCatalogEntry, QueueClass, ScheduleConfig, ScheduleOutcome, TaskResult, TaskSpec, WorkerLauncher, queue_class, run_schedule,

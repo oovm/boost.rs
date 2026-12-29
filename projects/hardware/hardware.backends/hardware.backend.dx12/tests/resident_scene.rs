@@ -3,7 +3,8 @@
 //! their dirty slices; two views share geometry; readback is off the hot path.
 
 use hardware_backend_dx12::{
-    Dx12Backend, ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, ViewVisibility, scene_software_steps,
+    Dx12Backend, ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneTexture, ViewVisibility,
+    scene_software_steps,
 };
 use hardware_emitter::emit_scene_dxbc;
 
@@ -24,6 +25,7 @@ fn quad_geometry(id: u64) -> SceneGeometry {
     SceneGeometry {
         id,
         positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         indices: vec![0, 1, 2, 3, 4, 5],
     }
 }
@@ -56,24 +58,29 @@ fn resident_scene_shader_is_valid_dxbc_and_carries_object_and_colour() {
 
 #[test]
 fn invalid_scene_inputs_are_refused() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let bad_geometry = ResidentSceneDesc {
-        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], indices: vec![0, 1, 2] }],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }],
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], indices: vec![0, 1, 2] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, alpha_cutoff: None }],
         shadow_size: 64,
     };
     assert!(backend.resident_scene(&bad_geometry).is_err(), "out-of-range index must be refused");
     let bad_triangles = ResidentSceneDesc {
-        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], indices: vec![0, 0] }],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }],
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], indices: vec![0, 0] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, alpha_cutoff: None }],
         shadow_size: 64,
     };
     assert!(backend.resident_scene(&bad_triangles).is_err(), "non-triangle indices must be refused");
 
     let mut scene = backend
-        .resident_scene(&ResidentSceneDesc { geometries: vec![quad_geometry(1)], materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4] }], shadow_size: 64 })
+        .resident_scene(&ResidentSceneDesc {
+            geometries: vec![quad_geometry(1)],
+            materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, alpha_cutoff: None }],
+            shadow_size: 64,
+        })
         .expect("scene");
     let instance = |object| ResidentInstance { object, geometry: 1, material: 1, transform: IDENTITY };
     assert!(scene.add_instance(&instance(0)).is_err(), "object id 0 is reserved");
@@ -95,20 +102,26 @@ fn invalid_scene_inputs_are_refused() {
 
 #[test]
 fn batches_follow_groups_not_cell_counts_and_hot_frames_upload_nothing() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let mut results = Vec::new();
     for cells in [32u32, 128] {
         let desc = ResidentSceneDesc {
             geometries: vec![quad_geometry(1)],
-            materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0] }],
+            materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None }],
             shadow_size: 256,
         };
         let mut scene = backend.resident_scene(&desc).expect("scene");
         for cell in 0..cells * cells {
             scene
-                .add_instance(&ResidentInstance { object: cell + 1, geometry: 1, material: 1, transform: transform(0.002, (cell % cells) as f32 * 0.004 - 1.0, (cell / cells) as f32 * 0.004 - 1.0, 0.5) })
+                .add_instance(&ResidentInstance {
+                    object: cell + 1,
+                    geometry: 1,
+                    material: 1,
+                    transform: transform(0.002, (cell % cells) as f32 * 0.004 - 1.0, (cell / cells) as f32 * 0.004 - 1.0, 0.5),
+                })
                 .expect("instance");
         }
         scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
@@ -138,12 +151,16 @@ fn batches_follow_groups_not_cell_counts_and_hot_frames_upload_nothing() {
 
 #[test]
 fn batch_groups_split_by_material_and_lod_and_single_edits_upload_one_slice() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0] }, SceneMaterial { id: 2, rgba: [0.0, 1.0, 0.0, 1.0] }],
+        materials: vec![
+            SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+            SceneMaterial { id: 2, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+        ],
         shadow_size: 256,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -177,12 +194,16 @@ fn batch_groups_split_by_material_and_lod_and_single_edits_upload_one_slice() {
 
 #[test]
 fn material_colour_depth_and_object_ids_reach_the_targets() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0] }, SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0] }],
+        materials: vec![
+            SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+            SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+        ],
         shadow_size: 256,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -190,9 +211,7 @@ fn material_colour_depth_and_object_ids_reach_the_targets() {
     scene.add_instance(&ResidentInstance { object: 7, geometry: 1, material: 1, transform: transform(1.0, 0.0, 0.0, 0.6) }).expect("back");
     scene.add_instance(&ResidentInstance { object: 9, geometry: 1, material: 2, transform: transform(0.5, 0.0, 0.0, 0.2) }).expect("front");
     scene.define_view(&view("main", 64, 64, IDENTITY)).expect("view");
-    scene
-        .set_visibility("main", &[ViewVisibility { object: 7, lod: 0 }, ViewVisibility { object: 9, lod: 0 }])
-        .expect("visibility");
+    scene.set_visibility("main", &[ViewVisibility { object: 7, lod: 0 }, ViewVisibility { object: 9, lod: 0 }]).expect("visibility");
     let frame = scene.render("main").expect("render");
     assert_eq!(frame.batches, 2, "different materials batch separately");
     assert_eq!(frame.instances, 2);
@@ -220,12 +239,13 @@ fn material_colour_depth_and_object_ids_reach_the_targets() {
 
 #[test]
 fn two_views_share_geometry_and_rotating_the_closeup_leaves_the_main_view_alone() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 0.0, 1.0, 1.0] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, alpha_cutoff: None }],
         shadow_size: 256,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -267,12 +287,13 @@ fn two_views_share_geometry_and_rotating_the_closeup_leaves_the_main_view_alone(
 
 #[test]
 fn device_loss_rebuilds_from_cpu_descriptions_and_matches_the_previous_frame() {
-    let Some(backend) = open() else {
+    let Some(backend) = open()
+    else {
         return;
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [0.2, 0.4, 0.6, 1.0] }],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.2, 0.4, 0.6, 1.0], texture: None, alpha_cutoff: None }],
         shadow_size: 128,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -308,4 +329,74 @@ fn software_steps_name_owner_and_reason() {
         assert!(!step.owner.is_empty(), "step `{}` must name its owner", step.step);
         assert!(!step.reason.is_empty(), "step `{}` must give a reason", step.step);
     }
+}
+#[test]
+fn textured_material_samples_rgba_and_alpha_cutoff_discards_fragments() {
+    let Some(backend) = open()
+    else {
+        return;
+    };
+    // 4x4 RGBA8: top two rows opaque, left half red and right half green;
+    // bottom two rows are fully transparent so the 0.5 cut-off discards them.
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            if y < 2 {
+                rgba.extend_from_slice(if x < 2 { &[255, 0, 0, 255] } else { &[0, 255, 0, 255] });
+            }
+            else {
+                rgba.extend_from_slice(&[0, 0, 255, 0]);
+            }
+        }
+    }
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial {
+            id: 1,
+            rgba: [1.0, 1.0, 1.0, 1.0],
+            texture: Some(SceneTexture { width: 4, height: 4, rgba }),
+            alpha_cutoff: Some(0.5),
+        }],
+        shadow_size: 64,
+    };
+    let mut scene = backend.resident_scene(&desc).expect("textured scene");
+    scene.add_instance(&ResidentInstance { object: 5, geometry: 1, material: 1, transform: IDENTITY }).expect("instance");
+    scene.define_view(&view("main", 32, 32, IDENTITY)).expect("view");
+    scene.set_visibility("main", &[ViewVisibility { object: 5, lod: 0 }]).expect("visibility");
+    scene.render("main").expect("render");
+    let (width, height, color) = scene.read_color("main").expect("read colour");
+    assert_eq!((width, height), (32, 32));
+    // Clip y = -1 maps to the bottom of the viewport, so uv v = 0 lands on the
+    // lower rows: opaque red/green at the bottom, discarded transparent top.
+    assert_eq!(pixel(&color, 32, 4, 27), [255, 0, 0, 255], "lower-left texel is red");
+    assert_eq!(pixel(&color, 32, 27, 27), [0, 255, 0, 255], "lower-right texel is green");
+    assert_eq!(pixel(&color, 32, 4, 4), [0, 0, 0, 0], "cut-off discards transparent upper half");
+    let ids = scene.read_ids_region("main", (4, 27, 1, 1)).expect("lower id");
+    assert_eq!(ids, vec![5]);
+    let dropped = scene.read_ids_region("main", (4, 4, 1, 1)).expect("upper id");
+    assert_eq!(dropped, vec![0], "discarded fragment leaves the clear object id");
+
+    // Invalid texture descriptions are refused before reaching the GPU.
+    let empty = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial {
+            id: 1,
+            rgba: [1.0; 4],
+            texture: Some(SceneTexture { width: 2, height: 2, rgba: vec![0; 8] }),
+            alpha_cutoff: None,
+        }],
+        shadow_size: 64,
+    };
+    assert!(backend.resident_scene(&empty).is_err(), "mismatched texture byte count must be refused");
+    let zero = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![SceneMaterial {
+            id: 1,
+            rgba: [1.0; 4],
+            texture: Some(SceneTexture { width: 0, height: 2, rgba: vec![] }),
+            alpha_cutoff: None,
+        }],
+        shadow_size: 64,
+    };
+    assert!(backend.resident_scene(&zero).is_err(), "zero-sized texture must be refused");
 }

@@ -6,8 +6,8 @@ pub use preview::{PreviewBatch, PreviewFrame, PreviewRegion, PreviewRequest, Pre
 
 use hardware_capability::{Feature, FeatureSet, WiredStrategies};
 use hardware_emitter::{
-    CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_probe3d_dxbc, emit_raster_tri_dxbc, emit_scene_dxbc, emit_vertex_raster_dxbc,
-    encode_program, encode_shader, program_from_task,
+    CodegenOptions, TargetIsa, WORKGROUP_SIZE, emit_probe3d_dxbc, emit_raster_tri_dxbc, emit_vertex_raster_dxbc, encode_program, encode_shader,
+    program_from_task,
 };
 use hardware_ir::{Graph, ParamValue};
 use hardware_program::{Program, program_hash};
@@ -21,30 +21,35 @@ use windows::{
             Direct3D12::{
                 D3D_ROOT_SIGNATURE_VERSION_1, D3D12_BLEND_DESC, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
                 D3D12_BLEND_SRC_ALPHA, D3D12_CLEAR_VALUE, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
-                D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-                D3D12_CULL_MODE_NONE, D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-                D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS,
-                D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
-                D3D12_HEAP_FLAG_NONE, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
-                D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
-                D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_MEMORY_POOL_UNKNOWN, D3D12_MESSAGE, D3D12_MESSAGE_SEVERITY_ERROR,
-                D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-                D3D12_QUERY_HEAP_DESC, D3D12_QUERY_HEAP_TYPE_TIMESTAMP, D3D12_QUERY_TYPE_TIMESTAMP, D3D12_RASTERIZER_DESC,
-                D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+                D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_COMPARISON_FUNC_NEVER, D3D12_COMPUTE_PIPELINE_STATE_DESC, D3D12_CPU_DESCRIPTOR_HANDLE,
+                D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_CULL_MODE_NONE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC,
+                D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE,
+                D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_GPU_DESCRIPTOR_HANDLE,
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES,
+                D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW,
+                D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_MEMORY_POOL_UNKNOWN,
+                D3D12_MESSAGE, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+                D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_QUERY_HEAP_DESC, D3D12_QUERY_HEAP_TYPE_TIMESTAMP, D3D12_QUERY_TYPE_TIMESTAMP,
+                D3D12_RASTERIZER_DESC, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
                 D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                 D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_ROOT_CONSTANTS, D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_PARAMETER,
-                D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_SRV,
+                D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_ROOT_CONSTANTS,
+                D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
+                D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER_TYPE_SRV,
                 D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
-                D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_VISIBILITY_ALL, D3D12_TEXTURE_COPY_LOCATION,
-                D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-                D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VERTEX_BUFFER_VIEW, D3D12_VIEWPORT, D3D12CreateDevice, D3D12GetDebugInterface,
-                D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Debug, ID3D12Debug1, ID3D12DescriptorHeap,
-                ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12InfoQueue, ID3D12PipelineState, ID3D12QueryHeap, ID3D12Resource,
-                ID3D12RootSignature,
+                D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_VISIBILITY_ALL,
+                D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
+                D3D12_STATIC_SAMPLER_DESC, D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VERTEX_BUFFER_VIEW,
+                D3D12_VIEWPORT, D3D12CreateDevice, D3D12GetDebugInterface, D3D12SerializeRootSignature, ID3D12CommandAllocator,
+                ID3D12CommandQueue, ID3D12Debug, ID3D12Debug1, ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
+                ID3D12InfoQueue, ID3D12PipelineState, ID3D12QueryHeap, ID3D12Resource, ID3D12RootSignature,
             },
             Dxgi::{
                 Common::{
@@ -61,7 +66,8 @@ use windows::{
 
 use crate::{
     AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentEvidence, ResidentInstance,
-    ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneStats, SharedBufferId, Vertex, ViewFrameStats, ViewVisibility, classify_software,
+    ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneStats, SceneTexture, SharedBufferId, Vertex, ViewFrameStats,
+    ViewVisibility, classify_software,
     params::{BackendError, f32_param, resource_param, str_param, u32_param},
 };
 
@@ -2433,8 +2439,8 @@ impl Dx12Backend {
 // and the shadow map stay on the device between frames.
 // ---------------------------------------------------------------------------
 
-/// Bytes per scene vertex (`POSITION` only).
-const SCENE_VERTEX_STRIDE: u32 = 12;
+/// Bytes per scene vertex: `POSITION` (12) then `TEXCOORD0` (8).
+const SCENE_VERTEX_STRIDE: u32 = 20;
 /// Bytes per scene instance: four matrix columns (64), RGBA tint (16), object id (4).
 const SCENE_INSTANCE_STRIDE: u32 = 84;
 
@@ -2489,6 +2495,14 @@ struct SceneGpu {
     buffers: BTreeMap<(String, BatchKey), (ID3D12Resource, usize)>,
     shadow: ID3D12Resource,
     shadow_size: u32,
+    /// Shader-visible SRV heap: slot 0 is a 1x1 white texture, then one slot per material.
+    srv_heap: ID3D12DescriptorHeap,
+    srv_step: u32,
+    srv_gpu_start: u64,
+    material_slots: BTreeMap<u64, usize>,
+    /// Texture resources kept alive for the descriptors in `srv_heap`.
+    textures: BTreeMap<u64, ID3D12Resource>,
+    default_texture: ID3D12Resource,
 }
 
 /// A resident GPU scene: geometry, materials, instances, per-view targets and
@@ -2501,7 +2515,7 @@ pub struct ResidentScene {
     fence_value: u64,
     fence_event: HANDLE,
     geometry_cpu: BTreeMap<u64, SceneGeometry>,
-    materials: BTreeMap<u64, [f32; 4]>,
+    materials: BTreeMap<u64, SceneMaterial>,
     instances: BTreeMap<u32, ResidentInstance>,
     views: BTreeMap<String, SceneView>,
     gpu: Option<SceneGpu>,
@@ -2679,19 +2693,120 @@ unsafe fn scene_gpu_view(device: &ID3D12Device, desc: &ResidentViewDesc) -> Resu
     }
 }
 
-/// PSO of the resident scene: vertex slot 0 holds only `POSITION`; instance
-/// slot 1 holds four matrix columns, the RGBA tint and the object id.
-unsafe fn scene_pso(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+/// Uploads one RGBA8 texture and leaves it in `PIXEL_SHADER_RESOURCE`.
+unsafe fn scene_upload_texture(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    allocator: &ID3D12CommandAllocator,
+    fence: &ID3D12Fence,
+    fence_value: &mut u64,
+    fence_event: HANDLE,
+    texture: &SceneTexture,
+) -> Result<ID3D12Resource> {
+    unsafe {
+        let resource = scene_texture(
+            device,
+            texture.width,
+            texture.height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+        )?;
+        let row_bytes = texture.width as usize * 4;
+        let row_pitch = (row_bytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as usize - 1) & !(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as usize - 1);
+        let mut upload_host = vec![0u8; row_pitch * texture.height as usize];
+        for row in 0..texture.height as usize {
+            let src = &texture.rgba[row * row_bytes..(row + 1) * row_bytes];
+            upload_host[row * row_pitch..row * row_pitch + row_bytes].copy_from_slice(src);
+        }
+        let upload = scene_upload(device, &upload_host)?;
+        allocator.Reset().map_err(dx_err)?;
+        let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, None).map_err(dx_err)?;
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: 0,
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Width: texture.width,
+                Height: texture.height,
+                Depth: 1,
+                RowPitch: row_pitch as u32,
+            },
+        };
+        let dst = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let src = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+        };
+        list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+        drop(std::mem::ManuallyDrop::into_inner(dst.pResource));
+        drop(std::mem::ManuallyDrop::into_inner(src.pResource));
+        transition(&list, &resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        list.Close().map_err(dx_err)?;
+        let lists = [Some(list.cast().map_err(dx_err)?)];
+        queue.ExecuteCommandLists(&lists);
+        *fence_value += 1;
+        queue.Signal(fence, *fence_value).map_err(dx_err)?;
+        if fence.GetCompletedValue() < *fence_value {
+            fence.SetEventOnCompletion(*fence_value, fence_event).map_err(dx_err)?;
+            if WaitForSingleObject(fence_event, INFINITE) != WAIT_OBJECT_0 {
+                return Err(dx_err_msg("scene texture upload fence wait failed"));
+            }
+        }
+        Ok(resource)
+    }
+}
+
+/// PSO of the resident scene: vertex slot 0 holds `POSITION` + `TEXCOORD0`;
+/// instance slot 1 holds four matrix columns, the RGBA tint and the object id;
+/// materials sample an SRV table with a static wrapping linear sampler.
+unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_BLEND_DESC, D3D12_COMPARISON_FUNC_LESS, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
     };
     unsafe {
-        let params = [root_constants(0, 16)];
+        let vs = include_bytes!(concat!(env!("OUT_DIR"), "/scene.vs"));
+        let ps = include_bytes!(concat!(env!("OUT_DIR"), "/scene.ps"));
+        let range = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let texture_table = D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+            },
+        };
+        let params = [root_constants(0, 20), texture_table];
+        let sampler = D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+            BorderColor: D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+            ShaderRegister: 0,
+            RegisterSpace: 0,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        };
         let root_desc = D3D12_ROOT_SIGNATURE_DESC {
             NumParameters: params.len() as u32,
             pParameters: params.as_ptr(),
-            NumStaticSamplers: 0,
-            pStaticSamplers: std::ptr::null(),
+            NumStaticSamplers: 1,
+            pStaticSamplers: &sampler,
             Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
         };
         let mut blob = None;
@@ -2702,15 +2817,26 @@ unsafe fn scene_pso(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<(ID3D
         let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes).map_err(dx_err)?;
 
         let per_instance = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
-        let mut layout = vec![D3D12_INPUT_ELEMENT_DESC {
-            SemanticName: PCSTR(b"POSITION\0".as_ptr()),
-            SemanticIndex: 0,
-            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 0,
-            InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        }];
+        let mut layout = vec![
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(b"POSITION\0".as_ptr()),
+                SemanticIndex: 0,
+                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(b"TEXCOORD\0".as_ptr()),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 12,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ];
         for index in 0..4u32 {
             layout.push(D3D12_INPUT_ELEMENT_DESC {
                 SemanticName: PCSTR(b"INSTANCE\0".as_ptr()),
@@ -2750,7 +2876,7 @@ unsafe fn scene_pso(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<(ID3D
             PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.as_ptr().cast(), BytecodeLength: ps.len() },
             BlendState: D3D12_BLEND_DESC {
                 AlphaToCoverageEnable: false.into(),
-                IndependentBlendEnable: false.into(),
+                IndependentBlendEnable: true.into(),
                 RenderTarget: std::mem::zeroed(),
             },
             SampleMask: u32::MAX,
@@ -2783,10 +2909,21 @@ unsafe fn scene_pso(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<(ID3D
         };
         for target in 0..2 {
             let rt = &mut pso_desc.BlendState.RenderTarget[target];
-            rt.BlendEnable = false.into();
             rt.LogicOpEnable = false.into();
             rt.LogicOp = windows::Win32::Graphics::Direct3D12::D3D12_LOGIC_OP_NOOP;
-            rt.RenderTargetWriteMask = 0x0f;
+            rt.RenderTargetWriteMask = if target == 0 { 0x0f } else { 0x01 };
+            if target == 0 {
+                rt.BlendEnable = true.into();
+                rt.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+                rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+                rt.BlendOp = D3D12_BLEND_OP_ADD;
+                rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+                rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            }
+            else {
+                rt.BlendEnable = false.into();
+            }
         }
         let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
         Ok((root, pso))
@@ -2837,6 +2974,19 @@ impl ResidentScene {
             if geometry.positions.is_empty() || geometry.indices.is_empty() || geometry.indices.len() % 3 != 0 {
                 return Err(map_backend_err(BackendError(format!("scene geometry {} needs positions and triangle indices", geometry.id))));
             }
+            if !geometry.uvs.is_empty() && geometry.uvs.len() != geometry.positions.len() {
+                return Err(map_backend_err(BackendError(format!(
+                    "scene geometry {} has {} uvs for {} positions",
+                    geometry.id,
+                    geometry.uvs.len(),
+                    geometry.positions.len()
+                ))));
+            }
+            if geometry.positions.iter().flatten().any(|value| !value.is_finite())
+                || geometry.uvs.iter().flatten().any(|value| !value.is_finite())
+            {
+                return Err(map_backend_err(BackendError(format!("scene geometry {} contains non-finite values", geometry.id))));
+            }
             if let Some(bad) = geometry.indices.iter().find(|index| **index as usize >= geometry.positions.len()) {
                 return Err(map_backend_err(BackendError(format!(
                     "scene geometry {} index {bad} outside {} vertices",
@@ -2850,7 +3000,31 @@ impl ResidentScene {
         }
         let mut materials = BTreeMap::new();
         for material in &desc.materials {
-            if materials.insert(material.id, material.rgba).is_some() {
+            if material.rgba.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                return Err(map_backend_err(BackendError(format!("scene material {} rgba must be finite in 0..=1", material.id))));
+            }
+            if let Some(cutoff) = material.alpha_cutoff {
+                if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
+                    return Err(map_backend_err(BackendError(format!("scene material {} alpha cutoff must be finite in 0..=1", material.id))));
+                }
+            }
+            if let Some(texture) = &material.texture {
+                if texture.width == 0 || texture.height == 0 {
+                    return Err(map_backend_err(BackendError(format!("scene material {} texture has zero size", material.id))));
+                }
+                let expected = (texture.width as usize)
+                    .checked_mul(texture.height as usize)
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .ok_or_else(|| map_backend_err(BackendError(format!("scene material {} texture size overflows", material.id))))?;
+                if texture.rgba.len() != expected {
+                    return Err(map_backend_err(BackendError(format!(
+                        "scene material {} texture has {} bytes, expected {expected}",
+                        material.id,
+                        texture.rgba.len()
+                    ))));
+                }
+            }
+            if materials.insert(material.id, material.clone()).is_some() {
                 return Err(map_backend_err(BackendError(format!("scene material {} defined twice", material.id))));
             }
         }
@@ -3049,9 +3223,12 @@ impl ResidentScene {
         let fence = fence.clone();
         let fence_event = *fence_event;
         let gpu = gpu.as_mut().ok_or_else(|| dx_err_msg("scene gpu missing"))?;
+        // Kept alive for the SRV descriptors created in `ensure_gpu`.
+        let _ = (&gpu.textures, &gpu.default_texture);
         let view = views.get_mut(view_id).ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
         let (color_rtv, id_rtv, dsv) = {
             let targets = gpu.views.get(view_id).ok_or_else(|| dx_err_msg("scene view targets missing"))?;
+            let _ = (&targets.rtv_heap, &targets.dsv_heap);
             (targets.color_rtv, targets.id_rtv, targets.dsv)
         };
         let mut frame = ViewFrameStats { view: view_id.to_string(), geometry_uploads: stats.geometry_uploads, ..ViewFrameStats::default() };
@@ -3077,6 +3254,7 @@ impl ResidentScene {
             list.RSSetScissorRects(&[scissor]);
             list.SetGraphicsRootSignature(&gpu.root);
             list.SetPipelineState(&gpu.pso);
+            list.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             let vp: Vec<f32> = view.desc.view_projection.iter().flat_map(|row| row.iter().copied()).collect();
             list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
@@ -3092,7 +3270,11 @@ impl ResidentScene {
                         (geometry.vertices.clone(), geometry.vertex_bytes, geometry.indices.clone(), geometry.index_bytes, geometry.index_count)
                     })
                     .ok_or_else(|| map_backend_err(BackendError(format!("scene geometry {} is not resident", key.geometry))))?;
-                let rgba = materials.get(&key.material).copied().unwrap_or([1.0, 0.0, 1.0, 1.0]);
+                let material = materials
+                    .get(&key.material)
+                    .ok_or_else(|| map_backend_err(BackendError(format!("scene material {} is not resident", key.material))))?;
+                let rgba = material.rgba;
+                let cutoff = material.alpha_cutoff.map_or(-1.0, f32::from);
                 let needed = batch.objects.len() * SCENE_INSTANCE_STRIDE as usize;
                 let buffer_key = (view_id.to_string(), *key);
                 let reallocated = match gpu.buffers.get(&buffer_key) {
@@ -3135,7 +3317,13 @@ impl ResidentScene {
                     }
                     resource.Unmap(0, None);
                 }
-                list.SetGraphicsRoot32BitConstants(0, 4, rgba.as_ptr().cast(), 16);
+                let slot = gpu.material_slots.get(&key.material).copied().unwrap_or(0);
+                list.SetGraphicsRootDescriptorTable(
+                    1,
+                    D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.srv_gpu_start + u64::from(gpu.srv_step) * slot as u64 },
+                );
+                let params = [cutoff, 0.0, 0.0, 0.0];
+                list.SetGraphicsRoot32BitConstants(0, 4, params.as_ptr().cast(), 16);
                 let vertex_view = D3D12_VERTEX_BUFFER_VIEW {
                     BufferLocation: vertices.GetGPUVirtualAddress(),
                     SizeInBytes: vertex_bytes as u32,
@@ -3444,12 +3632,15 @@ impl ResidentScene {
         if self.gpu.is_some() {
             return Ok(());
         }
-        let shaders = emit_scene_dxbc().map_err(map_emit_err)?;
         let mut geometry_gpu = BTreeMap::new();
         for (id, geometry) in &self.geometry_cpu {
             let mut vertex_host = Vec::with_capacity(geometry.positions.len() * SCENE_VERTEX_STRIDE as usize);
-            for position in &geometry.positions {
+            for (index, position) in geometry.positions.iter().enumerate() {
                 for value in position {
+                    vertex_host.extend_from_slice(&value.to_le_bytes());
+                }
+                let uv = geometry.uvs.get(index).copied().unwrap_or([0.0, 0.0]);
+                for value in uv {
                     vertex_host.extend_from_slice(&value.to_le_bytes());
                 }
             }
@@ -3467,7 +3658,73 @@ impl ResidentScene {
                 },
             );
         }
-        let (root, pso) = unsafe { scene_pso(&self.device, &shaders.vs, &shaders.ps)? };
+        let srv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: self.materials.len() as u32 + 1,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            NodeMask: 0,
+        };
+        let srv_heap: ID3D12DescriptorHeap = unsafe {
+            self.device.CreateDescriptorHeap(&srv_desc).map_err(|e| {
+                eprintln!("stage srv_heap: {e:?}");
+                dx_err(e)
+            })?
+        };
+        let srv_step = unsafe { self.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        let srv_cpu_start = unsafe { srv_heap.GetCPUDescriptorHandleForHeapStart() };
+        let srv_gpu_start = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart().ptr };
+        let view_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+            },
+        };
+        let default_texture = unsafe {
+            scene_upload_texture(
+                &self.device,
+                &self.queue,
+                &self.allocator,
+                &self.fence,
+                &mut self.fence_value,
+                self.fence_event,
+                &SceneTexture { width: 1, height: 1, rgba: vec![255, 255, 255, 255] },
+            )?
+        };
+        unsafe {
+            self.device.CreateShaderResourceView(&default_texture, Some(&view_desc), srv_cpu_start);
+        }
+        let mut material_slots = BTreeMap::new();
+        let mut textures = BTreeMap::new();
+        for (index, (id, material)) in self.materials.iter().enumerate() {
+            let slot = index + 1;
+            let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: srv_cpu_start.ptr + srv_step as usize * slot };
+            if let Some(texture) = &material.texture {
+                let resource = unsafe {
+                    scene_upload_texture(
+                        &self.device,
+                        &self.queue,
+                        &self.allocator,
+                        &self.fence,
+                        &mut self.fence_value,
+                        self.fence_event,
+                        texture,
+                    )?
+                };
+                unsafe {
+                    self.device.CreateShaderResourceView(&resource, Some(&view_desc), handle);
+                }
+                textures.insert(*id, resource);
+            }
+            else {
+                unsafe {
+                    self.device.CreateShaderResourceView(&default_texture, Some(&view_desc), handle);
+                }
+            }
+            material_slots.insert(*id, slot);
+        }
+        let (root, pso) = unsafe { scene_pso(&self.device)? };
         let mut targets = BTreeMap::new();
         for (id, view) in &self.views {
             targets.insert(id.clone(), unsafe { scene_gpu_view(&self.device, &view.desc)? });
@@ -3491,6 +3748,12 @@ impl ResidentScene {
             buffers: BTreeMap::new(),
             shadow,
             shadow_size: self.shadow_size,
+            srv_heap,
+            srv_step,
+            srv_gpu_start,
+            material_slots,
+            textures,
+            default_texture,
         });
         if self.ever_built {
             self.stats.device_rebuilds += 1;

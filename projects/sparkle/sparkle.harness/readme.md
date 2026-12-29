@@ -15,6 +15,7 @@
 - 失败恢复：`recording_from_report_json` 从失败报告恢复会话录制，`replay_from_report_json` 重放并定位首次差异，`debug_session_from_report` 用恢复的输入建立断点与单步会话；身份不一致时拒绝调试或报告 `blocked`。
 - 能力边界：`run_scenario` 支持 `sim` 与 `frame`；`audio`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。`TestMode::Offscreen` 通过 `run_offscreen_scenario`（二维）或 `run_scene3d_scenario`（正式三维 `ResidentScene`）执行真实 GPU 读回；无可用 GPU 时显式失败，不得当作通过。
 - 离屏证据：二维与三维捕获记录都绑定设备身份、连续 `submit_seq`/`readback_seq`、渲染前后一致的 `AuthoritativeSnapshot` 与可选 PNG；三维还同时读回颜色、对象 ID 与深度三目标摘要，缺探针、空画面、陈旧提交、未知对象 ID 或深度/ID 不一致均判失败。旧 `Offscreen3dScene` 设备探针不作为正式三维场景渲染合同。
+- 三维材质：`Scene3dGeometry` 可带每顶点 UV，`Scene3dMaterial` 可带 RGBA8 纹理（重复线性采样，与 `rgba` 相乘）与 `0..=1` 的 alpha cutoff；校验拒绝 UV 数量不匹配、非法 cutoff、空纹理或字节数不符，DX12 后端上传纹理、建 SRV 堆与静态采样器并逐材质绑定。
 - 清单：`Catalog` 读取 `sparkle.harness.catalog/v1` 产品清单，只导入清单不导入产品库；校验重复身份、空套件、未声明模式与未知依赖，默认只规划无设备批处理模式。
 - 协议：调度器为每个任务写 `sparkle.harness.protocol/v1` 请求文件，worker 以 `--request <path>` 接收并先校验协议版本。版本不兼容的任务在启动子进程前直接报告 `unsupported`。用例可声明 `env:` 或 `file:` 前置输入，缺失时报告 `blocked`。
 - 零窗口外部观测：Windows 上 `WindowObserver` 在独立线程安装进程外 WinEvent 钩子，按进程树过滤并记录创建、显示、隐藏与销毁事件，覆盖隐藏、瞬时与子进程窗口；其他平台明确返回 `unsupported`，不把进程自报计数当作零窗口证明。

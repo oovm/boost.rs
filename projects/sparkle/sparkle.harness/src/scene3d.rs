@@ -19,24 +19,41 @@ use crate::{
     scenario::{FramePlan, HarnessError, Need, Scenario, TestMode},
 };
 
-/// 正式三维场景中的一份几何：顶点位置与三角索引。
+/// 正式三维场景中的一份几何：顶点位置、可选纹理坐标与三角索引。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene3dGeometry {
     /// 几何标识；场景内唯一，实例按此引用。
     pub id: u64,
     /// 局部空间顶点位置。
     pub positions: Vec<[f32; 3]>,
+    /// 每顶点纹理坐标；为空时所有顶点取 `(0, 0)`，否则长度必须与 `positions` 相同。
+    pub uvs: Vec<[f32; 2]>,
     /// 三角列表索引，长度非零且为 3 的倍数。
     pub indices: Vec<u32>,
 }
 
-/// 正式三维场景中的一份材质：直通 RGBA 着色。
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// 正式三维场景中的一张 RGBA8 纹理。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scene3dTexture {
+    /// 宽度（纹素），必须大于 0。
+    pub width: u32,
+    /// 高度（纹素），必须大于 0。
+    pub height: u32,
+    /// 紧致行主序 RGBA8，自左上角起，长度 `width * height * 4`。
+    pub rgba: Vec<u8>,
+}
+
+/// 正式三维场景中的一份材质：直通 RGBA 着色，可叠加纹理采样与 alpha cutoff。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scene3dMaterial {
     /// 材质标识；场景内唯一，实例按此引用。
     pub id: u64,
     /// 直通 RGBA，每项在 `0..=1`。
     pub rgba: [f32; 4],
+    /// 可选 RGBA8 纹理，与 `rgba` 相乘并采用重复线性寻址。
+    pub texture: Option<Scene3dTexture>,
+    /// 可选 alpha cutoff（`0..=1`）：小于该值的片元被丢弃。
+    pub alpha_cutoff: Option<f32>,
 }
 
 /// 正式三维场景中的一个实例。
@@ -133,6 +150,17 @@ impl Scene3d {
             if geometry.positions.iter().any(|position| position.iter().any(|value| !value.is_finite())) {
                 return Err(OffscreenError::InvalidScene(format!("geometry {} contains non-finite positions", geometry.id)));
             }
+            if !geometry.uvs.is_empty() && geometry.uvs.len() != geometry.positions.len() {
+                return Err(OffscreenError::InvalidScene(format!(
+                    "geometry {} has {} uvs for {} positions",
+                    geometry.id,
+                    geometry.uvs.len(),
+                    geometry.positions.len()
+                )));
+            }
+            if geometry.uvs.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(OffscreenError::InvalidScene(format!("geometry {} contains non-finite uvs", geometry.id)));
+            }
         }
         if self.materials.is_empty() {
             return Err(OffscreenError::InvalidScene("3d scene needs at least one material".to_string()));
@@ -144,6 +172,38 @@ impl Scene3d {
             }
             if material.rgba.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
                 return Err(OffscreenError::InvalidScene(format!("material {} must be finite RGBA in 0..=1", material.id)));
+            }
+            if let Some(cutoff) = material.alpha_cutoff {
+                if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
+                    return Err(OffscreenError::InvalidScene(format!("material {} alpha cutoff must be finite in 0..=1", material.id)));
+                }
+            }
+            if let Some(texture) = &material.texture {
+                if texture.width == 0 || texture.height == 0 {
+                    return Err(OffscreenError::InvalidScene(format!(
+                        "material {} texture must be non-empty, got {}x{}",
+                        material.id, texture.width, texture.height
+                    )));
+                }
+                if texture.width > 16384 || texture.height > 16384 {
+                    return Err(OffscreenError::InvalidScene(format!(
+                        "material {} texture {}x{} exceeds 16384",
+                        material.id, texture.width, texture.height
+                    )));
+                }
+                let expected = (texture.width as usize)
+                    .checked_mul(texture.height as usize)
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .ok_or_else(|| OffscreenError::InvalidScene(format!("material {} texture size overflow", material.id)))?;
+                if texture.rgba.len() != expected {
+                    return Err(OffscreenError::InvalidScene(format!(
+                        "material {} texture needs {expected} bytes for {}x{}, got {}",
+                        material.id,
+                        texture.width,
+                        texture.height,
+                        texture.rgba.len()
+                    )));
+                }
             }
         }
         if self.instances.is_empty() {
@@ -427,7 +487,9 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
     }
 
     fn render(&mut self, scene: &Scene3d) -> Result<Scene3dFrame, OffscreenError> {
-        use hardware_backend_dx12::{ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, ViewVisibility};
+        use hardware_backend_dx12::{
+            ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneTexture, ViewVisibility,
+        };
 
         scene.validate()?;
         self.submits += 1;
@@ -436,9 +498,27 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
         let geometries = scene
             .geometries
             .iter()
-            .map(|geometry| SceneGeometry { id: geometry.id, positions: geometry.positions.clone(), indices: geometry.indices.clone() })
+            .map(|geometry| SceneGeometry {
+                id: geometry.id,
+                positions: geometry.positions.clone(),
+                uvs: geometry.uvs.clone(),
+                indices: geometry.indices.clone(),
+            })
             .collect();
-        let materials = scene.materials.iter().map(|material| SceneMaterial { id: material.id, rgba: material.rgba }).collect();
+        let materials = scene
+            .materials
+            .iter()
+            .map(|material| SceneMaterial {
+                id: material.id,
+                rgba: material.rgba,
+                texture: material.texture.as_ref().map(|texture| SceneTexture {
+                    width: texture.width,
+                    height: texture.height,
+                    rgba: texture.rgba.clone(),
+                }),
+                alpha_cutoff: material.alpha_cutoff,
+            })
+            .collect();
         let desc = ResidentSceneDesc { geometries, materials, shadow_size: 64 };
         let view = ResidentViewDesc {
             id: view_id.to_string(),

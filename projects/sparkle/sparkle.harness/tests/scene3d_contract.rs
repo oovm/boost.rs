@@ -8,7 +8,8 @@ use common::*;
 use sparkle_harness::Dx12Scene3dRenderer;
 use sparkle_harness::{
     Capabilities, FramePlan, HarnessError, OffscreenError, OffscreenQuad, OffscreenScene, OffscreenStatus, Scenario, ScenarioSpec, Scene3d,
-    Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRenderer, Scene3dView, TestMode, run_scene3d_scenario,
+    Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRenderer, Scene3dTexture, Scene3dView, TestMode,
+    run_scene3d_scenario,
 };
 use sparkle_runtime::Runtime;
 
@@ -27,11 +28,11 @@ fn triangle_positions() -> Vec<[f32; 3]> {
 fn scene_for_frame(frame: u64) -> Scene3d {
     let (near_object, near_material, near_z) = if frame == 1 { (3, 1, 0.2) } else { (5, 3, 0.15) };
     let view = Scene3dView { width: 64, height: 48, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
-    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), indices: vec![0, 1, 2] }];
+    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), indices: vec![0, 1, 2] }];
     let materials = vec![
-        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0] },
-        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0] },
-        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0] },
+        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, alpha_cutoff: None },
     ];
     let instances = vec![
         Scene3dInstance { object_id: near_object, geometry: 1, material: near_material, transform: translated_z(near_z), visible: true },
@@ -251,6 +252,26 @@ fn scene3d_validation_rejects_bad_inputs() {
     }
     assert!(matches!(hidden_only.validate(), Err(OffscreenError::InvalidScene(_))));
 
+    let mut bad_uv_count = valid.clone();
+    bad_uv_count.geometries[0].uvs = vec![[0.0, 0.0]];
+    assert!(matches!(bad_uv_count.validate(), Err(OffscreenError::InvalidScene(_))));
+
+    let mut non_finite_uv = valid.clone();
+    non_finite_uv.geometries[0].uvs = vec![[0.0, 0.0], [f32::NAN, 0.0], [0.0, 1.0]];
+    assert!(matches!(non_finite_uv.validate(), Err(OffscreenError::InvalidScene(_))));
+
+    let mut bad_cutoff = valid.clone();
+    bad_cutoff.materials[0].alpha_cutoff = Some(1.5);
+    assert!(matches!(bad_cutoff.validate(), Err(OffscreenError::InvalidScene(_))));
+
+    let mut zero_texture = valid.clone();
+    zero_texture.materials[0].texture = Some(Scene3dTexture { width: 0, height: 2, rgba: Vec::new() });
+    assert!(matches!(zero_texture.validate(), Err(OffscreenError::InvalidScene(_))));
+
+    let mut short_texture = valid.clone();
+    short_texture.materials[0].texture = Some(Scene3dTexture { width: 2, height: 2, rgba: vec![0; 8] });
+    assert!(matches!(short_texture.validate(), Err(OffscreenError::InvalidScene(_))));
+
     assert!(matches!(Scene3dFrame::new(2, 2, vec![0; 4], vec![0; 4], vec![1.0; 4]), Err(OffscreenError::SizeMismatch { .. })));
     assert!(matches!(Scene3dFrame::new(2, 2, vec![0; 16], vec![0; 3], vec![1.0; 4]), Err(OffscreenError::FrameRejected(_))));
     assert!(matches!(Scene3dFrame::new(2, 2, vec![0; 16], vec![0; 4], vec![1.0; 3]), Err(OffscreenError::FrameRejected(_))));
@@ -438,4 +459,51 @@ fn dx12_scene3d_formal_resident_scene_captures_color_id_depth_and_png() {
     assert_eq!(frame.depth_at(0, 0), Some(1.0), "cleared far depth must be 1.0");
     assert_eq!(frame.identified_pixel_count(), frame.visible_pixel_count(), "synthetic scene material alpha is 1");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(feature = "dx12")]
+#[test]
+fn dx12_scene3d_textured_material_and_alpha_cutoff_reach_harness_readback() {
+    let mut renderer = match Dx12Scene3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(OffscreenError::NoAdapter(reason)) => {
+            eprintln!("skip dx12 scene3d texture contract: no adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("unexpected renderer init error: {error}"),
+    };
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            if y < 2 {
+                rgba.extend_from_slice(if x < 2 { &[255, 0, 0, 255] } else { &[0, 255, 0, 255] });
+            }
+            else {
+                rgba.extend_from_slice(&[0, 0, 255, 0]);
+            }
+        }
+    }
+    let view = Scene3dView { width: 32, height: 32, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
+    let geometries = vec![Scene3dGeometry {
+        id: 1,
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        indices: vec![0, 1, 2, 3, 4, 5],
+    }];
+    let materials = vec![Scene3dMaterial {
+        id: 1,
+        rgba: [1.0, 1.0, 1.0, 1.0],
+        texture: Some(Scene3dTexture { width: 4, height: 4, rgba }),
+        alpha_cutoff: Some(0.5),
+    }];
+    let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
+    let scene = Scene3d::new(view, geometries, materials, instances).expect("textured scene");
+    let frame = renderer.render(&scene).expect("textured render");
+    assert_eq!((frame.width, frame.height), (32, 32));
+    assert_eq!(frame.pixel_at(4, 27), Some([255, 0, 0, 255]), "lower-left texel is red");
+    assert_eq!(frame.pixel_at(27, 27), Some([0, 255, 0, 255]), "lower-right texel is green");
+    assert_eq!(frame.pixel_at(4, 4), Some([0, 0, 0, 0]), "alpha cutoff discards the transparent upper half");
+    assert_eq!(frame.object_id(4, 27), Some(1));
+    assert_eq!(frame.object_id(4, 4), Some(0));
+    assert_eq!(frame.identified_pixel_count(), 32 * 32 / 2, "only the opaque lower half carries object ids");
 }

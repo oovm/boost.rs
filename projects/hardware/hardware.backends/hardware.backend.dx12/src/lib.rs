@@ -166,24 +166,42 @@ pub struct ComputeAdapterInfo {
     pub d3d12_graphics: bool,
 }
 
-/// One geometry (positions + triangle indices) of a resident scene.
+/// One geometry (positions, optional UVs + triangle indices) of a resident scene.
 #[derive(Clone, Debug)]
 pub struct SceneGeometry {
     /// Geometry identity shared by every instance and every view.
     pub id: u64,
     /// Vertex positions in local space.
     pub positions: Vec<[f32; 3]>,
+    /// Optional texture coordinates per vertex; empty selects `(0, 0)` for every vertex.
+    pub uvs: Vec<[f32; 2]>,
     /// Triangle-list indices into `positions`.
     pub indices: Vec<u32>,
 }
 
-/// One material of a resident scene: a straight RGBA tint.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// RGBA8 texture bound to one resident-scene material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTexture {
+    /// Texture width in texels, must be non-zero.
+    pub width: u32,
+    /// Texture height in texels, must be non-zero.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixels from the top-left, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// One material of a resident scene: a straight RGBA tint multiplied by an
+/// optional RGBA texture, with optional alpha-cutoff rejection.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneMaterial {
     /// Material identity.
     pub id: u64,
     /// Straight RGBA colour in `0..=1`.
     pub rgba: [f32; 4],
+    /// Optional RGBA texture sampled with repeated linear addressing.
+    pub texture: Option<SceneTexture>,
+    /// When set, fragments with alpha below this cutoff are discarded.
+    pub alpha_cutoff: Option<f32>,
 }
 
 /// Initial resident resources of a scene.

@@ -25,43 +25,47 @@ fn compile_shaders() {
         ) -> i32;
     }
     let source = include_bytes!("src/preview.hlsl");
+    let scene_source = include_bytes!("src/scene.hlsl");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let msaa = [Define { name: c"MSAA".as_ptr(), definition: c"1".as_ptr() }, Define { name: ptr::null(), definition: ptr::null() }];
-    for (entry, target, artifact, multi) in [
-        (c"vs_shadow", c"vs_5_1", "preview.shadowvs", false),
-        (c"ps_shadow", c"ps_5_1", "preview.shadowps", false),
-        (c"vs_main", c"vs_5_1", "preview.vs", false),
-        (c"vs_triangle", c"vs_5_1", "preview.fullscreen", false),
-        (c"ps_main", c"ps_5_1", "preview.ps", false),
-        (c"ps_main", c"ps_5_1", "preview.msps", true),
-        (c"ps_composite", c"ps_5_1", "preview.mix", false),
-        (c"ps_composite", c"ps_5_1", "preview.msmix", true),
-        (c"ps_background", c"ps_5_1", "preview.background", false),
-        (c"ps_post", c"ps_5_1", "preview.post", false),
+    for (source, name, entry, target, artifact, multi) in [
+        (source.as_slice(), c"preview.hlsl", c"vs_shadow", c"vs_5_1", "preview.shadowvs", false),
+        (source.as_slice(), c"preview.hlsl", c"ps_shadow", c"ps_5_1", "preview.shadowps", false),
+        (source.as_slice(), c"preview.hlsl", c"vs_main", c"vs_5_1", "preview.vs", false),
+        (source.as_slice(), c"preview.hlsl", c"vs_triangle", c"vs_5_1", "preview.fullscreen", false),
+        (source.as_slice(), c"preview.hlsl", c"ps_main", c"ps_5_1", "preview.ps", false),
+        (source.as_slice(), c"preview.hlsl", c"ps_main", c"ps_5_1", "preview.msps", true),
+        (source.as_slice(), c"preview.hlsl", c"ps_composite", c"ps_5_1", "preview.mix", false),
+        (source.as_slice(), c"preview.hlsl", c"ps_composite", c"ps_5_1", "preview.msmix", true),
+        (source.as_slice(), c"preview.hlsl", c"ps_background", c"ps_5_1", "preview.background", false),
+        (source.as_slice(), c"preview.hlsl", c"ps_post", c"ps_5_1", "preview.post", false),
+        (scene_source.as_slice(), c"scene.hlsl", c"vs_main", c"vs_5_0", "scene.vs", false),
+        (scene_source.as_slice(), c"scene.hlsl", c"ps_main", c"ps_5_0", "scene.ps", false),
     ] {
         let (mut code, mut log) = (ptr::null_mut(), ptr::null_mut());
         let defines = if multi { msaa.as_ptr().cast() } else { ptr::null() };
         unsafe {
-            let hr = D3DCompile(source.as_ptr(), source.len(), c"preview.hlsl".as_ptr(), defines, ptr::null(), entry.as_ptr(), target.as_ptr(), 1 << 11, 0, &mut code, &mut log);
+            let hr = D3DCompile(source.as_ptr(), source.len(), name.as_ptr(), defines, ptr::null(), entry.as_ptr(), target.as_ptr(), 1 << 11, 0, &mut code, &mut log);
             let diagnostic = if log.is_null() { String::new() } else {
                 let v = &*(*log).vtable;
                 let diagnostic = String::from_utf8_lossy(slice::from_raw_parts((v.pointer)(log), (v.size)(log))).into_owned();
                 (v.release)(log);
                 diagnostic
             };
-            assert!(hr >= 0 && !code.is_null(), "D3DCompile {entry:?}: {hr:#x} {diagnostic}");
+            assert!(hr >= 0 && !code.is_null(), "D3DCompile {name:?} {entry:?}: {hr:#x} {diagnostic}");
             let v = &*(*code).vtable;
             let bytes = slice::from_raw_parts((v.pointer)(code), (v.size)(code));
             assert!(bytes.starts_with(b"DXBC"));
             let result = std::fs::write(out.join(artifact), bytes);
             (v.release)(code);
-            result.expect("write preview shader");
+            result.expect("write shader");
         }
     }
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=src/preview.hlsl");
+    println!("cargo:rerun-if-changed=src/scene.hlsl");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         compile_shaders();
