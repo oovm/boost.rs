@@ -52,6 +52,8 @@ pub struct WindowRenderer2d {
     height: u32,
     input_state: InputAdapterState,
     text_atlas: TextAtlas,
+    cursor_visible: bool,
+    cursor_grabbed: bool,
 }
 
 impl WindowRenderer2d {
@@ -85,6 +87,8 @@ impl WindowRenderer2d {
             height: config.height,
             input_state: InputAdapterState::default(),
             text_atlas: TextAtlas::default(),
+            cursor_visible: true,
+            cursor_grabbed: false,
         })
     }
 
@@ -120,8 +124,21 @@ impl WindowRenderer2d {
     }
 
     /// Shows or hides the operating-system cursor.
+    ///
+    /// A pointer lock always hides the cursor regardless of this preference.
     pub fn set_cursor_visible(&mut self, visible: bool) {
-        self.window.set_cursor_visible(visible);
+        self.cursor_visible = visible;
+        self.window.set_cursor_visible(visible && !self.cursor_grabbed);
+    }
+
+    /// Enables or releases pointer lock (`WindowPump2d::cursor_grab`).
+    pub fn set_cursor_grab(&mut self, grab: bool) {
+        if grab == self.cursor_grabbed {
+            return;
+        }
+        self.cursor_grabbed = grab;
+        self.window.set_cursor_grab(grab);
+        self.window.set_cursor_visible(self.cursor_visible && !grab);
     }
 
     /// Text commands skipped in the last/current frame.
@@ -251,6 +268,14 @@ fn apply_input_event(state: &mut InputAdapterState, input: &mut Input, event: Wi
             }
         }
         WindowEvent2d::Wheel { delta } => input.on_wheel(delta),
+        WindowEvent2d::PointerGrab { grabbed, x, y } => {
+            if grabbed {
+                state.last_mouse = Some((x, y));
+                input.on_cursor(x, y);
+            } else {
+                state.last_mouse = None;
+            }
+        }
         WindowEvent2d::Focus { focused } => {
             if !focused {
                 for key in state.held_keys.drain() {
@@ -384,6 +409,31 @@ mod tests {
         assert!(input.key_released(Key::A));
         assert!(!input.mouse_down(MouseBtn::Left));
         assert!(input.mouse_released(MouseBtn::Left));
+    }
+
+    #[test]
+    fn pointer_grab_resets_mouse_baseline_and_reports_relative_delta() {
+        let mut state = InputAdapterState::default();
+        let mut input = Input::default();
+        input.begin_frame();
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseMove { x: 200.0, y: 150.0 });
+        apply_input_event(
+            &mut state,
+            &mut input,
+            WindowEvent2d::PointerGrab { grabbed: true, x: 50.0, y: 40.0 },
+        );
+        assert_eq!(input.mouse_delta(), (0.0, 0.0));
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseMove { x: 58.0, y: 44.0 });
+        assert_eq!(input.mouse_delta(), (8.0, 4.0));
+        apply_input_event(
+            &mut state,
+            &mut input,
+            WindowEvent2d::PointerGrab { grabbed: false, x: 0.0, y: 0.0 },
+        );
+        assert!(state.last_mouse.is_none());
+        input.begin_frame();
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseMove { x: 10.0, y: 12.0 });
+        assert_eq!(input.mouse_delta(), (0.0, 0.0));
     }
 }
 
