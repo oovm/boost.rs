@@ -174,6 +174,7 @@ impl MirLowerer {
         let semantic_fragments = collect_semantic_fragments(module, &exports, &entries);
         let result = MirModule {
             name: module.name.to_string(),
+            array_owner_declaration: crate::compiler::hir::lowering::array_owner_declaration(module).ok().flatten(),
             functions,
             structs,
             imports,

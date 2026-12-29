@@ -319,6 +319,10 @@ pub fn infer_expr_type(expr: &HirExpr, locals: &BTreeMap<String, ValkyrieType>) 
         }
         HirExprKind::Block(block) => block.expr.as_ref().and_then(|expr| infer_expr_type(expr, locals)),
         HirExprKind::Cast { ty, .. } => Some(ty.clone()),
+        HirExprKind::RawDeref { pointer, .. } => match infer_expr_type(pointer, locals)? {
+            ValkyrieType::RawPointer { pointee, .. } => Some(*pointee),
+            _ => None,
+        },
         HirExprKind::TryPropagate { inner, .. } => {
             infer_expr_type(inner, locals).and_then(|ty| crate::compiler::hir::try_propagate::nullable_payload_type(&ty))
         }

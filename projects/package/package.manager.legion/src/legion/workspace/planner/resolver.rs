@@ -264,7 +264,7 @@ impl WorkspaceResolver {
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features))?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -343,7 +343,7 @@ impl WorkspaceResolver {
         source_files.sort();
         source_files.dedup();
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features))?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
         let test_entries = test_entry_names(&semantic_source_groups, build_target.target.arch.as_str())?;
 
         Ok((
@@ -553,7 +553,7 @@ impl WorkspaceResolver {
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features))?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -708,7 +708,10 @@ fn host_inventory_for_groups(
     target: compiler_target::CanonicalTarget,
     build_target: &BuildTargetSpec,
     enabled_features: Option<&std::collections::BTreeSet<String>>,
+    host_abi: &str,
 ) -> PlannerResult<super::host::HostInventory> {
     let arch = build_target.target.arch.as_str();
-    collect_host_inventory(semantic_source_groups, target, arch, enabled_features)
+    let mut features = enabled_features.cloned().unwrap_or_default();
+    features.insert(format!("host_abi:{host_abi}"));
+    collect_host_inventory(semantic_source_groups, target, arch, Some(&features))
 }

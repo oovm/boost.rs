@@ -373,6 +373,15 @@ impl MirBuilder<'_> {
         body: &crate::compiler::hir::HirBlock,
         expected_type: Option<&crate::compiler::hir::ValkyrieType>,
     ) -> MirOperand {
+        self.lower_block_expr_with_carry(body, expected_type, true)
+    }
+
+    fn lower_block_expr_with_carry(
+        &mut self,
+        body: &crate::compiler::hir::HirBlock,
+        expected_type: Option<&crate::compiler::hir::ValkyrieType>,
+        carry_tail: bool,
+    ) -> MirOperand {
         let saved_bindings = self.bindings.clone();
         let saved_static_bindings = self.static_bindings.clone();
 
@@ -386,7 +395,14 @@ impl MirBuilder<'_> {
         let result = if self.terminator.is_none() {
             body.expr
                 .as_ref()
-                .map(|expr| self.lower_expr_to_operand_with_hint(expr, expected_type))
+                .map(|expr| {
+                    if carry_tail {
+                        self.lower_expr_to_operand_with_hint(expr, expected_type)
+                    }
+                    else {
+                        self.lower_discarded_tail(expr)
+                    }
+                })
                 .unwrap_or(MirOperand::Constant(MirConstant::Unit))
         }
         else {
@@ -890,9 +906,11 @@ impl MirBuilder<'_> {
     /// `materialize_branch_bindings` 追加绑定参数时两条入边不等长，触发 SMIR007
     /// `jump arity differs`。语句位置统一走 `lower_if_statement`（`carry_value=false`），
     /// 臂内副作用照常执行。
-    fn lower_discarded_tail(&mut self, expr: &crate::compiler::hir::HirExpr) -> MirOperand {
+    pub(super) fn lower_discarded_tail(&mut self, expr: &crate::compiler::hir::HirExpr) -> MirOperand {
         match &expr.kind {
             HirExprKind::If { condition, then_branch, else_branch } => self.lower_if_statement(condition, then_branch, else_branch),
+            HirExprKind::Match { scrutinee, arms } => self.lower_match_statement(scrutinee, arms),
+            HirExprKind::Block(body) => self.lower_block_expr_with_carry(body, None, false),
             _ => self.lower_expr_to_operand(expr),
         }
     }

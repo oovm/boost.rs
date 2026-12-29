@@ -48,8 +48,34 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
     // 泛型声明（generics 非空）的零实参 Nominal 是 backend 找到 declaration ItemId 的关键。
     // 虽然 type_identity_table 已登记，但跨模块合并或 std 依赖可能漏项；这里显式确保。
     ensure_declaration_aggregate_types(module, &mut type_values)?;
+    // 变体记录与声明补全可能新引入 `Array<T>`；再跑一次实例字段/构造类型 intern，
+    // 保证数组 owner 的 `Nominal{Array, [T]}` 类型事实也在 canonical 表中。
+    intern_instance_field_types(module, &mut type_values)?;
+    let host_provider_type_aliases = module
+        .structs
+        .iter()
+        .filter_map(|structure| {
+            let provider = structure.declaration?;
+            let contract = structure.host_provider_contract?;
+            let declaration_type_id = |item| {
+                type_values.iter().find_map(|(ty, id)| match ty {
+                    ValkyrieType::Nominal { declaration, arguments, .. }
+                        if *declaration == item && arguments.is_empty() => Some(*id),
+                    _ => None,
+                })
+            };
+            Some((declaration_type_id(provider)?, declaration_type_id(contract)?))
+        })
+        .collect();
     let AggregateDeclarations { mut nominals, mut field_records, declaration_nominals } = collect_aggregate_identities(module, &type_values)?;
     let mut linked = LinkedSemanticProgram { module_name: module.name.clone(), ..LinkedSemanticProgram::default() };
+    linked.host_provider_type_aliases = host_provider_type_aliases;
+    linked.array_owner_declaration = module.array_owner_declaration.and_then(|owner| {
+        type_values.iter().find_map(|(ty, id)| match ty {
+            ValkyrieType::Nominal { declaration, arguments, .. } if *declaration == owner && arguments.is_empty() => Some(*id),
+            _ => None,
+        })
+    });
     // `[primitive("…")]` 自举身份是 Valkyrie 的语言事实，不进入公共链接模型；
     // 结算结果随 `ValkyrieMirProgram` 一起交给目标计划阶段。
     let mut primitive_identities = BTreeMap::new();

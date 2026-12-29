@@ -55,6 +55,38 @@ pub struct HirValidationState {
     /// 本模块内已冻结为声明身份的文本 primitive（`std::text` 的 `utf8`/`utf16`/`text` 载体）。
     /// 值是该身份的编码家族；只有这份声明事实能判定「期望类型是文本」与「哪一族编码」。
     pub text_declarations: BTreeMap<compiler_types::ItemId, HirTextEncoding>,
+    /// 本模块及导入声明中冻结的字段身份 → 声明类型；字段访问的静态类型只读这份事实。
+    pub field_declarations: BTreeMap<compiler_types::FieldId, ValkyrieType>,
+}
+
+/// 模块内（含导入语义导出与子模块）已注册 `FieldId` 的字段类型表。
+pub fn field_declarations_in_module(module: &HirModule) -> BTreeMap<compiler_types::FieldId, ValkyrieType> {
+    fn collect(module: &HirModule, out: &mut BTreeMap<compiler_types::FieldId, ValkyrieType>) {
+        let structs = module.structs.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter()));
+        for item in structs {
+            for field in &item.fields {
+                if let Some(id) = field.id {
+                    out.insert(id, field.ty.clone());
+                }
+            }
+        }
+        let enums = module.enums.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.enums.iter()));
+        for item in enums {
+            for variant in &item.variants {
+                for field in &variant.fields {
+                    if let Some(id) = field.id {
+                        out.insert(id, field.ty.clone());
+                    }
+                }
+            }
+        }
+        for submodule in &module.submodules {
+            collect(submodule, out);
+        }
+    }
+    let mut declarations = BTreeMap::new();
+    collect(module, &mut declarations);
+    declarations
 }
 
 pub type LoopValidationContext = crate::compiler::semantic::control_flow::LoopScopeData;
@@ -134,11 +166,13 @@ pub fn validation_state(
     numeric_declarations: &BTreeSet<compiler_types::ItemId>,
     boolean_declarations: &BTreeSet<compiler_types::ItemId>,
     text_declarations: &BTreeMap<compiler_types::ItemId, HirTextEncoding>,
+    field_declarations: &BTreeMap<compiler_types::FieldId, ValkyrieType>,
 ) -> HirValidationState {
     HirValidationState {
         numeric_declarations: numeric_declarations.clone(),
         boolean_declarations: boolean_declarations.clone(),
         text_declarations: text_declarations.clone(),
+        field_declarations: field_declarations.clone(),
         ..Default::default()
     }
 }

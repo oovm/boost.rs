@@ -401,8 +401,20 @@ impl<'module> MirBuilder<'module> {
                 if let Some(expr) = initializer.as_deref() {
                     self.bind_pattern_from_expr(pattern, expr, ty.clone());
                 }
-                else {
-                    self.bind_pattern_from_operand(pattern, MirOperand::Constant(MirConstant::Unit), ty.clone());
+                else if let HirPattern::Variable(identifier) = pattern {
+                    // 无 initializer 的未初始化局部槽：先登记带注解类型的占位 SSA 值，
+                    // 使后续分支内赋值的 StoreVar 能按既有绑定合流；真正读取前由
+                    // HIR 明确赋值检查保证已被覆盖。不得把无类型 Unit 冒充局部值。
+                    let name = identifier.name.to_string();
+                    let value = self.next_value(MirValueOrigin::LetBinding { name: name.clone() });
+                    self.push_instruction(
+                        MirOperation::LoadConstant { constant: MirConstant::Unit, ty: ty.clone() },
+                        vec![value],
+                    );
+                    if let Some(ty) = ty {
+                        self.value_types.insert(value, ty.clone());
+                    }
+                    self.bindings.insert(name, MirOperand::Value(value));
                 }
             }
             HirStatementKind::Expr(expression) => {
@@ -411,6 +423,9 @@ impl<'module> MirBuilder<'module> {
                 match &expression.kind {
                     HirExprKind::If { condition, then_branch, else_branch } => {
                         let _ = self.lower_if_statement(condition, then_branch, else_branch);
+                    }
+                    HirExprKind::Match { scrutinee, arms } => {
+                        let _ = self.lower_match_statement(scrutinee, arms);
                     }
                     _ => {
                         let _ = self.lower_expr_to_operand(expression);

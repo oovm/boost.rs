@@ -61,6 +61,14 @@ impl MirBuilder<'_> {
         self.lower_case_like_expr(scrutinee, arms, true, expected_type)
     }
 
+    pub(super) fn lower_match_statement(
+        &mut self,
+        scrutinee: &crate::compiler::hir::HirExpr,
+        arms: &[HirMatchArm],
+    ) -> MirOperand {
+        self.lower_case_like_expr(scrutinee, arms, false, None)
+    }
+
     pub(super) fn lower_case_expr(
         &mut self,
         scrutinee: &crate::compiler::hir::HirExpr,
@@ -187,7 +195,12 @@ impl MirBuilder<'_> {
             let body_block = self.current_block;
             self.bind_pattern_from_operand_with_payload(&arm.pattern, scrutinee_operand.clone(), None, extractor_payload.clone());
             self.control_flow.push_fallthrough(MirFallthroughContext { target: next_target });
-            let arm_result = self.lower_expr_to_operand_with_hint(&arm.body, expected_type);
+            let arm_result = if produce_value {
+                self.lower_expr_to_operand_with_hint(&arm.body, expected_type)
+            }
+            else {
+                self.lower_discarded_tail(&arm.body)
+            };
             let _ = self.control_flow.pop_fallthrough();
             if self.terminator.is_none() {
                 if produce_value {

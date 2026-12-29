@@ -41,10 +41,21 @@ pub fn control_flow_value_type_compatible_with_primitives(
         || matches!(actual, ValkyrieType::AutoType)
         || integer_carriers_share_identity(expected, actual)
         || primitive_named_equivalent(expected, actual)
-        || array_types_compatible(expected, actual)
+        || array_types_compatible(expected, actual, state)
         || nullable_return_compatible(expected, actual)
         || nominal_apply_types_compatible(expected, actual)
         || state.is_some_and(|state| primitive_boolean_compatible(expected, actual, state))
+        || state.is_some_and(|state| text_carrier_compatible(expected, actual, state))
+}
+
+fn text_carrier_compatible(expected: &ValkyrieType, actual: &ValkyrieType, state: &HirValidationState) -> bool {
+    let carrier = |ty: &ValkyrieType| match ty {
+        ValkyrieType::Utf8 => Some(crate::compiler::types::hir::HirTextEncoding::Utf8),
+        ValkyrieType::Utf16 => Some(crate::compiler::types::hir::HirTextEncoding::Utf16),
+        ValkyrieType::Nominal { declaration, .. } => state.text_declarations.get(declaration).copied(),
+        _ => None,
+    };
+    matches!((carrier(expected), carrier(actual)), (Some(left), Some(right)) if left == right)
 }
 
 /// 检查两个类型是否是同一个 primitive 的不同表示形式：
@@ -99,10 +110,10 @@ pub fn nullable_return_compatible(expected: &ValkyrieType, actual: &ValkyrieType
     }
 }
 
-pub fn array_types_compatible(expected: &ValkyrieType, actual: &ValkyrieType) -> bool {
+pub fn array_types_compatible(expected: &ValkyrieType, actual: &ValkyrieType, state: Option<&HirValidationState>) -> bool {
     match (expected, actual) {
         (ValkyrieType::Array(expected), ValkyrieType::Array(actual)) => {
-            expected == actual || matches!(expected.as_ref(), ValkyrieType::AutoType) || matches!(actual.as_ref(), ValkyrieType::AutoType)
+            control_flow_value_type_compatible_with_primitives(expected, actual, state)
         }
         _ => false,
     }

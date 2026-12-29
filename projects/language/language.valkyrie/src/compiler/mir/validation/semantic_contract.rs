@@ -1,8 +1,8 @@
 //! Semantic MIR 合同校验：stable-ID、聚合字段、名义结构与静态调用。
 
 use super::type_inference::{
-    bare_named_matches_generic_apply_return, call_site_type_compatible, infer_operand_static_type, mir_return_operand_type_compatible,
-    text_carriers_equivalent,
+    bare_named_matches_generic_apply_return, call_site_type_compatible, host_provider_types_compatible, infer_operand_static_type,
+    mir_return_operand_type_compatible, text_carriers_equivalent,
 };
 use crate::compiler::{
     mir::{MirConstant, MirFunction, MirModule, MirOperand, MirOperation, MirTerminator},
@@ -101,7 +101,18 @@ pub(super) fn validate_aggregate_field_contracts(module: &MirModule, function: &
                     detail: detail.to_string(),
                 };
                 let owner = infer_operand_static_type(function, object).ok_or_else(|| failure("字段对象缺少完整语义类型"))?;
-                let declaration_id = owner.nominal_declaration().ok_or_else(|| failure("字段对象不是已绑定 declaration 的名义实例"))?;
+                let (declaration_id, owner) = match owner {
+                    ValkyrieType::Array(element) => {
+                        let declaration = module
+                            .structs
+                            .iter()
+                            .find(|structure| structure.fields.iter().any(|candidate| candidate.id == *field))
+                            .and_then(|structure| structure.declaration)
+                            .ok_or_else(|| failure("字段 identity 不属于数组声明"))?;
+                        (declaration, ValkyrieType::Nominal { declaration, arguments: vec![element.as_ref().clone()], primitive_identity: None })
+                    }
+                    owner => (owner.nominal_declaration().ok_or_else(|| failure("字段对象不是已绑定 declaration 的名义实例"))?, owner),
+                };
                 // payload 多字段变体是名义变体记录：字段合同与普通聚合同一口径，
                 // 但声明来源必须是已冻结的 variant declaration，不能回落到 sum/struct 短名。
                 let expected =
@@ -191,7 +202,10 @@ pub(super) fn validate_aggregate_field_contracts(module: &MirModule, function: &
                         code: "SMIR006",
                         function: function.display_symbol.clone(),
                         location,
-                        detail: "sum construction contract disagrees with declared sum metadata".to_string(),
+                        detail: format!(
+                            "sum construction contract disagrees with declared sum metadata: kind={:?} output={:?} expected_result={:?} payload_type={:?} expected_payload={:?} expected_fields={:?}",
+                            instruction.kind, output_type, expected_result, payload_type, expected_payload, expected_fields
+                        ),
                     });
                 }
                 continue;
@@ -414,7 +428,7 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
             }
             for result in &instruction.results {
                 if !function.value_types.contains_key(result) {
-                    return Err(error("SMIR001", location.clone(), "instruction output has no SSA type".to_string()));
+                    return Err(error("SMIR001", location.clone(), format!("instruction output has no SSA type: results={:?} kind={:?}", instruction.results, instruction.kind)));
                 }
             }
             if let MirOperation::LoadConstant { constant, ty } = &instruction.kind {
@@ -510,7 +524,10 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                     for (argument, expected) in arguments.iter().zip(parameter_types) {
                         let actual = value_type(argument)
                             .ok_or_else(|| error("SMIR001", location.clone(), "call argument has no semantic type".to_owned()))?;
-                        if !call_site_type_compatible(expected, &actual) && !text_carriers_equivalent(expected, &actual, &module.structs) {
+                        if !call_site_type_compatible(expected, &actual)
+                            && !text_carriers_equivalent(expected, &actual, &module.structs)
+                            && !host_provider_types_compatible(expected, &actual, &module.structs)
+                        {
                             return Err(error(
                                 "SMIR007",
                                 location.clone(),
@@ -526,7 +543,10 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                     }
                     if let Some(result) = instruction.results.first() {
                         let actual = function.value_types.get(result);
-                        if !actual.is_some_and(|actual| call_site_type_compatible(return_type, actual)) {
+                        if !actual.is_some_and(|actual| {
+                            call_site_type_compatible(return_type, actual)
+                                || host_provider_types_compatible(return_type, actual, &module.structs)
+                        }) {
                             return Err(error("SMIR007", location.clone(), "call result type differs from declared signature".to_owned()));
                         }
                     }
@@ -557,7 +577,17 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                     return Err(error("SMIR007", location, "jump target is absent".to_string()));
                 };
                 if destination.parameters.len() != arguments.len() {
-                    return Err(error("SMIR007", location, "jump arity differs from target block parameters".to_string()));
+                    return Err(error(
+                        "SMIR007",
+                        location,
+                        format!(
+                            "jump arity differs from target block parameters: target={:?} params={} args={} args_debug={:?}",
+                            destination.id,
+                            destination.parameters.len(),
+                            arguments.len(),
+                            arguments
+                        ),
+                    ));
                 }
                 for (argument, parameter) in arguments.iter().zip(&destination.parameters) {
                     let Some(actual) = value_type(argument)
@@ -585,7 +615,7 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
             }
             MirTerminator::Branch { condition, .. } => {
                 if value_type(condition) != Some(ValkyrieType::Boolean) {
-                    return Err(error("SMIR007", location, "branch condition must be bool".to_string()));
+                    return Err(error("SMIR007", location, format!("branch condition must be bool: condition={:?} type={:?}", condition, value_type(condition))));
                 }
             }
             _ => {}

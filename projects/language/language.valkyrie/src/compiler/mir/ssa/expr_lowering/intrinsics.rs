@@ -302,4 +302,25 @@ impl MirBuilder<'_> {
         let object_ty = infer_builder_operand_type(object_operand, &self.value_types)?;
         self.field_type_for_semantic_type(&object_ty, field.as_str())
     }
+
+    pub fn field_type_for_object_operand_id(
+        &self,
+        object_operand: &MirOperand,
+        field_id: compiler_types::FieldId,
+        field: &Identifier,
+    ) -> Option<ValkyrieType> {
+        let object_ty = infer_builder_operand_type(object_operand, &self.value_types)?;
+        if let ValkyrieType::Array(element) = &object_ty {
+            let structure = self.field_declarations.iter().find(|structure| {
+                structure.fields.iter().any(|candidate| candidate.id == field_id && candidate.name == field.as_str())
+            })?;
+            let owner = ValkyrieType::Nominal {
+                declaration: structure.declaration?,
+                arguments: vec![element.as_ref().clone()],
+                primitive_identity: None,
+            };
+            return structure.instantiate_field(&owner, field.as_str());
+        }
+        self.field_type_for_semantic_type(&object_ty, field.as_str())
+    }
 }

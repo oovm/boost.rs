@@ -1045,6 +1045,21 @@ impl ValkyrieMir {
 ///
 /// 声明侧类型可以带 binder 形参（owner + ordinal）：字段、元素等声明类型与
 /// 开放泛型实例的实际类型按结构逐层匹配，形参叶子绑定到实际子类型。
+fn host_provider_declarations_compatible(linked: &LinkedSemanticProgram, left: TypeId, right: TypeId) -> bool {
+    fn canonical(mut declaration: TypeId, aliases: &BTreeMap<TypeId, TypeId>) -> TypeId {
+        let mut steps = 0usize;
+        while let Some(next) = aliases.get(&declaration).copied() {
+            if next == declaration || steps > aliases.len() {
+                break;
+            }
+            declaration = next;
+            steps += 1;
+        }
+        declaration
+    }
+    canonical(left, &linked.host_provider_type_aliases) == canonical(right, &linked.host_provider_type_aliases)
+}
+
 fn matches_declared_type(linked: &LinkedSemanticProgram, actual: TypeId, declared: TypeId) -> bool {
     actual == declared || unify_call_signature(linked, actual, declared, &mut BTreeMap::new(), true)
 }
@@ -1089,7 +1104,7 @@ fn unify_call_signature(
             CanonicalTypeKind::Nominal { declaration: actual_declaration, arguments: actual_arguments },
             CanonicalTypeKind::Nominal { declaration: expected_declaration, arguments: expected_arguments },
         ) => {
-            actual_declaration == expected_declaration
+            host_provider_declarations_compatible(linked, *actual_declaration, *expected_declaration)
                 && actual_arguments.len() == expected_arguments.len()
                 && actual_arguments
                     .iter()
@@ -1156,11 +1171,18 @@ pub fn canonical_nominal_owner_matches(linked: &LinkedSemanticProgram, actual: T
         return false;
     };
     match (actual_kind, owner_kind) {
+        (CanonicalTypeKind::Array { element, .. }, CanonicalTypeKind::Nominal { declaration, arguments })
+            if linked.array_owner_declaration == Some(*declaration)
+                && arguments.len() == 1
+                && arguments[0] == *element =>
+        {
+            true
+        }
         (
             CanonicalTypeKind::Nominal { declaration: actual_declaration, arguments: actual_arguments },
             CanonicalTypeKind::Nominal { declaration: owner_declaration, arguments: owner_arguments },
         ) => {
-            actual_declaration == owner_declaration
+            host_provider_declarations_compatible(linked, *actual_declaration, *owner_declaration)
                 && (actual_arguments == owner_arguments || actual_arguments.is_empty() || owner_arguments.is_empty())
         }
         _ => false,
@@ -1181,7 +1203,7 @@ pub fn canonical_types_compatible(linked: &LinkedSemanticProgram, actual: TypeId
             CanonicalTypeKind::Nominal { declaration: actual_declaration, arguments: actual_arguments },
             CanonicalTypeKind::Nominal { declaration: expected_declaration, arguments: expected_arguments },
         ) => {
-            actual_declaration == expected_declaration
+            host_provider_declarations_compatible(linked, *actual_declaration, *expected_declaration)
                 && actual_arguments.len() == expected_arguments.len()
                 && actual_arguments
                     .iter()

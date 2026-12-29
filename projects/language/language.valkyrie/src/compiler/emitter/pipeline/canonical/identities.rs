@@ -143,35 +143,52 @@ pub fn register_aggregate_nominal_instances(
             semantics
         };
         for (concrete, concrete_type) in type_values {
-            let ValkyrieType::Nominal { declaration: instance_declaration, arguments, .. } = concrete
-            else {
-                continue;
+            let (instance, field_constructor, record_type) = match concrete {
+                ValkyrieType::Nominal { declaration: instance_declaration, arguments, .. } if *instance_declaration == declaration => {
+                    if module.array_owner_declaration == Some(declaration)
+                        && arguments.len() == 1
+                        && type_values.contains_key(&ValkyrieType::Array(Box::new(arguments[0].clone())))
+                    {
+                        continue;
+                    }
+                    (concrete.clone(), concrete.clone(), concrete.clone())
+                }
+                ValkyrieType::Array(element) if module.array_owner_declaration == Some(declaration) => {
+                    let constructor = ValkyrieType::Nominal {
+                        declaration,
+                        arguments: vec![(**element).clone()],
+                        primitive_identity: None,
+                    };
+                    (concrete.clone(), constructor.clone(), constructor)
+                }
+                _ => continue,
             };
-            if *instance_declaration != declaration {
-                continue;
-            }
             // 声明本身（零实参）不重复铸造身份。
-            if arguments.is_empty() {
+            if matches!(&instance, ValkyrieType::Nominal { arguments, .. } if arguments.is_empty()) {
                 continue;
             }
             // 物理布局只对完全闭合的实例成立。仍含开放形参的实例（泛型声明体内对
             // 自身的引用、或由别的声明 binder 参数化的引用）只有语义身份与实例级
             // 字段身份；目标层真要布局时仍失败关闭，不在此猜偏移。
-            let layout = if contains_open_generic(concrete) {
+            let layout = if contains_open_generic(&instance) && !matches!(&instance, ValkyrieType::Array(_)) {
+                None
+            }
+            else if contains_open_generic(&field_constructor) {
                 None
             }
             else {
-                Some(instance_layout_for_type(&mut linked.aggregate_layouts, structure, concrete, item_spellings).ok_or_else(|| {
+                Some(instance_layout_for_type(&mut linked.aggregate_layouts, structure, &field_constructor, item_spellings).ok_or_else(|| {
                     error_without_module("CAN058", format!("聚合实例 `{}` 无法按已冻结声明生成实例级布局", structure.qualified_name()))
                 })?)
             };
             let field_types = match &layout {
                 Some(layout) => layout.field_types.clone(),
-                None => instantiate_fields(structure, concrete).ok_or_else(|| {
+                None => instantiate_fields(structure, &field_constructor).ok_or_else(|| {
                     error_without_module("CAN058", format!("聚合实例 `{}` 无法按已冻结声明代入字段类型", structure.qualified_name()))
                 })?,
             };
             let layout_id = layout.as_ref().map(|layout| layout.id);
+            let owner_ty = type_id(type_values, &field_constructor)?;
             let instance =
                 NominalInstanceId::from_index(next_nominal).ok_or_else(|| error_without_module("CAN020", "聚合 instance identity 溢出"))?;
             next_nominal = next_nominal.checked_add(1).ok_or_else(|| error_without_module("CAN020", "聚合 instance identity 溢出"))?;
@@ -195,13 +212,19 @@ pub fn register_aggregate_nominal_instances(
             }
             linked.nominal_instances.insert(
                 instance,
-                NominalInstanceRecord { declaration: declaration_type, ty: *concrete_type, semantics, fields: instance_fields },
+                NominalInstanceRecord { declaration: declaration_type, ty: owner_ty, semantics, fields: instance_fields },
             );
             if let Some(layout_id) = layout_id {
                 linked.aggregate_layout_by_type.insert(*concrete_type, layout_id);
+                if let Some(record_type_id) = type_values.get(&record_type) {
+                    linked.aggregate_layout_by_type.insert(*record_type_id, layout_id);
+                }
                 linked.aggregate_layout_by_nominal.insert(instance, layout_id);
             }
             bindings.by_type.insert(*concrete_type, instance);
+            if let Some(record_type_id) = type_values.get(&record_type) {
+                bindings.by_type.insert(*record_type_id, instance);
+            }
         }
     }
     Ok(bindings)
@@ -239,14 +262,24 @@ pub fn intern_instance_field_types(
                 continue;
             }
             for concrete in &snapshot {
-                let ValkyrieType::Nominal { declaration: instance_declaration, arguments, .. } = concrete
-                else {
-                    continue;
+                let fields = match concrete {
+                    ValkyrieType::Nominal { declaration: instance_declaration, arguments, .. }
+                        if *instance_declaration == declaration && !arguments.is_empty() =>
+                    {
+                        instantiate_fields(structure, concrete)
+                    }
+                    ValkyrieType::Array(element) if module.array_owner_declaration == Some(declaration) => {
+                        let constructor = ValkyrieType::Nominal {
+                            declaration,
+                            arguments: vec![(**element).clone()],
+                            primitive_identity: None,
+                        };
+                        intern_type(type_values, &constructor, &mut next)?;
+                        instantiate_fields(structure, &constructor)
+                    }
+                    _ => continue,
                 };
-                if *instance_declaration != declaration || arguments.is_empty() {
-                    continue;
-                }
-                let Some(fields) = instantiate_fields(structure, concrete)
+                let Some(fields) = fields
                 else {
                     return Err(error_without_module(
                         "CAN058",

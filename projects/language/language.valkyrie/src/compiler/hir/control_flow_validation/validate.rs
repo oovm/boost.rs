@@ -14,7 +14,7 @@ use crate::compiler::{
         Identifier, NamePath,
         hir::{
             HirBlock, HirExpr, HirExprKind, HirFunction, HirLiteral, HirMatchArm, HirModule, HirPattern, HirStatement, HirStatementKind,
-            ValkyrieType,
+            HirQuoteKind, HirTextEncoding, ValkyrieType,
         },
     },
 };
@@ -335,7 +335,7 @@ pub fn validate_hir_expr(expr: &HirExpr, state: &mut HirValidationState, value_c
             for method in methods {
                 validate_hir_function(
                     method,
-                    &mut validation_state(&state.numeric_declarations, &state.boolean_declarations, &state.text_declarations),
+                    &mut validation_state(&state.numeric_declarations, &state.boolean_declarations, &state.text_declarations, &state.field_declarations),
                 )?;
             }
         }
@@ -582,6 +582,7 @@ pub fn lambda_validation_state(parent: &HirValidationState, _body: &HirBlock) ->
         numeric_declarations: parent.numeric_declarations.clone(),
         boolean_declarations: parent.boolean_declarations.clone(),
         text_declarations: parent.text_declarations.clone(),
+        field_declarations: parent.field_declarations.clone(),
     }
 }
 
@@ -593,16 +594,45 @@ pub fn resolve_continue_target(label: Option<&crate::compiler::types::Identifier
     state.control_flow.resolve_continue(label.map(|it| it.as_str()))
 }
 
+/// 尚未定型或仍需上下文代换的类型不参与静态分支类型判定。
+fn contains_open_type(ty: &ValkyrieType) -> bool {
+    match ty {
+        ValkyrieType::Generic(_)
+        | ValkyrieType::AutoType
+        | ValkyrieType::SelfType
+        | ValkyrieType::Named(_)
+        | ValkyrieType::QualifiedPath { .. }
+        | ValkyrieType::TypeLambda(_)
+        | ValkyrieType::Associated(_)
+        | ValkyrieType::Row(_)
+        | ValkyrieType::TraitObject(_) => true,
+        ValkyrieType::Apply(base, arguments) => contains_open_type(base) || arguments.iter().any(contains_open_type),
+        ValkyrieType::Nominal { arguments, .. } => arguments.iter().any(contains_open_type),
+        ValkyrieType::Array(element) | ValkyrieType::Nullable(element) | ValkyrieType::RawPointer { pointee: element, .. } => {
+            contains_open_type(element)
+        }
+        ValkyrieType::FixedArray { element, .. } => contains_open_type(element),
+        ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => items.iter().any(contains_open_type),
+        _ => false,
+    }
+}
+
 pub fn infer_static_expr_type(expr: &HirExpr, state: &HirValidationState) -> Option<ValkyrieType> {
     match &expr.kind {
         HirExprKind::Literal(literal) => infer_literal_type(literal),
         HirExprKind::Variable(identifier) => lookup_local_type(state, identifier.name.as_str()),
+        HirExprKind::Path(path) if path.parts().len() == 1 => lookup_local_type(state, path.parts()[0].as_str()),
         HirExprKind::Block(block) => infer_static_block_type(block, state),
         HirExprKind::If { then_branch, else_branch, .. } => {
             let then_type = infer_static_block_type(then_branch, state)?;
             let else_type = else_branch.as_ref().and_then(|branch| infer_static_block_type(branch, state))?;
             if control_flow_value_type_compatible(&then_type, &else_type) { Some(then_type) } else { None }
         }
+        HirExprKind::Cast { ty, .. } => Some(ty.clone()),
+        HirExprKind::RawDeref { pointer, .. } => match infer_static_expr_type(pointer, state)? {
+            ValkyrieType::RawPointer { pointee, .. } => Some(*pointee),
+            _ => None,
+        },
         HirExprKind::Match { scrutinee, arms } => infer_static_match_type(scrutinee, arms, state),
         HirExprKind::Case { .. } => None,
         HirExprKind::Awake(_) | HirExprKind::Yield(_) | HirExprKind::YieldFrom(_) => Some(ValkyrieType::Unit),
@@ -611,6 +641,9 @@ pub fn infer_static_expr_type(expr: &HirExpr, state: &HirValidationState) -> Opt
             future_resume_type(&value_type)
         }
         HirExprKind::Call { resolved, .. } | HirExprKind::Construct { resolved, .. } => resolved.as_ref().map(|call| call.return_type.clone()),
+        HirExprKind::FieldAccess { field_id: Some(field_id), .. } => {
+            state.field_declarations.get(field_id).filter(|ty| !contains_open_type(ty)).cloned()
+        }
         HirExprKind::TryPropagate { inner, .. } => infer_static_expr_type(inner, state).and_then(|ty| {
             nullable_payload_type(&ty).or_else(|| {
                 if is_option_apply_type(&ty) {
@@ -632,6 +665,13 @@ pub fn infer_static_expr_type(expr: &HirExpr, state: &HirValidationState) -> Opt
         }),
         HirExprKind::TryScope { is_optional, is_forced, result_type, body } => {
             infer_try_scope_type(*is_optional, *is_forced, result_type.as_ref(), body, state)
+        }
+        HirExprKind::ArrayLiteral { items } => {
+            let element = match items.first() {
+                Some(first) => infer_static_expr_type(first, state)?,
+                None => ValkyrieType::AutoType,
+            };
+            Some(ValkyrieType::Array(Box::new(element)))
         }
         // 集合字面量构造结果的静态类型即容器类型。
         HirExprKind::CollectionInit { container_type, .. } => Some(container_type.clone()),
@@ -761,6 +801,19 @@ pub fn infer_static_block_type(block: &HirBlock, state: &HirValidationState) -> 
     if let Some(expr) = &block.expr { infer_static_expr_type(expr, state) } else { Some(ValkyrieType::Unit) }
 }
 
+fn static_expr_diverges(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Return(_) | HirExprKind::Raise(_) => true,
+        HirExprKind::Block(block) => {
+            block.expr.as_deref().is_some_and(static_expr_diverges)
+                || block.statements.last().is_some_and(|statement| {
+                    matches!(&statement.kind, HirStatementKind::Expr(inner) if static_expr_diverges(inner))
+                })
+        }
+        _ => false,
+    }
+}
+
 pub fn infer_static_match_type(scrutinee: &HirExpr, arms: &[HirMatchArm], state: &HirValidationState) -> Option<ValkyrieType> {
     let mut inferred_type: Option<ValkyrieType> = None;
     let scrutinee_type = infer_static_expr_type(scrutinee, state);
@@ -770,7 +823,12 @@ pub fn infer_static_match_type(scrutinee: &HirExpr, arms: &[HirMatchArm], state:
         if let Some(scrutinee_type) = &scrutinee_type {
             bind_pattern_type(&mut arm_state, &arm.pattern, scrutinee_type);
         }
-        let arm_type = infer_static_expr_type(&arm.body, &arm_state)?;
+        let Some(arm_type) = infer_static_expr_type(&arm.body, &arm_state) else {
+            if static_expr_diverges(&arm.body) {
+                continue;
+            }
+            return None;
+        };
         if let Some(current_type) = &inferred_type {
             if !control_flow_value_type_compatible(current_type, &arm_type) {
                 return None;
@@ -798,7 +856,11 @@ pub fn infer_literal_type(literal: &HirLiteral) -> Option<ValkyrieType> {
         HirLiteral::Unit => Some(ValkyrieType::Unit),
         HirLiteral::Character(_) => Some(ValkyrieType::Character),
         HirLiteral::Byte(_) => Some(ValkyrieType::Integer8 { signed: false }),
-        HirLiteral::String(_) => None,
+        HirLiteral::String(literal) => Some(match (literal.text_encoding, literal.quote) {
+            (Some(HirTextEncoding::Utf16), _) => ValkyrieType::Utf16,
+            (Some(HirTextEncoding::Utf8), _) | (None, HirQuoteKind::Double) => ValkyrieType::Utf8,
+            (None, HirQuoteKind::Single) => ValkyrieType::Character,
+        }),
         // 空值没有独立名义类型；其 `T?` 由使用位置的上下文给出。
         HirLiteral::Null => None,
     }

@@ -13,7 +13,7 @@ use crate::compiler::{
     mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
     semantic::{closure::{DeclarationKey, DeclarationKind}, operator_members::MemberSelector},
     syntax::surface::ParseError,
-    types::hir::{HirFunction, HirModule, ValkyrieType},
+    types::hir::{HirExprKind, HirFunction, HirModule, ValkyrieType},
 };
 
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
@@ -174,7 +174,7 @@ pub fn resolve_host_provider_bindings(
             else {
                 continue;
             };
-            if host_signature_is_open(signature) {
+            if host_signature_is_open(signature) || contract_family.open_instances.contains(contract_instance) {
                 continue;
             }
             let mut matched: Option<ItemInstanceId> = None;
@@ -183,17 +183,17 @@ pub fn resolve_host_provider_bindings(
                 else {
                     continue;
                 };
+                if provider_family.open_instances.contains(provider_instance) {
+                    continue;
+                }
                 if provider_signature != signature {
                     continue;
                 }
                 if matched.is_some() {
-                    return Err(ParseError::Invalid {
-                        message: format!(
-                            "host provider 声明 `{}` 存在多个与合同实例 `{contract_instance}` 同签名的实例",
-                            binding.provider.encoded()
-                        ),
-                        span: None,
-                    });
+                    // 泛型 provider 的泛型参数若只出现在类型实参而不出现在形参/返回类型
+                    // （例如 `storage_alignment<T>() -> usize`），不同具体代入会铸造出
+                    // 同签名的闭合副本；它们来自同一声明且闭合签名一致，取最小实例确定配对。
+                    continue;
                 }
                 matched = Some(*provider_instance);
             }
@@ -368,7 +368,75 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             }
         }
     }
+    let type_aliases = host_type_provider_aliases(hirs);
+    for family in instances.values_mut() {
+        for signature in family.signatures.values_mut() {
+            signature.0 = signature.0.iter().map(|ty| normalize_host_provider_type(ty, &type_aliases)).collect();
+            signature.1 = normalize_host_provider_type(&signature.1, &type_aliases);
+        }
+    }
     Ok(instances)
+}
+
+/// `[host_provider(ContractType)] structure Repr` 声明的类型提供关系：
+/// `Repr` 的名义声明身份视作 `ContractType` 的宿主表示，用于主 callable provider
+/// 签名与合同签名逐项配对（如 `FileHandle` ↔ `NativeFileHandle`）。
+fn host_type_provider_aliases(hirs: &[&HirModule]) -> BTreeMap<ItemId, ItemId> {
+    let mut declarations_by_name = BTreeMap::<String, ItemId>::new();
+    let mut providers = Vec::<(ItemId, String)>::new();
+    fn visit(module: &HirModule, declarations_by_name: &mut BTreeMap<String, ItemId>, providers: &mut Vec<(ItemId, String)>) {
+        for structure in &module.structs {
+            let Some(declaration) = structure.constructor_declaration
+            else {
+                continue;
+            };
+            let namespace: Vec<&str> = structure.namespace.iter().map(|part| part.as_str()).collect();
+            let mut qualified = namespace;
+            qualified.push(structure.name.as_str());
+            declarations_by_name.entry(qualified.join("::")).or_insert(declaration);
+            for attribute in &structure.annotations {
+                let is_host_provider = attribute.name.parts().last().is_some_and(|part| part.as_str() == "host_provider");
+                if !is_host_provider {
+                    continue;
+                }
+                let Some(argument) = attribute.arguments.first()
+                else {
+                    continue;
+                };
+                let target = match &argument.value.kind {
+                    HirExprKind::Path(path) => path.parts().iter().map(|part| part.as_str()).collect::<Vec<_>>().join("::"),
+                    _ => continue,
+                };
+                if !target.is_empty() {
+                    providers.push((declaration, target));
+                }
+            }
+        }
+        for submodule in &module.submodules {
+            visit(submodule, declarations_by_name, providers);
+        }
+    }
+    for module in hirs {
+        visit(module, &mut declarations_by_name, &mut providers);
+    }
+    let mut aliases = BTreeMap::new();
+    for (provider, target_name) in providers {
+        if let Some(&contract) = declarations_by_name.get(&target_name) {
+            aliases.insert(provider, contract);
+        }
+    }
+    aliases
+}
+
+fn normalize_host_provider_type(ty: &ValkyrieType, aliases: &BTreeMap<ItemId, ItemId>) -> ValkyrieType {
+    match ty {
+        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => ValkyrieType::Nominal {
+            declaration: aliases.get(declaration).copied().unwrap_or(*declaration),
+            arguments: arguments.iter().map(|argument| normalize_host_provider_type(argument, aliases)).collect(),
+            primitive_identity: primitive_identity.clone(),
+        },
+        _ => ty.clone(),
+    }
 }
 
 /// 声明身份 → 实例族条目：按声明 `ItemId` 分桶记录声明侧实例（同一声明出现多个
@@ -381,6 +449,7 @@ struct CallableFamily {
     instances: BTreeSet<ItemInstanceId>,
     /// 实例冻结签名（形参表 + 返回类型），provider 按具体签名配对合同实例。
     signatures: BTreeMap<ItemInstanceId, (Vec<ValkyrieType>, ValkyrieType)>,
+    open_instances: BTreeSet<ItemInstanceId>,
 }
 
 fn collect_callable_instance(
@@ -397,6 +466,9 @@ fn collect_callable_instance(
         family.instances.insert(instance);
         family.by_declaration.entry(function.declaration).or_default().insert(instance);
         family.signatures.insert(instance, host_callable_signature(function, owner));
+        if !function.generics.is_empty() {
+            family.open_instances.insert(instance);
+        }
     }
 }
 

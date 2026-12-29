@@ -44,6 +44,11 @@ pub struct LinkedSemanticProgram {
     pub type_surface_spellings: BTreeMap<TypeId, Identifier>,
     /// 可作为数组下标 / `ArrayLength` 结果的 TypeId（含 `Nominal{usize}`）；禁止把名义整数改写成 Primitive。
     pub array_index_types: BTreeSet<TypeId>,
+    /// 持有 `[host_contract] class Array<T>` 字段布局的声明级 TypeId；用于把数组值 kind 与
+    /// 名义数组 owner 记录关联，避免按拼写识别 `Array`。
+    pub array_owner_declaration: Option<TypeId>,
+    /// `[host_provider(Contract)] structure Repr` 中 `Repr` 声明 TypeId 到合同声明 TypeId 的显式等价表。
+    pub host_provider_type_aliases: BTreeMap<TypeId, TypeId>,
     /// 文本载体名义声明到语言文本编码基元的显式映射。
     ///
     /// 字符串常量在 MIR 中只携带编码基元（`Utf8` / `Utf16`），而 `utf8` / `utf16`

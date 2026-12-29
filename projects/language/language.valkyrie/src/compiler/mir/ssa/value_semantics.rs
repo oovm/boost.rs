@@ -234,7 +234,7 @@ pub fn compute_aggregate_layout_plan(module: &HirModule, diagnostics: &mut Vec<M
 /// Freeze declaration layouts against the complete bound program. Import visibility
 /// has already been checked in HIR and must not change a declaration's layout.
 pub(crate) fn compute_program_declaration_layouts(modules: &[&HirModule], diagnostics: &mut Vec<MirDiagnostic>) -> AggregateLayoutPlan {
-    compute_declaration_layouts(modules, false, diagnostics)
+    compute_declaration_layouts(modules, true, diagnostics)
 }
 
 fn compute_declaration_layouts(
@@ -530,6 +530,10 @@ fn layout_field_type(
         return Some(concrete);
     }
     match ty {
+        ValkyrieType::RawPointer { mutable, pointee } => Some(crate::compiler::valkyrie_mir::types::SemanticType::RawPointer {
+            mutable: *mutable,
+            pointee: Box::new(layout_field_type(pointee, declaration_spellings, plan)?),
+        }),
         ValkyrieType::Nominal { declaration, arguments, primitive_identity } => {
             let spelling = declaration_spellings.get(declaration)?;
             // 带 `[primitive]` 身份时载体只能由该身份决定：spelling 末段只是显示名，

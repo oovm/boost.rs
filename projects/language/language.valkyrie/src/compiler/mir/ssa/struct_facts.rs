@@ -42,6 +42,37 @@ fn resolve_parent_declarations(module: &HirModule, parents: &[HirParent]) -> Vec
         .collect()
 }
 
+fn host_provider_contract_declaration(
+    module: &HirModule,
+    hir_struct: &crate::compiler::types::hir::HirStruct,
+) -> Option<compiler_types::ItemId> {
+    fn find_struct_declaration(module: &HirModule, target: &str) -> Option<compiler_types::ItemId> {
+        for structure in module.structs.iter().chain(module.imported_semantic_exports.iter().flat_map(|export| export.structs.iter())) {
+            let mut parts = structure.namespace.iter().map(|part| part.as_str()).collect::<Vec<_>>();
+            parts.push(structure.name.as_str());
+            if parts.join("::") == target {
+                return structure.constructor_declaration;
+            }
+        }
+        module.submodules.iter().find_map(|submodule| find_struct_declaration(submodule, target))
+    }
+    for attribute in &hir_struct.annotations {
+        if attribute.name.parts().last().is_none_or(|part| part.as_str() != "host_provider") {
+            continue;
+        }
+        let Some(argument) = attribute.arguments.first() else {
+            continue;
+        };
+        if let crate::compiler::types::hir::HirExprKind::Path(path) = &argument.value.kind {
+            let target = path.parts().iter().map(|part| part.as_str()).collect::<Vec<_>>().join("::");
+            if let Some(declaration) = find_struct_declaration(module, &target) {
+                return Some(declaration);
+            }
+        }
+    }
+    None
+}
+
 /// 将 `HirStruct` 降级为 `MirStruct`，保留字段身份与类型供后端生成 `TypeDef` / `Field`。
 ///
 /// `FieldId` 只来自 HIR 注册阶段；缺失时记录结构化诊断，不得按顺序补造身份。
@@ -80,6 +111,7 @@ pub(super) fn lower_struct(
         primitive_identity: hir_struct.primitive_identity.clone(),
         text_carrier_identity: hir_struct.text_carrier_identity.clone(),
         synthetic_slot: hir_struct.synthetic_slot,
+        host_provider_contract: host_provider_contract_declaration(module, hir_struct),
     }
 }
 
@@ -132,6 +164,7 @@ pub(super) fn collect_field_declarations(module: &HirModule, diagnostics: &mut V
                 primitive_identity: None,
                 text_carrier_identity: None,
                 synthetic_slot: None,
+                host_provider_contract: None,
             });
             *next_nominal += 1;
         }

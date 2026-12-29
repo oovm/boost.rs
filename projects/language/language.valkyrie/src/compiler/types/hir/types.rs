@@ -439,6 +439,7 @@ impl ValkyrieType {
         match self {
             Self::Nominal { arguments, .. } => arguments.as_slice(),
             Self::Apply(_, arguments) => arguments.as_slice(),
+            Self::Array(element) => std::slice::from_ref(element.as_ref()),
             _ => &[],
         }
     }

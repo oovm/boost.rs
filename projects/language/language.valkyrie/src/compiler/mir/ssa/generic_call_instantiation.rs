@@ -232,8 +232,13 @@ pub fn lookup_member_dispatch(
 ) -> Option<ItemInstanceId> {
     let mut matches = Vec::new();
     for entry in dispatch {
-        if !selector.selects(&entry.member_selector) || entry.trait_declaration != trait_declaration {
+        if !selector.selects(&entry.member_selector) {
             continue;
+        }
+        if let Some(trait_id) = trait_declaration {
+            if entry.trait_declaration != Some(trait_id) {
+                continue;
+            }
         }
         if dispatch_subject_matches(&entry.target, subject) {
             matches.push(entry.instance);

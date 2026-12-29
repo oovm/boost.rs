@@ -773,6 +773,9 @@ pub(super) fn free_call_argument_contexts(
             {
                 candidate_substitutions = substitutions;
             }
+            else {
+                continue;
+            }
         }
         for (slot, param) in candidate.signature.params.iter().enumerate() {
             let context = substitute_type_vars(param, &candidate_substitutions);

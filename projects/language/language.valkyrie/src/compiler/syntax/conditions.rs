@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use compiler_target::{CanonicalAbi, CanonicalSpecification, CanonicalTarget, CanonicalVendor};
+use compiler_target::{CanonicalAbi, CanonicalArch, CanonicalSpecification, CanonicalTarget, CanonicalVendor};
 use data_text_valkyrie::lexer::token_type::ValkyrieTokenType;
 
 use super::surface::{
@@ -69,6 +69,8 @@ pub enum WhenState {
 enum WhenConditionKey {
     TargetSpecification,
     TargetVendor,
+    System,
+    Architecture,
 }
 
 impl WhenPredicate {
@@ -96,6 +98,8 @@ impl WhenPredicate {
         match self.key.as_str() {
             "target_specification" | "specification" => Some(WhenConditionKey::TargetSpecification),
             "target_vendor" | "vendor" => Some(WhenConditionKey::TargetVendor),
+            "system" | "target_system" | "operating_system" => Some(WhenConditionKey::System),
+            "architecture" | "arch" | "target_architecture" => Some(WhenConditionKey::Architecture),
             _ => None,
         }
     }
@@ -157,6 +161,11 @@ fn target_matches_specification_token(target: CanonicalTarget, token: &str) -> b
         }
         // WASI 只交付 Preview 3 组件（01 §2.4）：`wasi` 简写与 `wasip3` 同义，旧预览代别名清退。
         "wasi" | "wasip3" | "wasi-p3" => target.specification == CanonicalSpecification::Wasi && target.abi.is_none_or(|abi| abi.is_wasi_component()),
+        "windows" | "win32" => target.specification == CanonicalSpecification::Windows,
+        "linux" => target.specification == CanonicalSpecification::Linux,
+        "macos" | "mac-os" | "darwin" => target.specification == CanonicalSpecification::MacOs,
+        "android" => target.specification == CanonicalSpecification::Android,
+        "ios" => target.specification == CanonicalSpecification::Ios,
         _ => false,
     }
 }
@@ -176,6 +185,8 @@ fn condition_atom_matches(target: CanonicalTarget, key: WhenConditionKey, value:
     match key {
         WhenConditionKey::TargetSpecification => target_matches_specification_token(target, value),
         WhenConditionKey::TargetVendor => vendor_matches_token(target, value),
+        WhenConditionKey::System => target_matches_specification_token(target, value),
+        WhenConditionKey::Architecture => CanonicalArch::parse(value) == Some(target.arch),
     }
 }
 
@@ -246,6 +257,13 @@ pub fn evaluate_gate_item(gate: &GatePredicate, enabled_features: Option<&BTreeS
     match enabled_features {
         None => GateState::Unknown,
         Some(features) => {
+            if gate.key == "host_abi" {
+                return if features.contains(&format!("host_abi:{}", gate.value)) {
+                    GateState::Enabled
+                } else {
+                    GateState::Disabled
+                };
+            }
             if gate.key != "feature" {
                 return GateState::Unknown;
             }

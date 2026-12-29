@@ -248,7 +248,7 @@ impl MirBuilder<'_> {
         field: compiler_types::FieldId,
         field_name: &Identifier,
     ) -> MirOperand {
-        let field_type = self.field_type_for_object_operand(&object, field_name);
+        let field_type = self.field_type_for_object_operand_id(&object, field, field_name);
         let output = self.next_value(MirValueOrigin::Temporary);
         self.push_instruction(MirOperation::FieldGet { object, field }, vec![output]);
         if let Some(field_type) = field_type {

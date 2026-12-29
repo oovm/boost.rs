@@ -75,6 +75,34 @@ pub(super) fn call_site_type_compatible(declared: &ValkyrieType, actual: &Valkyr
         || crate::compiler::mir::ssa::generic_call_instantiation::type_instantiates_generic_signature(declared, actual)
 }
 
+/// 宿主表示类型（`[host_provider(ContractType)] structure Repr`）与合同名义类型在
+/// 调用边界上等价；只在两侧都归属该显式声明关系时成立，不做名称猜测。
+pub(super) fn host_provider_types_compatible(
+    declared: &ValkyrieType,
+    actual: &ValkyrieType,
+    structs: &[crate::compiler::mir::MirStruct],
+) -> bool {
+    use std::collections::BTreeMap;
+    let aliases: BTreeMap<_, _> = structs
+        .iter()
+        .filter_map(|structure| structure.declaration.zip(structure.host_provider_contract))
+        .collect();
+    if aliases.is_empty() {
+        return false;
+    }
+    fn normalize(ty: &ValkyrieType, aliases: &BTreeMap<compiler_types::ItemId, compiler_types::ItemId>) -> ValkyrieType {
+        match ty {
+            ValkyrieType::Nominal { declaration, arguments, primitive_identity } => ValkyrieType::Nominal {
+                declaration: aliases.get(declaration).copied().unwrap_or(*declaration),
+                arguments: arguments.iter().map(|argument| normalize(argument, aliases)).collect(),
+                primitive_identity: primitive_identity.clone(),
+            },
+            _ => ty.clone(),
+        }
+    }
+    call_site_type_compatible(&normalize(declared, &aliases), &normalize(actual, &aliases))
+}
+
 /// 文本编码与名义声明的调用边界兼容：字符串常量按 SMIR007 文本常量条款只携带
 /// 编码类型（`Utf8`/`Utf16`），源级 `type utf8 = Utf8Text` 别名把该编码锚定到名义
 /// 声明上，因此编码实参与同族文本名义形参兼容；跨族（`Utf16` 实参对 `utf8` 形参）

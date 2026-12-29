@@ -732,7 +732,10 @@ impl MirBuilder<'_> {
                 let object_operand = self.lower_singleton_field_object(object).unwrap_or_else(|| self.lower_expr_to_operand(object));
                 let storage = self.storage_for_object_operand(&object_operand);
                 let layout_id = self.layout_id_for_object_operand(&object_operand);
-                let field_type = self.field_type_for_object_operand(&object_operand, field);
+                let field_type = match *field_id {
+                    Some(field_id) => self.field_type_for_object_operand_id(&object_operand, field_id, field),
+                    None => self.field_type_for_object_operand(&object_operand, field),
+                };
                 let value_operand = self.lower_expr_to_operand_with_hint(value, field_type.as_ref());
                 let Some(field_id) = *field_id
                 else {

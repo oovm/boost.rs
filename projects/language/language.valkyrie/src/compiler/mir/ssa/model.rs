@@ -143,6 +143,9 @@ pub struct MirModule {
     pub functions: Vec<MirFunction>,
     /// 结构体定义，保留字段类型供后端继续推导 `TypeDef` / `Field` 信息。
     pub structs: Vec<MirStruct>,
+    /// 前端冻结的 `[T]` 宿主合同 owner 声明身份；`ValkyrieType::Array` 的实例
+    /// 聚合身份从该声明派生，不按类名或字段拼写猜测。
+    pub array_owner_declaration: Option<compiler_types::ItemId>,
     /// `using` 导入列表，记录模块依赖的外部命名空间与类型别名。
     pub imports: Vec<String>,
     /// Exact call contracts exported by resolved dependency modules.
@@ -318,6 +321,9 @@ pub struct MirStruct {
     /// 编译器铸造的合成结构槽位身份（匿名类等）；自 `HirStruct` 透传，供 MIR 期按
     /// 结构化槽位定位合成声明，不按合成名回查。
     pub synthetic_slot: Option<u64>,
+    /// `[host_provider(ContractType)]` 声明的宿主表示关系：该结构的名义身份是
+    /// 目标合同类型的宿主布局表示，调用边界按等价类型处理。
+    pub host_provider_contract: Option<compiler_types::ItemId>,
 }
 
 impl MirStruct {

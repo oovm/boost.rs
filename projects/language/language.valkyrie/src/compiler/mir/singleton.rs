@@ -55,6 +55,8 @@ pub struct AggregateFieldIndex {
     by_declaration: BTreeMap<compiler_types::ItemId, Vec<HirField>>,
     generics_by_name: BTreeMap<Identifier, Vec<GenericType>>,
     generics_by_declaration: BTreeMap<compiler_types::ItemId, Vec<GenericType>>,
+    /// 冻结数组 owner 声明身份：`[T]` 的结构形态只按此声明取字段与泛型。
+    array_declaration: Option<compiler_types::ItemId>,
 }
 
 impl AggregateFieldIndex {
@@ -64,6 +66,7 @@ impl AggregateFieldIndex {
             ValkyrieType::Named(type_name) => self.by_name.get(type_name).map(Vec::as_slice),
             ValkyrieType::Nominal { declaration, .. } => self.by_declaration.get(declaration).map(Vec::as_slice),
             ValkyrieType::Apply(base, _) => self.fields_of(base),
+            ValkyrieType::Array(_) => self.array_declaration.and_then(|declaration| self.by_declaration.get(&declaration)).map(Vec::as_slice),
             _ => None,
         }
     }
@@ -87,6 +90,9 @@ impl AggregateFieldIndex {
             ValkyrieType::Named(type_name) => self.generics_by_name.get(type_name).map(Vec::as_slice),
             ValkyrieType::Nominal { declaration, .. } => self.generics_by_declaration.get(declaration).map(Vec::as_slice),
             ValkyrieType::Apply(base, _) => self.generics_of(base),
+            ValkyrieType::Array(_) => {
+                self.array_declaration.and_then(|declaration| self.generics_by_declaration.get(&declaration)).map(Vec::as_slice)
+            }
             _ => None,
         }
     }
@@ -256,7 +262,10 @@ pub enum FieldResolution {
 
 /// Collect struct + singleton field layouts for overload resolution and type inference.
 pub fn collect_aggregate_field_map(module: &HirModule) -> AggregateFieldIndex {
-    let mut index = AggregateFieldIndex::default();
+    let mut index = AggregateFieldIndex {
+        array_declaration: crate::compiler::hir::lowering::array_owner_declaration(module).ok().flatten(),
+        ..AggregateFieldIndex::default()
+    };
     collect_aggregate_field_map_into(module, &mut index);
     index
 }

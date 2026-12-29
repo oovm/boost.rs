@@ -308,6 +308,11 @@ fn register_providers_for_declaration(
     let required_capabilities = required_capabilities_from_foreign_bindings(&foreign_binding_nodes);
 
     for contract in host_provider_contract_targets(annotations, source) {
+        let contract = if contract.contains('.') || contract.contains(':') || namespace.is_empty() {
+            contract
+        } else {
+            format!("{}::{}", namespace.join("::"), contract)
+        };
         inventory.providers.push(PlannedHostProvider {
             contract,
             contract_key: None,
