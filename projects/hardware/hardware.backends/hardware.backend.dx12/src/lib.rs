@@ -373,3 +373,5 @@ pub use win::{Dx12Backend, PreviewBatch, PreviewFrame, PreviewRegion, PreviewReq
 
 #[cfg(not(windows))]
 pub use stub::{Dx12Backend, ResidentScene};
+
+pub mod present;

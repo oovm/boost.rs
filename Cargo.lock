@@ -6124,6 +6124,7 @@ dependencies = [
 name = "sparkle-renderer"
 version = "0.1.0"
 dependencies = [
+ "hardware-backend-dx12",
  "sparkle-geometry",
  "sparkle-input",
  "sparkle-texture",
