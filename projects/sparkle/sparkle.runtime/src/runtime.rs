@@ -218,6 +218,8 @@ pub struct FrameReport {
     pub planned_steps: u32,
     /// 已提交逻辑步数。
     pub committed_steps: u32,
+    /// 是否处于硬暂停（暂停或时间缩放为零）。
+    pub paused: bool,
     /// 运行时配置的每帧最大追帧步数。
     pub max_substeps: u32,
     /// 是否触达追帧上限。
@@ -240,6 +242,7 @@ impl Default for FrameReport {
             requested_steps: 0,
             planned_steps: 0,
             committed_steps: 0,
+            paused: false,
             max_substeps: 0,
             clamped: false,
             dropped_steps: 0,
@@ -830,6 +833,7 @@ impl Runtime {
                         requested_steps: info.requested_steps,
                         planned_steps: info.planned_steps,
                         committed_steps,
+                        paused: false,
                         max_substeps: info.max_substeps,
                         clamped: info.clamped,
                         dropped_steps: info.dropped_steps,

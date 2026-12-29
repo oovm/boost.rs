@@ -8,9 +8,13 @@
 //! Text commands are currently counted but not rasterised (no font atlas
 //! pipeline yet); callers can observe [`WindowRenderer2d::skipped_texts`].
 
+use std::collections::HashSet;
+
 use hardware_backend_dx12::present::{
-    Batch2d, PresentConfig2d, PresentFrame2d, PresentVertex2d, TextureUpload2d, Window2d,
+    Batch2d, MouseButton2d, PresentConfig2d, PresentFrame2d, PresentVertex2d, TextureUpload2d, Window2d,
+    WindowEvent2d,
 };
+use sparkle_input::{ButtonState, Input, Key, MouseBtn};
 use sparkle_texture::TextureFormat;
 use sparkle_types::{Color, Rect};
 
@@ -26,6 +30,13 @@ struct PendingBatch {
     vertices: Vec<PresentVertex2d>,
 }
 
+#[derive(Default)]
+struct InputAdapterState {
+    held_keys: HashSet<Key>,
+    held_mouse: HashSet<MouseBtn>,
+    last_mouse: Option<(f32, f32)>,
+}
+
 /// Owns a D3D12 window and accumulates one frame of 2D batches.
 pub struct WindowRenderer2d {
     window: Window2d,
@@ -35,6 +46,7 @@ pub struct WindowRenderer2d {
     skipped_texts: usize,
     width: u32,
     height: u32,
+    input_state: InputAdapterState,
 }
 
 impl WindowRenderer2d {
@@ -66,6 +78,7 @@ impl WindowRenderer2d {
             skipped_texts: 0,
             width: config.width,
             height: config.height,
+            input_state: InputAdapterState::default(),
         })
     }
 
@@ -87,6 +100,22 @@ impl WindowRenderer2d {
     /// Pumps Win32 messages; `false` means the window closed or quit.
     pub fn pump_messages(&mut self) -> bool {
         self.window.pump_messages()
+    }
+
+    /// Drains queued window events into the frame's [`Input`] snapshot.
+    ///
+    /// Call after [`Input::begin_frame`] and after [`Self::pump_messages`].
+    /// Focus loss releases held keys and mouse buttons so a later refocus
+    /// produces fresh press edges instead of a stuck key.
+    pub fn pump_input(&mut self, input: &mut Input) {
+        for event in self.window.take_events() {
+            apply_input_event(&mut self.input_state, input, event);
+        }
+    }
+
+    /// Shows or hides the operating-system cursor.
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        self.window.set_cursor_visible(visible);
     }
 
     /// Text commands skipped in the last/current frame.
@@ -142,6 +171,174 @@ impl WindowRenderer2d {
         self.textures = frame.textures;
         self.textures.clear();
         Ok(())
+    }
+}
+
+fn apply_input_event(state: &mut InputAdapterState, input: &mut Input, event: WindowEvent2d) {
+    match event {
+        WindowEvent2d::Key { virtual_key, pressed, .. } => {
+            let Some(key) = map_virtual_key(virtual_key) else {
+                return;
+            };
+            if pressed {
+                state.held_keys.insert(key);
+                input.on_key(key, ButtonState::Pressed);
+            } else {
+                state.held_keys.remove(&key);
+                input.on_key(key, ButtonState::Released);
+            }
+        }
+        WindowEvent2d::Text(ch) => input.on_text(ch.to_string()),
+        WindowEvent2d::MouseMove { x, y } => update_cursor(state, input, x, y),
+        WindowEvent2d::MouseButton { button, pressed, x, y } => {
+            update_cursor(state, input, x, y);
+            let button = match button {
+                MouseButton2d::Left => MouseBtn::Left,
+                MouseButton2d::Right => MouseBtn::Right,
+                MouseButton2d::Middle => MouseBtn::Middle,
+            };
+            if pressed {
+                state.held_mouse.insert(button);
+                input.on_mouse_button(button, ButtonState::Pressed);
+            } else {
+                state.held_mouse.remove(&button);
+                input.on_mouse_button(button, ButtonState::Released);
+            }
+        }
+        WindowEvent2d::Wheel { delta } => input.on_wheel(delta),
+        WindowEvent2d::Focus { focused } => {
+            if !focused {
+                for key in state.held_keys.drain() {
+                    input.on_key(key, ButtonState::Released);
+                }
+                for button in state.held_mouse.drain() {
+                    input.on_mouse_button(button, ButtonState::Released);
+                }
+            }
+        }
+    }
+}
+
+fn update_cursor(state: &mut InputAdapterState, input: &mut Input, x: f32, y: f32) {
+    if let Some((last_x, last_y)) = state.last_mouse {
+        input.on_mouse_delta(x - last_x, y - last_y);
+    }
+    state.last_mouse = Some((x, y));
+    input.on_cursor(x, y);
+}
+
+fn map_virtual_key(vk: u16) -> Option<Key> {
+    Some(match vk {
+        0x08 => Key::Backspace,
+        0x09 => Key::Tab,
+        0x0D => Key::Enter,
+        0x1B => Key::Escape,
+        0x20 => Key::Space,
+        0x23 => Key::End,
+        0x24 => Key::Home,
+        0x25 => Key::Left,
+        0x26 => Key::Up,
+        0x27 => Key::Right,
+        0x28 => Key::Down,
+        0x2E => Key::Delete,
+        0x30 => Key::Digit0,
+        0x31 => Key::Digit1,
+        0x32 => Key::Digit2,
+        0x33 => Key::Digit3,
+        0x34 => Key::Digit4,
+        0x35 => Key::Digit5,
+        0x36 => Key::Digit6,
+        0x37 => Key::Digit7,
+        0x38 => Key::Digit8,
+        0x39 => Key::Digit9,
+        0x41 => Key::A,
+        0x42 => Key::B,
+        0x43 => Key::C,
+        0x44 => Key::D,
+        0x45 => Key::E,
+        0x46 => Key::F,
+        0x47 => Key::G,
+        0x48 => Key::H,
+        0x49 => Key::I,
+        0x4A => Key::J,
+        0x4B => Key::K,
+        0x4C => Key::L,
+        0x4D => Key::M,
+        0x4E => Key::N,
+        0x4F => Key::O,
+        0x50 => Key::P,
+        0x51 => Key::Q,
+        0x52 => Key::R,
+        0x53 => Key::S,
+        0x54 => Key::T,
+        0x55 => Key::U,
+        0x56 => Key::V,
+        0x57 => Key::W,
+        0x58 => Key::X,
+        0x59 => Key::Y,
+        0x5A => Key::Z,
+        0x70 => Key::F1,
+        0x71 => Key::F2,
+        0x72 => Key::F3,
+        0x73 => Key::F4,
+        0x74 => Key::F5,
+        0x75 => Key::F6,
+        0x76 => Key::F7,
+        0x77 => Key::F8,
+        0x78 => Key::F9,
+        0x79 => Key::F10,
+        0x7A => Key::F11,
+        0x7B => Key::F12,
+        0xA0 => Key::LShift,
+        0xA1 => Key::RShift,
+        0xA2 => Key::LCtrl,
+        0xA3 => Key::RCtrl,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_win32_virtual_keys_to_engine_keys() {
+        assert_eq!(map_virtual_key(0x41), Some(Key::A));
+        assert_eq!(map_virtual_key(0x5A), Some(Key::Z));
+        assert_eq!(map_virtual_key(0x30), Some(Key::Digit0));
+        assert_eq!(map_virtual_key(0x76), Some(Key::F7));
+        assert_eq!(map_virtual_key(0xA0), Some(Key::LShift));
+        assert_eq!(map_virtual_key(0xFF), None);
+    }
+
+    #[test]
+    fn applies_keyboard_text_mouse_wheel_and_focus_events() {
+        let mut state = InputAdapterState::default();
+        let mut input = Input::default();
+        input.begin_frame();
+        apply_input_event(&mut state, &mut input, WindowEvent2d::Key { virtual_key: 0x41, pressed: true, repeat: false });
+        apply_input_event(&mut state, &mut input, WindowEvent2d::Key { virtual_key: 0x41, pressed: true, repeat: true });
+        apply_input_event(&mut state, &mut input, WindowEvent2d::Text('a'));
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseMove { x: 10.0, y: 20.0 });
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseMove { x: 13.0, y: 24.0 });
+        apply_input_event(&mut state, &mut input, WindowEvent2d::MouseButton {
+            button: MouseButton2d::Left, pressed: true, x: 13.0, y: 24.0,
+        });
+        apply_input_event(&mut state, &mut input, WindowEvent2d::Wheel { delta: 1.0 });
+        assert!(input.key_pressed(Key::A));
+        assert!(input.key_down(Key::A));
+        assert_eq!(input.text(), "a");
+        assert_eq!(input.mouse_pos(), (13.0, 24.0));
+        assert_eq!(input.mouse_delta(), (3.0, 4.0));
+        assert!(input.mouse_pressed(MouseBtn::Left));
+        assert_eq!(input.wheel(), 1.0);
+
+        input.begin_frame();
+        apply_input_event(&mut state, &mut input, WindowEvent2d::Focus { focused: false });
+        assert!(!input.key_down(Key::A));
+        assert!(input.key_released(Key::A));
+        assert!(!input.mouse_down(MouseBtn::Left));
+        assert!(input.mouse_released(MouseBtn::Left));
     }
 }
 
