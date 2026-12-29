@@ -6,7 +6,7 @@ use sparkle_ecs::{Schedule, System, World};
 
 use crate::{
     input::{InputError, InputEventKind, InputQueue, InputSnapshot, InputState, KeyCode, ScheduledInput},
-    time::{FixedClock, FixedClockError},
+    time::{DropPolicy, FixedClock, FixedClockError},
 };
 
 /// 默认逻辑步频（Hz）。
@@ -185,12 +185,24 @@ impl From<InputError> for RuntimeError {
 pub struct FrameInfo {
     /// 视觉帧序号（1 起始）。
     pub frame: u64,
+    /// 本帧输入的墙钟纳秒数。
+    pub input_ns: u64,
+    /// 未受追帧上限约束前的应执行逻辑步数。
+    pub requested_steps: u64,
     /// 本帧计划的逻辑步数。
     pub planned_steps: u32,
+    /// 运行时配置的每帧最大追帧步数。
+    pub max_substeps: u32,
     /// 是否触达追帧上限。
     pub clamped: bool,
     /// 被追帧上限丢弃的整步数。
     pub dropped_steps: u64,
+    /// 本帧亚步余量（纳秒）。
+    pub remainder_ns: u64,
+    /// 本帧亚步余量（以 `* hz` 缩放，用于无损诊断）。
+    pub remainder_scaled: u128,
+    /// 超限丢弃策略。
+    pub drop_policy: DropPolicy,
 }
 
 /// 一帧执行结果。
@@ -198,14 +210,26 @@ pub struct FrameInfo {
 pub struct FrameReport {
     /// 视觉帧序号。
     pub frame: u64,
+    /// 本帧输入的墙钟纳秒数。
+    pub input_ns: u64,
+    /// 未受追帧上限约束前的应执行逻辑步数。
+    pub requested_steps: u64,
     /// 计划逻辑步数。
     pub planned_steps: u32,
     /// 已提交逻辑步数。
     pub committed_steps: u32,
+    /// 运行时配置的每帧最大追帧步数。
+    pub max_substeps: u32,
     /// 是否触达追帧上限。
     pub clamped: bool,
     /// 丢弃步数。
     pub dropped_steps: u64,
+    /// 本帧亚步余量（纳秒）。
+    pub remainder_ns: u64,
+    /// 本帧亚步余量（以 `* hz` 缩放，用于无损诊断）。
+    pub remainder_scaled: u128,
+    /// 超限丢弃策略。
+    pub drop_policy: DropPolicy,
 }
 
 /// 相位推进结果。
@@ -601,7 +625,18 @@ impl Runtime {
             current_step: None,
             scene_commands_pending: 0,
         });
-        Ok(FrameInfo { frame, planned_steps: plan.steps, clamped: plan.clamped, dropped_steps: plan.dropped_steps })
+        Ok(FrameInfo {
+            frame,
+            input_ns: plan.input_ns,
+            requested_steps: plan.requested_steps,
+            planned_steps: plan.steps,
+            max_substeps: plan.max_substeps,
+            clamped: plan.clamped,
+            dropped_steps: plan.dropped_steps,
+            remainder_ns: plan.remainder_ns,
+            remainder_scaled: plan.remainder_scaled,
+            drop_policy: plan.drop_policy,
+        })
     }
 
     /// 推进当前帧的下一个相位。
@@ -773,10 +808,16 @@ impl Runtime {
                 Advance::FrameComplete { committed_steps, .. } => {
                     return Ok(FrameReport {
                         frame: info.frame,
+                        input_ns: info.input_ns,
+                        requested_steps: info.requested_steps,
                         planned_steps: info.planned_steps,
                         committed_steps,
+                        max_substeps: info.max_substeps,
                         clamped: info.clamped,
                         dropped_steps: info.dropped_steps,
+                        remainder_ns: info.remainder_ns,
+                        remainder_scaled: info.remainder_scaled,
+                        drop_policy: info.drop_policy,
                     });
                 }
                 Advance::Failed { message, .. } => return Err(RuntimeError::Failed(message)),

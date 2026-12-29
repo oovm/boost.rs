@@ -422,3 +422,48 @@ fn duplicate_press_and_release_do_not_add_extra_edges() {
     assert_eq!(state.held_steps, 2);
     assert_eq!(state.log, vec![(1, 1, 1, 0), (2, 1, 2, 0), (3, 1, 2, 1)]);
 }
+
+#[test]
+fn frame_report_exposes_requested_steps_remainder_and_drop_policy() {
+    let mut runtime = Runtime::with_clock(60, 16).expect("clock");
+    let reports = frame_dts(60);
+    let mut total_committed = 0u64;
+    for (index, dt) in reports.into_iter().enumerate() {
+        let report = runtime.frame(dt).unwrap();
+        assert_eq!(report.frame, index as u64 + 1);
+        assert_eq!(report.input_ns, dt);
+        assert_eq!(report.max_substeps, 16);
+        assert_eq!(report.drop_policy.as_str(), "drop_excess_whole_steps");
+        assert!(!report.clamped);
+        assert_eq!(report.dropped_steps, 0);
+        total_committed += u64::from(report.committed_steps);
+        assert_eq!(report.requested_steps, u64::from(report.planned_steps));
+    }
+    assert_eq!(total_committed, 600, "one second at 60 Hz keeps exact logical steps");
+    assert_eq!(runtime.counters().steps_committed, 600);
+    assert_eq!(runtime.counters().clamped_frames, 0);
+    assert_eq!(runtime.counters().dropped_steps_total, 0);
+}
+
+#[test]
+fn frame_report_records_truncation_and_keeps_substep_remainder() {
+    let mut runtime = Runtime::with_clock(60, 2).expect("clock");
+    let report = runtime.frame(100_000_000).unwrap();
+    assert_eq!(report.requested_steps, 6);
+    assert_eq!(report.planned_steps, 2);
+    assert_eq!(report.committed_steps, 2);
+    assert_eq!(report.max_substeps, 2);
+    assert!(report.clamped);
+    assert_eq!(report.dropped_steps, 4);
+    assert_eq!(report.remainder_ns, 0);
+    assert_eq!(report.drop_policy.as_str(), "drop_excess_whole_steps");
+
+    let next = runtime.frame(16_666_667).unwrap();
+    assert_eq!(next.requested_steps, 1);
+    assert_eq!(next.planned_steps, 1);
+    assert_eq!(next.committed_steps, 1);
+    assert!(!next.clamped);
+    assert_eq!(next.remainder_ns, 0, "1/60 s ceil leaves 20 scaled units = 0 ns floor");
+    assert_eq!(next.remainder_scaled, 20);
+    assert_eq!(next.input_ns, 16_666_667);
+}
