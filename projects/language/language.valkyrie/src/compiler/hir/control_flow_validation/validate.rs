@@ -104,6 +104,16 @@ pub fn validate_let_initializer_type(declared: &ValkyrieType, initializer: &HirE
     let expected_type = resolve_contextual_type(declared, state);
     let Some(actual_raw) = infer_static_expr_type(initializer, state)
     else {
+        // `if` 两支各自无法合并出公共类型时，若两支尾值均能按目标类型绑定（例如未定型
+        // 文本捕获），不阻塞；否则按合同在 let 检查处报不兼容，而不是漏到 MIR 才失败。
+        if let Some(false) = if_value_branches_bind_to(&expected_type, initializer, state) {
+            return Err(HirError::LetInitializerTypeMismatch {
+                actual: incompatible_if_branch_label(initializer, state),
+                expected: display_type(&expected_type),
+                source: control_flow_source(),
+                span: expr_diagnostic_span(initializer),
+            });
+        }
         return Ok(());
     };
     let actual_type = resolve_contextual_type(&actual_raw, state);
@@ -118,6 +128,55 @@ pub fn validate_let_initializer_type(declared: &ValkyrieType, initializer: &HirE
         source: control_flow_source(),
         span: expr_diagnostic_span(initializer),
     })
+}
+
+/// 对静态类型合并失败的 `if` 值表达式，逐支核验尾值能否按期望类型绑定。
+///
+/// 返回 `None` 表示不是 `if` 值表达式（调用方保持既有不阻塞策略）；返回 `Some(true)`
+/// 表示两支均可绑定；`Some(false)` 表示至少一支明确不能绑定或缺 `else` 值支。
+fn if_value_branches_bind_to(expected: &ValkyrieType, expr: &HirExpr, state: &HirValidationState) -> Option<bool> {
+    let HirExprKind::If { then_branch, else_branch, .. } = &expr.kind
+    else {
+        return None;
+    };
+    let branch_binds = |block: &HirBlock| -> bool {
+        let Some(tail) = block.expr.as_ref()
+        else {
+            return false;
+        };
+        match infer_static_expr_type(tail, state) {
+            Some(raw_ty) => {
+                let ty = resolve_contextual_type(&raw_ty, state);
+                control_flow_value_type_compatible_with_primitives(expected, &ty, Some(state))
+                    || scalar_literal_binds_to(expected, Some(tail), state)
+            }
+            None => scalar_literal_binds_to(expected, Some(tail), state),
+        }
+    };
+    let Some(else_branch) = else_branch.as_ref()
+    else {
+        return Some(false);
+    };
+    Some(branch_binds(then_branch) && branch_binds(else_branch))
+}
+
+/// 诊断标签：尽量给出两支各自推断出的类型，不伪造单一类型掩盖分支分歧。
+fn incompatible_if_branch_label(expr: &HirExpr, state: &HirValidationState) -> String {
+    let HirExprKind::If { then_branch, else_branch, .. } = &expr.kind
+    else {
+        return "incompatible branch types".to_string();
+    };
+    let label_of = |block: &HirBlock| -> String {
+        block
+            .expr
+            .as_ref()
+            .and_then(|tail| infer_static_expr_type(tail, state))
+            .map(|ty| display_type(&resolve_contextual_type(&ty, state)))
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    let then_label = label_of(then_branch);
+    let else_label = else_branch.as_ref().map(|branch| label_of(branch)).unwrap_or_else(|| "<missing else>".to_string());
+    format!("{then_label} (then) / {else_label} (else)")
 }
 
 pub fn validate_hir_block(block: &HirBlock, state: &mut HirValidationState, value_context: bool) -> Result<(), HirError> {
@@ -726,7 +785,14 @@ pub fn infer_static_match_type(scrutinee: &HirExpr, arms: &[HirMatchArm], state:
 
 pub fn infer_literal_type(literal: &HirLiteral) -> Option<ValkyrieType> {
     match literal {
-        HirLiteral::Integer(_) => Some(ValkyrieType::Integer64 { signed: true }),
+        HirLiteral::Integer(literal) => {
+            // 显式后缀（如 `8_u32`）直接给出字面量目标宽度；不能因 HIR 常量值按 i64 位模式
+            // 承载就把带后缀字面量的语义类型退成 i64（与 `settle_integer` 后缀优先一致）。
+            literal
+                .suffix()
+                .and_then(crate::compiler::hir::lowering::integer_literal::integer_suffix_type)
+                .or_else(|| Some(ValkyrieType::Integer64 { signed: true }))
+        }
         HirLiteral::Float64(_) => Some(ValkyrieType::Float64),
         HirLiteral::Bool(_) => Some(ValkyrieType::Boolean),
         HirLiteral::Unit => Some(ValkyrieType::Unit),
@@ -819,6 +885,15 @@ pub fn validate_return_value(expr: &HirExpr, value: Option<&HirExpr>, state: &Hi
 
     let Some(actual_raw) = infer_static_expr_type(value, state)
     else {
+        if let Some(false) = if_value_branches_bind_to(&expected_type, value, state) {
+            return Err(HirError::ReturnValueTypeMismatch {
+                actual: incompatible_if_branch_label(value, state),
+                expected: display_type(&expected_type),
+                function: state.current_function.clone(),
+                source: control_flow_source(),
+                span: expr_diagnostic_span(expr),
+            });
+        }
         return Ok(());
     };
     let actual_type = resolve_contextual_type(&actual_raw, state);

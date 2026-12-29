@@ -142,6 +142,17 @@ pub fn scalar_literal_binds_to(expected: &ValkyrieType, value: Option<&HirExpr>,
             };
             crate::compiler::hir::lowering::quote_literal::capture_binds(literal, kind).is_some()
         }
+        // 条件表达式的每个值支都必须能独立按期望类型绑定同一上下文；缺 `else`
+        // 或无值尾块不作为可绑定值通过，防止不兼容分支退化成静默放行。
+        Some(HirExprKind::If { then_branch, else_branch, .. }) => {
+            let Some(else_branch) = else_branch.as_ref()
+            else {
+                return false;
+            };
+            scalar_literal_binds_to(expected, then_branch.expr.as_deref(), state)
+                && scalar_literal_binds_to(expected, else_branch.expr.as_deref(), state)
+        }
+        Some(HirExprKind::Block(block)) => scalar_literal_binds_to(expected, block.expr.as_deref(), state),
         _ => false,
     }
 }

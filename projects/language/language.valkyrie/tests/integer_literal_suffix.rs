@@ -144,3 +144,51 @@ fn context_inferred_out_of_range_literal_is_rejected() {
     let message = neg_unsigned.expect_err("`u64 == -1` 负值搭配无符号目标必须拒绝");
     assert!(message.contains("out of range") && message.contains("u64"), "负值应报 u64 范围约束, 实得: {message}");
 }
+
+/// 以 `if` 合并字面量初始化 `u32` 或返回 `u32` 的完整程序（含 MIR 定型结算）。
+fn compile_u32_value(source_body: &str, return_type: &str) -> Result<(), String> {
+    let source = format!("namespace app;\nusing std.primitive.{{u32}};\n[export]\nmicro value_fn(zeroed: bool) -> {return_type} {{ {source_body} }}\n");
+    let std_group = CompilerSourceGroup::from_source_files(
+        "std",
+        "std",
+        vec![CompilerSourceFile { path: "std_operators.v".into(), source: STD_OPERATORS.into() }],
+        Vec::new(),
+    );
+    let app_group = CompilerSourceGroup::from_source_files(
+        "app",
+        "app",
+        vec![CompilerSourceFile { path: "main.v".into(), source: source }],
+        vec!["std".into()],
+    )
+    .as_entry();
+    ValkyrieCompiler::default().compile_source_groups_to_program(&[std_group, app_group]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn if_integer_branches_bind_to_declared_u32() {
+    for body in [
+        "let flags: u32 = if zeroed { 8_u32 } else { 0_u32 }; return flags;",
+        "return if zeroed { 8_u32 } else { 0_u32 };",
+        "let flags: u32 = if zeroed { 8 } else { 0 }; return flags;",
+        "let flags: u32 = if zeroed { 8_u32 } else { 0 }; return flags;",
+    ] {
+        let result = compile_u32_value(body, "u32");
+        assert!(result.is_ok(), "`{body}` 两支 u32 必须合并为 u32 而非退化成 i64: {result:?}");
+    }
+    // 块尾隐式返回值：同样不能把 `u32` 字面量退成 i64。
+    let tail = compile_u32_value("if zeroed { 8_u32 } else { 0_u32 }", "u32");
+    assert!(tail.is_ok(), "块尾 `if` 两支 u32 必须可按 `u32` 返回: {tail:?}");
+}
+
+#[test]
+fn incompatible_if_branches_are_rejected_at_value_boundary() {
+    let let_err = compile_u32_value("let flags: u32 = if zeroed { 1 } else { \"abc\" }; return flags;", "u32")
+        .expect_err("let 两支不兼容必须在 let 边界报类型不匹配");
+    assert!(let_err.contains("incompatible with the declared type") && let_err.contains("u32"), "实得: {let_err}");
+    assert!(!let_err.contains("internal invariant"), "不得漏到 MIR 内部不变量报错: {let_err}");
+
+    let ret_err = compile_u32_value("return if zeroed { 8_u32 } else { \"abc\" };", "u32")
+        .expect_err("return 两支不兼容必须在 return 边界报类型不匹配");
+    assert!(ret_err.contains("incompatible with the function return type"), "实得: {ret_err}");
+    assert!(!ret_err.contains("internal invariant"), "不得漏到 MIR 内部不变量报错: {ret_err}");
+}
