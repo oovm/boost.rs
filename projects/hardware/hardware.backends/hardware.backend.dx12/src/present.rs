@@ -68,9 +68,68 @@ pub struct PresentFrame2d<'a> {
     pub batches: Vec<Batch2d<'a>>,
 }
 
+/// Mouse button reported in [`WindowEvent2d`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton2d {
+    /// Primary (left) button.
+    Left,
+    /// Secondary (right) button.
+    Right,
+    /// Middle button.
+    Middle,
+}
+
+/// Platform-neutral window input event drained after [`Window2d::pump_messages`].
+///
+/// Virtual key codes are Win32 `VK_*` values; mapping them to engine keys
+/// belongs to the Sparkle input adapter so this module stays input-model free.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WindowEvent2d {
+    /// Keyboard key edge.
+    Key {
+        /// Win32 virtual-key code.
+        virtual_key: u16,
+        /// `true` for key down, `false` for key up.
+        pressed: bool,
+        /// Whether the key-down is an auto-repeat.
+        repeat: bool,
+    },
+    /// Decoded Unicode character from `WM_CHAR` (control characters filtered).
+    Text(char),
+    /// Client-area pointer position in physical pixels.
+    MouseMove {
+        /// X in client pixels.
+        x: f32,
+        /// Y in client pixels.
+        y: f32,
+    },
+    /// Mouse button edge with the pointer position at the time of the event.
+    MouseButton {
+        /// Which button changed.
+        button: MouseButton2d,
+        /// `true` for press, `false` for release.
+        pressed: bool,
+        /// X in client pixels.
+        x: f32,
+        /// Y in client pixels.
+        y: f32,
+    },
+    /// Wheel delta in notches (positive away from the user).
+    Wheel {
+        /// Wheel delta in notches.
+        delta: f32,
+    },
+    /// Window focus gained or lost.
+    Focus {
+        /// `true` when the window gained focus.
+        focused: bool,
+    },
+}
+
 #[cfg(windows)]
 mod imp {
-    use std::collections::HashMap;
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
     use std::ffi::c_void;
     use std::mem::ManuallyDrop;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -129,12 +188,15 @@ mod imp {
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage, MSG, PM_REMOVE, SW_HIDE,
-        SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_QUIT, WNDCLASSW,
+        LoadCursorW, PeekMessageW, RegisterClassW, ShowCursor, ShowWindow, TranslateMessage, IDC_ARROW, MSG,
+        PM_REMOVE, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY,
+        WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WNDCLASSW,
     };
     use windows::core::{s, Interface, PCSTR, PCWSTR};
 
-    use super::{PresentConfig2d, PresentFrame2d, PresentVertex2d};
+    use super::{MouseButton2d, PresentConfig2d, PresentFrame2d, PresentVertex2d, WindowEvent2d};
 
     const FRAME_COUNT: usize = 2;
     const SRV_DESCRIPTOR_COUNT: u32 = 4096;
@@ -158,6 +220,77 @@ mod imp {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    #[derive(Default)]
+    struct RawWindowState {
+        events: VecDeque<WindowEvent2d>,
+        pending_high_surrogate: Option<u16>,
+    }
+
+    thread_local! {
+        static WINDOW_STATES: RefCell<HashMap<isize, RawWindowState>> = RefCell::new(HashMap::new());
+    }
+
+    fn hwnd_key(hwnd: HWND) -> isize {
+        hwnd.0 as isize
+    }
+
+    fn push_window_event(hwnd: HWND, event: WindowEvent2d) {
+        WINDOW_STATES.with(|cell| {
+            if let Some(state) = cell.borrow_mut().get_mut(&hwnd_key(hwnd)) {
+                state.events.push_back(event);
+            }
+        });
+    }
+
+    fn low_word_signed(value: isize) -> i32 {
+        (value & 0xFFFF) as u16 as i16 as i32
+    }
+
+    fn high_word_signed(value: isize) -> i32 {
+        ((value >> 16) & 0xFFFF) as u16 as i16 as i32
+    }
+
+    fn mouse_position(lparam: LPARAM) -> (f32, f32) {
+        (low_word_signed(lparam.0) as f32, high_word_signed(lparam.0) as f32)
+    }
+
+    fn push_text_char(hwnd: HWND, code_unit: u16) {
+        let mut decoded = None;
+        WINDOW_STATES.with(|cell| {
+            let mut map = cell.borrow_mut();
+            let Some(state) = map.get_mut(&hwnd_key(hwnd)) else {
+                return;
+            };
+            if code_unit < 0x20 || code_unit == 0x7F {
+                state.pending_high_surrogate = None;
+                return;
+            }
+            if let Some(high) = state.pending_high_surrogate.take() {
+                if (0xDC00..=0xDFFF).contains(&code_unit) {
+                    let scalar = 0x1_0000u32
+                        + (((high - 0xD800) as u32) << 10)
+                        + (code_unit - 0xDC00) as u32;
+                    decoded = char::from_u32(scalar);
+                } else if (0xD800..=0xDBFF).contains(&code_unit) {
+                    state.pending_high_surrogate = Some(code_unit);
+                    return;
+                } else {
+                    decoded = char::from_u32(code_unit as u32);
+                }
+            } else if (0xD800..=0xDBFF).contains(&code_unit) {
+                state.pending_high_surrogate = Some(code_unit);
+                return;
+            } else if (0xDC00..=0xDFFF).contains(&code_unit) {
+                return;
+            } else {
+                decoded = char::from_u32(code_unit as u32);
+            }
+        });
+        if let Some(ch) = decoded {
+            push_window_event(hwnd, WindowEvent2d::Text(ch));
+        }
+    }
+
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_CLOSE => {
@@ -171,6 +304,60 @@ mod imp {
             WM_QUIT => {
                 WINDOW_CLOSED.store(true, Ordering::SeqCst);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                push_window_event(hwnd, WindowEvent2d::Key {
+                    virtual_key: wparam.0 as u16,
+                    pressed: true,
+                    repeat: (lparam.0 & (1 << 30)) != 0,
+                });
+                LRESULT(0)
+            }
+            WM_KEYUP | WM_SYSKEYUP => {
+                push_window_event(hwnd, WindowEvent2d::Key {
+                    virtual_key: wparam.0 as u16,
+                    pressed: false,
+                    repeat: false,
+                });
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                push_text_char(hwnd, wparam.0 as u16);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = mouse_position(lparam);
+                push_window_event(hwnd, WindowEvent2d::MouseMove { x, y });
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                let button = match msg {
+                    WM_LBUTTONDOWN | WM_LBUTTONUP => MouseButton2d::Left,
+                    WM_RBUTTONDOWN | WM_RBUTTONUP => MouseButton2d::Right,
+                    _ => MouseButton2d::Middle,
+                };
+                let pressed = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+                let (x, y) = mouse_position(lparam);
+                push_window_event(hwnd, WindowEvent2d::MouseButton { button, pressed, x, y });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = high_word_signed(wparam.0 as isize) as f32 / 120.0;
+                push_window_event(hwnd, WindowEvent2d::Wheel { delta });
+                LRESULT(0)
+            }
+            WM_SETFOCUS => {
+                push_window_event(hwnd, WindowEvent2d::Focus { focused: true });
+                LRESULT(0)
+            }
+            WM_KILLFOCUS => {
+                WINDOW_STATES.with(|cell| {
+                    if let Some(state) = cell.borrow_mut().get_mut(&hwnd_key(hwnd)) {
+                        state.pending_high_surrogate = None;
+                    }
+                });
+                push_window_event(hwnd, WindowEvent2d::Focus { focused: false });
+                LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
@@ -215,6 +402,8 @@ mod imp {
         frame_upload: Option<ID3D12Resource>,
         frame_upload_bytes: usize,
         closed: bool,
+        cleaned_up: bool,
+        cursor_hidden: bool,
     }
 
     impl Window2d {
@@ -235,7 +424,7 @@ mod imp {
                     cbWndExtra: 0,
                     hInstance: hinstance,
                     hIcon: Default::default(),
-                    hCursor: Default::default(),
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                     hbrBackground: Default::default(),
                     lpszMenuName: PCWSTR::null(),
                     lpszClassName: PCWSTR(class_name.as_ptr()),
@@ -268,6 +457,9 @@ mod imp {
                     None,
                 )
                 .map_err(dx_err)?;
+                WINDOW_STATES.with(|cell| {
+                    cell.borrow_mut().insert(hwnd_key(hwnd), RawWindowState::default());
+                });
                 if config.visible {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                 } else {
@@ -385,6 +577,8 @@ mod imp {
                     frame_upload: None,
                     frame_upload_bytes: 0,
                     closed: false,
+                    cleaned_up: false,
+                    cursor_hidden: false,
                 })
             }
         }
@@ -426,6 +620,28 @@ mod imp {
                 self.closed = true;
             }
             !self.closed
+        }
+
+        /// Drains input events collected by the window procedure since the
+        /// previous call.
+        pub fn take_events(&mut self) -> Vec<WindowEvent2d> {
+            WINDOW_STATES.with(|cell| {
+                cell.borrow_mut()
+                    .get_mut(&hwnd_key(self.window.hwnd))
+                    .map(|state| state.events.drain(..).collect())
+                    .unwrap_or_default()
+            })
+        }
+
+        /// Shows or hides the operating-system cursor for this window.
+        pub fn set_cursor_visible(&mut self, visible: bool) {
+            if visible == !self.cursor_hidden {
+                return;
+            }
+            unsafe {
+                let _ = ShowCursor(visible);
+            }
+            self.cursor_hidden = !visible;
         }
 
         /// Present one complete frame.
@@ -759,12 +975,20 @@ mod imp {
         }
 
         fn close(&mut self) {
-            if self.closed {
+            if self.cleaned_up {
                 return;
             }
+            self.cleaned_up = true;
             self.closed = true;
             unsafe {
                 let _ = DestroyWindow(self.window.hwnd);
+                if self.cursor_hidden {
+                    let _ = ShowCursor(true);
+                    self.cursor_hidden = false;
+                }
+                WINDOW_STATES.with(|cell| {
+                    cell.borrow_mut().remove(&hwnd_key(self.window.hwnd));
+                });
                 if !self.fence_event.is_invalid() {
                     let _ = CloseHandle(self.fence_event);
                 }
@@ -1016,13 +1240,53 @@ float4 ps_main(PsIn i) : SV_Target {
             Ok((root, pso))
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn wnd_proc_collects_keyboard_text_mouse_and_focus_events() {
+            let config = PresentConfig2d {
+                title: "dx12-present-input-test".into(),
+                width: 64,
+                height: 48,
+                visible: false,
+            };
+            let mut window = Window2d::new(&config).expect("hidden presenter window");
+            let hwnd = window.window.hwnd;
+            let mouse_lparam = LPARAM(((34isize & 0xFFFF) << 16) | (12isize & 0xFFFF));
+            unsafe {
+                let _ = wnd_proc(hwnd, WM_KEYDOWN, WPARAM(0x41), LPARAM(0));
+                let _ = wnd_proc(hwnd, WM_CHAR, WPARAM(0x61), LPARAM(0));
+                let _ = wnd_proc(hwnd, WM_MOUSEMOVE, WPARAM(0), mouse_lparam);
+                let _ = wnd_proc(hwnd, WM_LBUTTONDOWN, WPARAM(0), mouse_lparam);
+                let _ = wnd_proc(hwnd, WM_MOUSEWHEEL, WPARAM(120usize << 16), LPARAM(0));
+                let _ = wnd_proc(hwnd, WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+            }
+            let events = window.take_events();
+            assert_eq!(events.len(), 6);
+            assert_eq!(
+                events[0],
+                WindowEvent2d::Key { virtual_key: 0x41, pressed: true, repeat: false }
+            );
+            assert_eq!(events[1], WindowEvent2d::Text('a'));
+            assert_eq!(events[2], WindowEvent2d::MouseMove { x: 12.0, y: 34.0 });
+            assert_eq!(
+                events[3],
+                WindowEvent2d::MouseButton { button: MouseButton2d::Left, pressed: true, x: 12.0, y: 34.0 }
+            );
+            assert_eq!(events[4], WindowEvent2d::Wheel { delta: 1.0 });
+            assert_eq!(events[5], WindowEvent2d::Focus { focused: false });
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use hardware_scheduler::{Error as SchedulerError, Result};
 
-    use super::{PresentConfig2d, PresentFrame2d};
+    use super::{PresentConfig2d, PresentFrame2d, WindowEvent2d};
 
     fn unsupported() -> SchedulerError {
         SchedulerError::Backend("dx12".into(), "DX12 window presenter requires Windows".into())
@@ -1051,6 +1315,14 @@ mod imp {
         pub fn pump_messages(&mut self) -> bool {
             false
         }
+
+        /// No events exist off Windows.
+        pub fn take_events(&mut self) -> Vec<WindowEvent2d> {
+            Vec::new()
+        }
+
+        /// Cursor control is a no-op off Windows.
+        pub fn set_cursor_visible(&mut self, _visible: bool) {}
 
         /// DX12 presentation is unavailable off Windows.
         pub fn present(&mut self, _frame: &PresentFrame2d<'_>) -> Result<()> {
