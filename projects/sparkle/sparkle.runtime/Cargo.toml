@@ -10,4 +10,6 @@ publish.workspace = true
 
 [dependencies]
 sparkle-ecs = { workspace = true }
+sparkle-input = { workspace = true }
+sparkle-renderer = { workspace = true }
 sparkle-types = { workspace = true }

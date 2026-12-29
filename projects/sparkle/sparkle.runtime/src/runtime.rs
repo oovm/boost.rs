@@ -232,6 +232,24 @@ pub struct FrameReport {
     pub drop_policy: DropPolicy,
 }
 
+impl Default for FrameReport {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            input_ns: 0,
+            requested_steps: 0,
+            planned_steps: 0,
+            committed_steps: 0,
+            max_substeps: 0,
+            clamped: false,
+            dropped_steps: 0,
+            remainder_ns: 0,
+            remainder_scaled: 0,
+            drop_policy: DropPolicy::DropExcessWholeSteps,
+        }
+    }
+}
+
 /// 相位推进结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Advance {

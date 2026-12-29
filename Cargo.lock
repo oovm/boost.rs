@@ -6108,6 +6108,8 @@ name = "sparkle-runtime"
 version = "0.1.0"
 dependencies = [
  "sparkle-ecs",
+ "sparkle-input",
+ "sparkle-renderer",
  "sparkle-types",
 ]
 
