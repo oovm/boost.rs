@@ -6094,6 +6094,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparkle-geometry"
+version = "0.1.0"
+dependencies = [
+ "sparkle-types",
+]
+
+[[package]]
 name = "sparkle-harness"
 version = "0.1.0"
 dependencies = [
@@ -6114,10 +6121,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparkle-renderer"
+version = "0.1.0"
+dependencies = [
+ "sparkle-geometry",
+ "sparkle-input",
+ "sparkle-texture",
+ "sparkle-types",
+]
+
+[[package]]
 name = "sparkle-runtime"
 version = "0.1.0"
 dependencies = [
  "sparkle-ecs",
+ "sparkle-types",
+]
+
+[[package]]
+name = "sparkle-texture"
+version = "0.1.0"
+dependencies = [
  "sparkle-types",
 ]
 

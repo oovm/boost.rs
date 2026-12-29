@@ -1,0 +1,12 @@
+[package]
+name = "sparkle-texture"
+description = "Sparkle GPU-friendly texture descriptions, upload packets, samplers, atlases and nine-slice geometry"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+sparkle-types = { workspace = true }
