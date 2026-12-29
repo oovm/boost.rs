@@ -14,6 +14,7 @@ mod particles;
 mod texture;
 mod texture_cache;
 mod ui_batch;
+mod window2d;
 
 pub use camera2d::Camera2d;
 pub use camera3d::Camera3d;
@@ -35,6 +36,7 @@ pub use sparkle_texture::{
 pub use texture::{TextureId, alloc_texture_id};
 pub use texture_cache::TextureCache;
 pub use ui_batch::UiRenderBatch;
+pub use window2d::WindowRenderer2d;
 
 /// 启动窗口配置（后端无关字段）。
 #[derive(Debug, Clone)]
