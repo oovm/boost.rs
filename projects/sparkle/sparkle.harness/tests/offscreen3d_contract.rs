@@ -124,3 +124,24 @@ fn offscreen3d_depth_buffer_decides_visible_instance_independent_of_submission_o
     }
     assert_eq!(mismatched, 0);
 }
+
+#[cfg(feature = "dx12")]
+#[test]
+fn offscreen3d_projection_uses_row_vector_translation_columns() {
+    let Ok(mut renderer) = sparkle_harness::Dx12Offscreen3dRenderer::new() else {
+        eprintln!("跳过：没有可用 DX12 适配器");
+        return;
+    };
+    // Row-vector projection: x' = 0.5*x + 0.25*w. The shader dots with one
+    // register per output component, so the upload must contain matrix columns.
+    let mut projection = identity();
+    projection[0][0] = 0.5;
+    projection[3][0] = 0.25;
+    let scene = Offscreen3dScene::new(64, 64, projection, clip_triangle(), vec![0, 1, 2], vec![identity()])
+        .expect("asymmetric projection scene");
+    let frame = renderer.render(&scene).expect("asymmetric projection GPU render");
+    assert_eq!(frame.object_id(40, 32), Some(1), "centre of shifted triangle must be visible");
+    assert_eq!(frame.object_id(40, 36), Some(1), "right side of shifted triangle must be visible");
+    assert_eq!(frame.object_id(26, 32), Some(0), "old row-major upload shifted the triangle left");
+    assert_eq!(frame.object_id(40, 46), Some(1), "bottom centre of shifted triangle must be visible");
+}

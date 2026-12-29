@@ -1911,9 +1911,6 @@ impl Dx12Backend {
                 }
             }
         }
-        let vp_host: Vec<u8> = view_projection.iter().flat_map(|row| row.iter()).flat_map(|value| value.to_le_bytes()).collect();
-        let _ = vp_host;
-
         unsafe {
             let upload_of = |backend: &Dx12Backend, bytes: &[u8]| -> Result<ID3D12Resource> {
                 let resource = backend.create_buffer(
@@ -2163,16 +2160,17 @@ impl Dx12Backend {
             };
             list.IASetIndexBuffer(Some(&index_view));
 
+            // scene.hlsl dots the clip-space point with each VIEW_PROJECTION register,
+            // so upload one matrix column per register, matching the row-vector input.
+            let flat = scene_projection_constants(view_projection);
             if let (Some(heap), Some(buffer)) = (&query_heap, &timestamp_buffer) {
                 list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-                let flat: Vec<f32> = view_projection.iter().flat_map(|row| row.iter().copied()).collect();
                 list.SetGraphicsRoot32BitConstants(0, 16, flat.as_ptr().cast(), 0);
                 list.DrawIndexedInstanced(indices.len() as u32, instances.len() as u32, 0, 0, 0);
                 list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
                 list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, buffer, 0);
             }
             else {
-                let flat: Vec<f32> = view_projection.iter().flat_map(|row| row.iter().copied()).collect();
                 list.SetGraphicsRoot32BitConstants(0, 16, flat.as_ptr().cast(), 0);
                 list.DrawIndexedInstanced(indices.len() as u32, instances.len() as u32, 0, 0, 0);
             }
@@ -2930,6 +2928,39 @@ unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D1
     }
 }
 
+fn scene_projection_constants(matrix: [[f32; 4]; 4]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for column in 0..4 {
+        for row in 0..4 {
+            out[column * 4 + row] = matrix[row][column];
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod scene_projection_tests {
+    use super::scene_projection_constants;
+
+    #[test]
+    fn projection_constants_are_columns_for_the_dot_shader() {
+        let m = [
+            [1.0, 2.0, 3.0, 4.0],
+            [5.0, 6.0, 7.0, 8.0],
+            [9.0, 10.0, 11.0, 12.0],
+            [13.0, 14.0, 15.0, 16.0],
+        ];
+        let c = scene_projection_constants(m);
+        assert_eq!(c, [1.0, 5.0, 9.0, 13.0, 2.0, 6.0, 10.0, 14.0, 3.0, 7.0, 11.0, 15.0, 4.0, 8.0, 12.0, 16.0]);
+        let world = [0.5, -1.0, 2.0, 1.0];
+        for i in 0..4 {
+            let actual = (0..4).map(|j| world[j] * c[i * 4 + j]).sum::<f32>();
+            let expected = (0..4).map(|j| world[j] * m[j][i]).sum::<f32>();
+            assert!((actual - expected).abs() < 1e-6, "component {i}: {actual} vs {expected}");
+        }
+    }
+}
+
 fn scene_instance_bytes(instance: &ResidentInstance, rgba: [f32; 4], out: &mut Vec<u8>) {
     for column in 0..4 {
         for row in instance.transform {
@@ -3256,7 +3287,7 @@ impl ResidentScene {
             list.SetPipelineState(&gpu.pso);
             list.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            let vp: Vec<f32> = view.desc.view_projection.iter().flat_map(|row| row.iter().copied()).collect();
+            let vp = scene_projection_constants(view.desc.view_projection);
             list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
 
             for (key, batch) in &view.groups {
