@@ -602,6 +602,7 @@ members = [
     "projects/searcher/searcher.types",
     "projects/sparkle/sparkle.ecs",
     "projects/sparkle/sparkle.harness",
+    "projects/sparkle/sparkle.input",
     "projects/sparkle/sparkle.ra3",
     "projects/sparkle/sparkle.runtime",
     "projects/sparkle/sparkle.types",
@@ -985,6 +986,7 @@ searcher-types = { path = "projects/searcher/searcher.types" }
 
 sparkle-ecs = { path = "projects/sparkle/sparkle.ecs" }
 sparkle-harness = { path = "projects/sparkle/sparkle.harness" }
+sparkle-input = { path = "projects/sparkle/sparkle.input" }
 sparkle-ra3 = { path = "projects/sparkle/sparkle.ra3" }
 sparkle-runtime = { path = "projects/sparkle/sparkle.runtime" }
 sparkle-types = { path = "projects/sparkle/sparkle.types" }
