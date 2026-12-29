@@ -581,3 +581,72 @@ fn dx12_scene3d_lightmap_texture_modulates_rgb_per_pixel() {
     assert_eq!(left[3], 255, "lightmap alpha must not cut out fragments");
     assert_eq!(right[3], 255, "lightmap alpha must not cut out fragments");
 }
+
+#[cfg(all(feature = "dx12", windows))]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        title: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: *mut core::ffi::c_void,
+        menu: *mut core::ffi::c_void,
+        instance: *mut core::ffi::c_void,
+        param: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    fn DestroyWindow(hwnd: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(all(feature = "dx12", windows))]
+#[test]
+fn dx12_scene3d_present_scene_skips_full_readback() {
+    let mut renderer = match Dx12Scene3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(OffscreenError::NoAdapter(reason)) => {
+            eprintln!("skip dx12 scene3d present contract: no adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("unexpected renderer init error: {error}"),
+    };
+    let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "sparkle-present-contract".encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            0x00CF_0000,
+            0,
+            0,
+            64,
+            48,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(!hwnd.is_null(), "hidden test window must be created");
+    renderer.attach_swapchain(hwnd as isize, 64, 48).expect("attach hidden swapchain");
+    let scene = scene_for_frame(1);
+    let first = renderer.present_scene(&scene).expect("first presented frame");
+    assert_eq!((first.width, first.height), (64, 48));
+    assert!(first.draw_calls > 0 && first.triangles > 0, "scene must submit draws");
+    assert_eq!(first.readback_seq, 0, "present path must not read back");
+    assert_eq!(renderer.readback_count(), 0);
+    let second = renderer.present_scene(&scene).expect("second presented frame");
+    assert_eq!(second.submit_seq, first.submit_seq + 1);
+    assert_eq!(second.readback_seq, 0);
+    assert_eq!(renderer.readback_count(), 0, "repeated presentation stays readback-free");
+    let frame = renderer.render(&scene).expect("explicit capture after present");
+    assert!(frame.readback_seq >= 1);
+    assert_eq!(renderer.readback_count(), 1, "only explicit render increments readback");
+    unsafe {
+        DestroyWindow(hwnd);
+    }
+}

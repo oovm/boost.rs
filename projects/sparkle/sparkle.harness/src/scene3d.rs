@@ -519,19 +519,37 @@ impl Dx12Scene3dRenderer {
     pub fn has_swapchain(&self) -> bool {
         self.swapchain.is_some()
     }
-}
 
-#[cfg(feature = "dx12")]
-impl Scene3dRenderer for Dx12Scene3dRenderer {
-    fn backend_name(&self) -> &'static str {
-        "hardware-backend-dx12"
+    /// 截至目前的整帧颜色/对象 ID/深度读回次数。
+    pub fn readback_count(&self) -> u64 {
+        self.readbacks
     }
 
-    fn device_identity(&self) -> &str {
-        &self.device
+    /// 构建常驻场景、渲染一帧并在已挂接交换链上呈现；不执行整帧 CPU 读回。
+    #[cfg(windows)]
+    pub fn present_scene(&mut self, scene: &Scene3d) -> Result<Scene3dPresented, OffscreenError> {
+        if self.swapchain.is_none() {
+            return Err(OffscreenError::Device("present_scene requires attach_swapchain".into()));
+        }
+        let (resident, submit_seq, stats) = self.render_resident(scene)?;
+        drop(resident);
+        Ok(Scene3dPresented {
+            width: scene.view.width,
+            height: scene.view.height,
+            submit_seq,
+            readback_seq: self.readbacks,
+            draw_calls: stats.draw_calls,
+            instances: stats.instances,
+            triangles: stats.triangles,
+        })
     }
 
-    fn render(&mut self, scene: &Scene3d) -> Result<Scene3dFrame, OffscreenError> {
+    /// Converts the public scene contract into a resident GPU scene, renders it
+    /// once and presents it when a swap chain is attached.
+    fn render_resident(
+        &mut self,
+        scene: &Scene3d,
+    ) -> Result<(hardware_backend_dx12::ResidentScene, u64, hardware_backend_dx12::ViewFrameStats), OffscreenError> {
         use hardware_backend_dx12::{
             ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneTexture, ViewVisibility,
         };
@@ -605,7 +623,42 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
         if let Some(swapchain) = self.swapchain.as_mut() {
             resident.present(view_id, swapchain).map_err(|error| OffscreenError::Device(error.to_string()))?;
         }
-        let evidence = resident.read_evidence(view_id).map_err(|error| OffscreenError::Readback(error.to_string()))?;
+        Ok((resident, submit_seq, stats))
+    }
+}
+
+/// 原生交换链呈现一帧的统计；不包含任何整帧 CPU 读回像素。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene3dPresented {
+    /// 目标宽度。
+    pub width: u32,
+    /// 目标高度。
+    pub height: u32,
+    /// GPU 提交序号。
+    pub submit_seq: u64,
+    /// 当前整帧读回序号；呈现路径不递增它。
+    pub readback_seq: u64,
+    /// 绘制调用数。
+    pub draw_calls: u32,
+    /// 可见实例数。
+    pub instances: u32,
+    /// 三角形数。
+    pub triangles: u32,
+}
+
+#[cfg(feature = "dx12")]
+impl Scene3dRenderer for Dx12Scene3dRenderer {
+    fn backend_name(&self) -> &'static str {
+        "hardware-backend-dx12"
+    }
+
+    fn device_identity(&self) -> &str {
+        &self.device
+    }
+
+    fn render(&mut self, scene: &Scene3d) -> Result<Scene3dFrame, OffscreenError> {
+        let (mut resident, submit_seq, stats) = self.render_resident(scene)?;
+        let evidence = resident.read_evidence("scene3d").map_err(|error| OffscreenError::Readback(error.to_string()))?;
         if evidence.width != scene.view.width || evidence.height != scene.view.height {
             let expected = scene.view.width as usize * scene.view.height as usize * 4;
             return Err(OffscreenError::SizeMismatch { expected, actual: evidence.color.len() });
