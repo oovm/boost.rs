@@ -1,0 +1,15 @@
+[package]
+name = "sparkle-renderer"
+description = "Sparkle renderer abstraction: 2D/3D draw lists, cameras, culling, frame context and host contracts"
+readme = "readme.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+sparkle-geometry = { workspace = true }
+sparkle-input = { workspace = true }
+sparkle-texture = { workspace = true }
+sparkle-types = { workspace = true }
