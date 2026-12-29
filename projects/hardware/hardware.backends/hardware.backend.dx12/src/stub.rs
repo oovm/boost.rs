@@ -36,13 +36,7 @@ impl Dx12Backend {
     /// No adapter exists off Windows; report an empty software placeholder.
     pub fn adapter_info(&self) -> &AdapterInfo {
         static INFO: std::sync::OnceLock<AdapterInfo> = std::sync::OnceLock::new();
-        INFO.get_or_init(|| AdapterInfo {
-            name: String::new(),
-            vendor_id: 0,
-            device_id: 0,
-            dedicated_memory: 0,
-            software: true,
-        })
+        INFO.get_or_init(|| AdapterInfo { name: String::new(), vendor_id: 0, device_id: 0, dedicated_memory: 0, software: true })
     }
 
     /// No device exists off Windows, so there is no removed-device verdict.
@@ -215,6 +209,10 @@ impl ResidentScene {
     }
     /// Colour readback fails without a device.
     pub fn read_color(&mut self, _view_id: &str) -> Result<(u32, u32, Vec<u8>)> {
+        Err(unsupported())
+    }
+    /// Combined colour/id/depth readback fails without a device.
+    pub fn read_evidence(&mut self, _view_id: &str) -> Result<crate::ResidentEvidence> {
         Err(unsupported())
     }
     /// Region colour readback fails without a device.

@@ -64,29 +64,19 @@ impl Offscreen3dScene {
         }
         self.pixel_count()?;
         if self.vertices.is_empty() || self.indices.is_empty() || self.instances.is_empty() {
-            return Err(OffscreenError::InvalidScene(
-                "3d scene needs vertices, indices and at least one instance".to_string(),
-            ));
+            return Err(OffscreenError::InvalidScene("3d scene needs vertices, indices and at least one instance".to_string()));
         }
         if self.indices.len() % 3 != 0 {
-            return Err(OffscreenError::InvalidScene(format!(
-                "index count must be a multiple of 3, got {}",
-                self.indices.len()
-            )));
+            return Err(OffscreenError::InvalidScene(format!("index count must be a multiple of 3, got {}", self.indices.len())));
         }
         if let Some(index) = self.indices.iter().find(|index| **index as usize >= self.vertices.len()) {
-            return Err(OffscreenError::InvalidScene(format!(
-                "index {index} is outside {} vertices",
-                self.vertices.len()
-            )));
+            return Err(OffscreenError::InvalidScene(format!("index {index} is outside {} vertices", self.vertices.len())));
         }
         if self.vertices.iter().any(|vertex| {
             vertex.position.iter().any(|value| !value.is_finite())
                 || vertex.color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
         }) {
-            return Err(OffscreenError::InvalidScene(
-                "vertices must contain finite positions and RGBA values in 0..=1".to_string(),
-            ));
+            return Err(OffscreenError::InvalidScene("vertices must contain finite positions and RGBA values in 0..=1".to_string()));
         }
         if has_non_finite_matrix(&self.view_projection) {
             return Err(OffscreenError::InvalidScene("view_projection contains non-finite values".to_string()));
@@ -104,11 +94,7 @@ impl Offscreen3dScene {
             .checked_mul(self.height)
             .and_then(|count| usize::try_from(count).ok())
             .ok_or_else(|| OffscreenError::InvalidScene("target size overflow".to_string()))?;
-        if pixels
-            .checked_mul(4)
-            .and_then(|bytes| bytes.checked_mul(std::mem::size_of::<u32>()))
-            .is_none()
-        {
+        if pixels.checked_mul(4).and_then(|bytes| bytes.checked_mul(std::mem::size_of::<u32>())).is_none() {
             return Err(OffscreenError::InvalidScene("target byte size overflow".to_string()));
         }
         Ok(pixels)
@@ -116,9 +102,7 @@ impl Offscreen3dScene {
 
     /// 期望的颜色目标字节数。
     pub fn expected_color_bytes(&self) -> Result<usize, OffscreenError> {
-        self.pixel_count()?
-            .checked_mul(4)
-            .ok_or_else(|| OffscreenError::InvalidScene("colour target size overflow".to_string()))
+        self.pixel_count()?.checked_mul(4).ok_or_else(|| OffscreenError::InvalidScene("colour target size overflow".to_string()))
     }
 
     /// 期望的对象 ID 目标元素数。
@@ -127,7 +111,7 @@ impl Offscreen3dScene {
     }
 }
 
-/// 一次三维离屏实际读回：颜色与深度测试后的对象 ID。
+/// 一次三维离屏实际读回：颜色、对象 ID 与深度。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offscreen3dFrame {
     /// 目标宽度。
@@ -138,6 +122,8 @@ pub struct Offscreen3dFrame {
     pub color: Vec<u8>,
     /// `R32_UINT` 对象 ID 目标，紧致行主序，长度 `width * height`；`0` 为清屏。
     pub object_ids: Vec<u32>,
+    /// `D32_FLOAT` 深度目标，紧致行主序，长度 `width * height`；`1.0` 为清屏/远平面。
+    pub depth: Vec<f32>,
     /// 该次绘制实际发出的绘制调用数。
     pub draw_calls: u32,
     /// 实例数。
@@ -162,27 +148,27 @@ impl Offscreen3dFrame {
         if x >= self.width || y >= self.height {
             return None;
         }
-        self.object_ids
-            .get((y as usize) * (self.width as usize) + x as usize)
-            .copied()
+        self.object_ids.get((y as usize) * (self.width as usize) + x as usize).copied()
+    }
+
+    /// 读取指定像素的原始深度值；越界返回 `None`，`1.0` 表示清屏/远平面。
+    pub fn depth_at(&self, x: u32, y: u32) -> Option<f32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.depth.get((y as usize) * (self.width as usize) + x as usize).copied()
     }
 
     /// 读取指定像素的可见实例下标；背景或越界返回 `None`。
     pub fn pick_instance(&self, x: u32, y: u32) -> Option<usize> {
-        self.object_id(x, y)
-            .filter(|id| *id > 0)
-            .map(|id| (id - 1) as usize)
+        self.object_id(x, y).filter(|id| *id > 0).map(|id| (id - 1) as usize)
     }
 
     /// 颜色与对象 ID 目标中不透明像素的并集计数。
     ///
     /// 正常绘制中颜色 alpha 与 ID 覆盖应一致；返回两者计数可让测试直接断言契约。
     pub fn coverage_counts(&self) -> (usize, usize) {
-        let opaque = self
-            .color
-            .chunks_exact(4)
-            .filter(|pixel| pixel.get(3).copied().unwrap_or(0) != 0)
-            .count();
+        let opaque = self.color.chunks_exact(4).filter(|pixel| pixel.get(3).copied().unwrap_or(0) != 0).count();
         let identified = self.object_ids.iter().filter(|id| **id != 0).count();
         (opaque, identified)
     }
@@ -214,14 +200,11 @@ impl Dx12Offscreen3dRenderer {
         &self.device
     }
 
-    /// 离屏渲染一帧并同步读回颜色与对象 ID；不创建窗口或交换链。
+    /// 离屏渲染一帧并同步读回颜色、对象 ID 与深度；不创建窗口或交换链。
     pub fn render(&mut self, scene: &Offscreen3dScene) -> Result<Offscreen3dFrame, OffscreenError> {
         scene.validate()?;
-        let vertices: Vec<hardware_backend_dx12::Vertex3d> = scene
-            .vertices
-            .iter()
-            .map(|vertex| hardware_backend_dx12::Vertex3d { position: vertex.position, color: vertex.color })
-            .collect();
+        let vertices: Vec<hardware_backend_dx12::Vertex3d> =
+            scene.vertices.iter().map(|vertex| hardware_backend_dx12::Vertex3d { position: vertex.position, color: vertex.color }).collect();
         let request = hardware_backend_dx12::Probe3dRequest {
             width: scene.width,
             height: scene.height,
@@ -237,9 +220,12 @@ impl Dx12Offscreen3dRenderer {
         }
         let expected_ids = scene.expected_id_count()?;
         if frame.ids.len() != expected_ids {
+            return Err(OffscreenError::FrameRejected(format!("id target length mismatch: expected {expected_ids}, got {}", frame.ids.len())));
+        }
+        if frame.depth.len() != expected_ids {
             return Err(OffscreenError::FrameRejected(format!(
-                "id target length mismatch: expected {expected_ids}, got {}",
-                frame.ids.len()
+                "depth target length mismatch: expected {expected_ids}, got {}",
+                frame.depth.len()
             )));
         }
         Ok(Offscreen3dFrame {
@@ -247,6 +233,7 @@ impl Dx12Offscreen3dRenderer {
             height: scene.height,
             color: frame.color,
             object_ids: frame.ids,
+            depth: frame.depth,
             draw_calls: frame.draw_calls,
             instances: frame.instances,
             triangles: frame.triangles,

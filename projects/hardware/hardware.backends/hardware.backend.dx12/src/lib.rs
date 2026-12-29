@@ -68,6 +68,8 @@ pub struct Probe3dFrame {
     pub color: Vec<u8>,
     /// `R32_UINT` id target, `width * height` values; `0` = cleared, `n` = use `n - 1`.
     pub ids: Vec<u32>,
+    /// `D32_FLOAT` depth target, `width * height` values in `0..=1`; `1.0` = cleared/far.
+    pub depth: Vec<f32>,
     /// Small colour region read back on its own (async small readback path).
     pub region_color: Vec<u8>,
     /// Region rectangle `(x, y, width, height)` of `region_color`.
@@ -206,6 +208,23 @@ pub struct ResidentInstance {
     pub material: u64,
     /// World matrix, row-vector convention (translation in row 3), like the probe.
     pub transform: [[f32; 4]; 4],
+}
+
+/// One coherent full-target readback of a resident scene view: colour, object
+/// id and depth are copied in a single command list before the fence wait, so
+/// all three targets describe the same rendered frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResidentEvidence {
+    /// View width in pixels.
+    pub width: u32,
+    /// View height in pixels.
+    pub height: u32,
+    /// RGBA8 colour target, row-major from the top-left, `width * height * 4` bytes.
+    pub color: Vec<u8>,
+    /// `R32_UINT` object id target, `width * height` values; `0` = cleared.
+    pub object_ids: Vec<u32>,
+    /// `D32_FLOAT` depth target, `width * height` values in `0..=1`; `1.0` = far.
+    pub depth: Vec<f32>,
 }
 
 /// One observation target of a resident scene.

@@ -5,13 +5,18 @@
 //! `hardware-backend-dx12` 的 `ResidentScene`（几何/材质/实例/视图），走原有
 //! 渲染、批处理、深度测试与颜色读回链路，不另建顶点直绘旁路。
 
-use std::fmt;
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use sparkle_runtime::{Advance, RuntimeError};
 
-use crate::driver::HeadlessDriver;
-use crate::scenario::{FramePlan, HarnessError, Need, Scenario, TestMode};
+use crate::{
+    driver::HeadlessDriver,
+    observe::AuthoritativeSnapshot,
+    scenario::{FramePlan, HarnessError, Need, Scenario, TestMode},
+};
 
 /// 离屏场景中的一个纯色四边形，使用像素坐标（左上原点）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,9 +326,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         }
         resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
         if scene.clear_color != [0.0, 0.0, 0.0, 0.0] {
-            resident
-                .set_view_clear_color(&view.id, scene.clear_color)
-                .map_err(|error| OffscreenError::Device(error.to_string()))?;
+            resident.set_view_clear_color(&view.id, scene.clear_color).map_err(|error| OffscreenError::Device(error.to_string()))?;
         }
         resident.set_visibility(&view.id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
         resident.render(&view.id).map_err(|error| OffscreenError::Device(error.to_string()))?;
@@ -338,7 +341,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
 }
 
 /// 一帧离屏捕获记录。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OffscreenRecord {
     /// 视觉帧号（1 起始，等于已完成帧数）。
     pub frame: u64,
@@ -360,6 +363,8 @@ pub struct OffscreenRecord {
     pub visible_pixels: usize,
     /// 不透明纯黑像素数（用于识别意外黑图）。
     pub opaque_black_pixels: usize,
+    /// 与该帧截图绑定的权威世界状态快照；渲染前后摘要必须一致。
+    pub authority: AuthoritativeSnapshot,
     /// 若请求了 PNG 输出，对应路径。
     pub png_path: Option<PathBuf>,
 }
@@ -376,7 +381,7 @@ pub enum OffscreenStatus {
 }
 
 /// 一次离屏场景运行结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OffscreenRun {
     /// 最终状态。
     pub status: OffscreenStatus,
@@ -515,7 +520,18 @@ fn capture_frame(
         .map_err(|error| format!("frame {frame}: offscreen scene failed: {error}"))?
         .ok_or_else(|| format!("frame {frame}: scenario returned no offscreen scene"))?;
     scene.validate().map_err(|error| format!("frame {frame}: {error}"))?;
+    if driver.inspectors().names().is_empty() {
+        return Err(format!("frame {frame}: rejected capture without authoritative probe fields"));
+    }
+    let authority = AuthoritativeSnapshot::capture(frame, driver.runtime().counters().steps_committed, driver.snapshot_fields());
     let rendered = renderer.render(&scene).map_err(|error| format!("frame {frame}: {error}"))?;
+    let authority_after = AuthoritativeSnapshot::capture(frame, driver.runtime().counters().steps_committed, driver.snapshot_fields());
+    if authority_after.digest != authority.digest
+        || authority_after.frame != authority.frame
+        || authority_after.committed_step != authority.committed_step
+    {
+        return Err(format!("frame {frame}: rejected capture: authoritative state changed during rendering"));
+    }
     if rendered.width != scene.width || rendered.height != scene.height {
         return Err(format!(
             "frame {frame}: rejected size mismatch: readback {}x{}, scene {}x{}",
@@ -524,10 +540,7 @@ fn capture_frame(
     }
     let expected_device = renderer.device_identity();
     if expected_device.is_empty() || rendered.device.is_empty() || rendered.device != expected_device {
-        return Err(format!(
-            "frame {frame}: rejected device identity: frame `{}`, renderer `{}`",
-            rendered.device, expected_device
-        ));
+        return Err(format!("frame {frame}: rejected device identity: frame `{}`, renderer `{}`", rendered.device, expected_device));
     }
     if rendered.submit_seq == 0 || rendered.readback_seq != rendered.submit_seq {
         return Err(format!(
@@ -536,23 +549,16 @@ fn capture_frame(
         ));
     }
     if *last_readback > 0 && rendered.submit_seq != *last_readback + 1 {
-        return Err(format!(
-            "frame {frame}: rejected stale frame: submit_seq {} after readback {}",
-            rendered.submit_seq, *last_readback
-        ));
+        return Err(format!("frame {frame}: rejected stale frame: submit_seq {} after readback {}", rendered.submit_seq, *last_readback));
     }
     let total_pixels = (rendered.width as usize) * (rendered.height as usize);
     let visible_pixels = rendered.visible_pixel_count();
     let opaque_black_pixels = rendered.opaque_black_pixel_count();
     if visible_pixels == 0 {
-        return Err(format!(
-            "frame {frame}: rejected blank frame: all {total_pixels} pixels are transparent"
-        ));
+        return Err(format!("frame {frame}: rejected blank frame: all {total_pixels} pixels are transparent"));
     }
     if opaque_black_pixels == total_pixels {
-        return Err(format!(
-            "frame {frame}: rejected blank frame: all {total_pixels} pixels are opaque black"
-        ));
+        return Err(format!("frame {frame}: rejected blank frame: all {total_pixels} pixels are opaque black"));
     }
     *last_readback = rendered.readback_seq;
     let png_path = if let Some(dir) = png_dir {
@@ -565,7 +571,7 @@ fn capture_frame(
     };
     Ok(OffscreenRecord {
         frame,
-        committed_step: driver.runtime().counters().steps_committed,
+        committed_step: authority.committed_step,
         device: rendered.device.clone(),
         submit_seq: rendered.submit_seq,
         readback_seq: rendered.readback_seq,
@@ -574,6 +580,7 @@ fn capture_frame(
         digest: rendered.digest(),
         visible_pixels,
         opaque_black_pixels,
+        authority,
         png_path,
     })
 }

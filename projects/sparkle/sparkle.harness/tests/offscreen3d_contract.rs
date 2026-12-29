@@ -63,8 +63,8 @@ fn offscreen3d_depth_buffer_decides_visible_instance_independent_of_submission_o
     // 近实例 z=0.2，远实例 z=0.8；同一三角形在屏幕完全重叠。
     let near_first = Offscreen3dScene::new(64, 64, identity(), vertices.clone(), indices.clone(), vec![translated_z(0.2), translated_z(0.8)])
         .expect("near-first scene");
-    let far_first = Offscreen3dScene::new(64, 64, identity(), vertices, indices, vec![translated_z(0.8), translated_z(0.2)])
-        .expect("far-first scene");
+    let far_first =
+        Offscreen3dScene::new(64, 64, identity(), vertices, indices, vec![translated_z(0.8), translated_z(0.2)]).expect("far-first scene");
 
     let first = renderer.render(&near_first).expect("near-first GPU render");
     let second = renderer.render(&far_first).expect("far-first GPU render");
@@ -75,6 +75,7 @@ fn offscreen3d_depth_buffer_decides_visible_instance_independent_of_submission_o
     assert_eq!(first.triangles, 1);
     assert_eq!(first.color.len(), 64 * 64 * 4);
     assert_eq!(first.object_ids.len(), 64 * 64);
+    assert_eq!(first.depth.len(), 64 * 64, "depth target must be read back");
 
     let (opaque_a, ids_a) = first.coverage_counts();
     let (opaque_b, ids_b) = second.coverage_counts();
@@ -91,6 +92,12 @@ fn offscreen3d_depth_buffer_decides_visible_instance_independent_of_submission_o
     assert_eq!(second.pick_instance(32, 24), Some(1));
     assert_eq!(first.pixel(32, 24).expect("centre pixel")[3], 255);
     assert_eq!(second.pixel(32, 24).expect("centre pixel")[3], 255);
+    let depth_first = first.depth_at(32, 24).expect("centre depth");
+    let depth_second = second.depth_at(32, 24).expect("centre depth");
+    assert!((depth_first - 0.2).abs() < 1e-4, "near depth expected ~0.2, got {depth_first}");
+    assert!((depth_second - 0.2).abs() < 1e-4, "far-first order must still keep near depth, got {depth_second}");
+    assert_eq!(first.depth_at(0, 0), Some(1.0), "cleared corner depth must be far plane");
+    assert_eq!(second.depth_at(0, 0), Some(1.0), "cleared corner depth must be far plane");
 
     // 角落没有任何几何，必须是清屏透明与 id=0。
     assert_eq!(first.object_id(0, 0), Some(0));

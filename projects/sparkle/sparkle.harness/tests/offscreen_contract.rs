@@ -3,12 +3,12 @@
 mod common;
 
 use common::*;
+#[cfg(feature = "dx12")]
+use sparkle_harness::Dx12OffscreenRenderer;
 use sparkle_harness::{
     Capabilities, CliCommand, CliContext, FramePlan, HarnessError, OffscreenError, OffscreenFrame, OffscreenQuad, OffscreenRenderer,
     OffscreenScene, OffscreenStatus, Scenario, ScenarioResolver, ScenarioSpec, TestMode, execute_cli, run_offscreen_scenario,
 };
-#[cfg(feature = "dx12")]
-use sparkle_harness::Dx12OffscreenRenderer;
 use sparkle_runtime::Runtime;
 
 fn quad(x0: f32, y0: f32, x1: f32, y1: f32, color: [f32; 4]) -> OffscreenQuad {
@@ -148,18 +148,9 @@ fn frame_and_scene_validation_rejects_bad_inputs() {
         OffscreenScene::new(0, 10, [0.0; 4], vec![quad(0.0, 0.0, 1.0, 1.0, [1.0; 4])]),
         Err(OffscreenError::InvalidSize { width: 0, height: 10 })
     );
-    assert!(matches!(
-        OffscreenScene::new(4, 4, [0.0; 4], Vec::new()),
-        Err(OffscreenError::InvalidScene(_))
-    ));
-    assert!(matches!(
-        OffscreenScene::new(4, 4, [0.0; 4], vec![quad(0.0, 0.0, f32::NAN, 1.0, [1.0; 4])]),
-        Err(OffscreenError::InvalidScene(_))
-    ));
-    assert!(matches!(
-        OffscreenFrame::new(2, 2, vec![0; 4]),
-        Err(OffscreenError::SizeMismatch { expected: 16, actual: 4 })
-    ));
+    assert!(matches!(OffscreenScene::new(4, 4, [0.0; 4], Vec::new()), Err(OffscreenError::InvalidScene(_))));
+    assert!(matches!(OffscreenScene::new(4, 4, [0.0; 4], vec![quad(0.0, 0.0, f32::NAN, 1.0, [1.0; 4])]), Err(OffscreenError::InvalidScene(_))));
+    assert!(matches!(OffscreenFrame::new(2, 2, vec![0; 4]), Err(OffscreenError::SizeMismatch { expected: 16, actual: 4 })));
     assert!(!TestMode::Offscreen.needs_window());
 }
 
@@ -194,6 +185,33 @@ fn missing_scene_fails_run_instead_of_passing() {
     assert!(matches!(run.status, OffscreenStatus::Failed(ref message) if message.contains("no offscreen scene")), "{:?}", run.status);
 }
 
+#[test]
+fn offscreen_capture_requires_authoritative_probes() {
+    struct ProbeLess(ScenarioSpec);
+    impl Scenario for ProbeLess {
+        fn spec(&self) -> &ScenarioSpec {
+            &self.0
+        }
+        fn build(&self) -> Result<Runtime, HarnessError> {
+            counter_runtime(60, 8)
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities { offscreen: true, ..Capabilities::default() }
+        }
+        fn offscreen_scene(&self, _frame: u64) -> Result<Option<OffscreenScene>, HarnessError> {
+            OffscreenScene::new(16, 16, [0.0; 4], vec![quad(0.0, 0.0, 8.0, 16.0, [1.0, 0.0, 0.0, 1.0])])
+                .map(Some)
+                .map_err(|error| HarnessError::Scenario(error.to_string()))
+        }
+    }
+    let mut spec = ScenarioSpec::new("counter", "probe-less-offscreen", TestMode::Offscreen);
+    spec.plan = FramePlan::Steps(1);
+    let mut renderer = SyntheticRenderer::new(16, 16, [255, 0, 0, 255], true);
+    let run = run_offscreen_scenario(&ProbeLess(spec), &mut renderer, None).expect("run result");
+    assert!(matches!(run.status, OffscreenStatus::Failed(ref message) if message.contains("authoritative probe fields")), "{:?}", run.status);
+    assert!(run.frames.is_empty());
+}
+
 #[cfg(feature = "dx12")]
 #[test]
 fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
@@ -218,6 +236,7 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
     assert_eq!(run.committed_steps, 2);
     assert!(!run.device.is_empty(), "device identity must be reported");
     assert_ne!(run.frames[0].digest, run.frames[1].digest, "second frame must not reuse first frame pixels");
+    assert_ne!(run.frames[0].authority.digest, run.frames[1].authority.digest);
     for (index, record) in run.frames.iter().enumerate() {
         assert_eq!(record.frame, index as u64 + 1);
         assert_eq!(record.committed_step, index as u64 + 1);
@@ -226,6 +245,10 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
         assert_eq!(record.readback_seq, index as u64 + 1);
         assert_eq!((record.width, record.height), (127, 73));
         assert!(record.visible_pixels > 0);
+        assert_eq!(record.authority.frame, index as u64 + 1);
+        assert_eq!(record.authority.committed_step, index as u64 + 1);
+        assert_eq!(record.authority.fields.get("held_steps"), Some(&sparkle_harness::ProbeValue::Int(0)));
+        assert!(record.authority.fields.contains_key("pressed_edges"));
         let path = record.png_path.clone().expect("png path");
         assert_eq!(path, dir.join(format!("frame-{:04}.png", index + 1)));
         let bytes = std::fs::read(&path).expect("png exists");
