@@ -294,6 +294,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
             uvs: Vec::new(),
             colors: Vec::new(),
+            lightmap_uvs: Vec::new(),
             indices: vec![0, 1, 2, 3, 4, 5],
         }];
         let count = scene.quads.len();
@@ -311,7 +312,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             let ty = 1.0 - (quad.min[1] + quad.max[1]) / h;
             // Later draw-list quads sit closer to the camera (D3D LESS depth).
             let z = if count <= 1 { 0.5 } else { 0.9 - 0.8 * (index as f32 / (count - 1) as f32) };
-            materials.push(SceneMaterial { id: material, rgba: quad.color, texture: None, alpha_cutoff: None });
+            materials.push(SceneMaterial { id: material, rgba: quad.color, texture: None, lightmap: None, alpha_cutoff: None });
             instances.push(ResidentInstance {
                 object,
                 geometry: 1,

@@ -28,11 +28,11 @@ fn triangle_positions() -> Vec<[f32; 3]> {
 fn scene_for_frame(frame: u64) -> Scene3d {
     let (near_object, near_material, near_z) = if frame == 1 { (3, 1, 0.2) } else { (5, 3, 0.15) };
     let view = Scene3dView { width: 64, height: 48, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
-    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), colors: Vec::new(), indices: vec![0, 1, 2] }];
+    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), colors: Vec::new(), lightmap_uvs: Vec::new(), indices: vec![0, 1, 2] }];
     let materials = vec![
-        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
-        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
-        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
     ];
     let instances = vec![
         Scene3dInstance { object_id: near_object, geometry: 1, material: near_material, transform: translated_z(near_z), visible: true },
@@ -489,12 +489,14 @@ fn dx12_scene3d_textured_material_and_alpha_cutoff_reach_harness_readback() {
         positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         colors: Vec::new(),
+        lightmap_uvs: Vec::new(),
         indices: vec![0, 1, 2, 3, 4, 5],
     }];
     let materials = vec![Scene3dMaterial {
         id: 1,
         rgba: [1.0, 1.0, 1.0, 1.0],
         texture: Some(Scene3dTexture { width: 4, height: 4, rgba }),
+        lightmap: None,
         alpha_cutoff: Some(0.5),
     }];
     let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
@@ -526,9 +528,10 @@ fn dx12_scene3d_per_vertex_colors_interpolate_across_triangle() {
         positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
         uvs: Vec::new(),
         colors: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+        lightmap_uvs: Vec::new(),
         indices: vec![0, 1, 2],
     }];
-    let materials = vec![Scene3dMaterial { id: 1, rgba: [1.0, 1.0, 1.0, 1.0], texture: None, alpha_cutoff: None }];
+    let materials = vec![Scene3dMaterial { id: 1, rgba: [1.0, 1.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }];
     let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
     let scene = Scene3d::new(view, geometries, materials, instances).expect("vertex color scene");
     let frame = renderer.render(&scene).expect("vertex color render");
@@ -538,4 +541,43 @@ fn dx12_scene3d_per_vertex_colors_interpolate_across_triangle() {
     assert!(left[0] > left[1] && left[0] > left[2], "lower-left must lean red: {left:?}");
     assert!(right[1] > right[0] && right[1] > right[2], "lower-right must lean green: {right:?}");
     assert!(top[2] > top[0] && top[2] > top[1], "top must lean blue: {top:?}");
+}
+
+#[cfg(feature = "dx12")]
+#[test]
+fn dx12_scene3d_lightmap_texture_modulates_rgb_per_pixel() {
+    let mut renderer = match Dx12Scene3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(OffscreenError::NoAdapter(reason)) => {
+            eprintln!("skip dx12 scene3d lightmap contract: no adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("unexpected renderer init error: {error}"),
+    };
+    let view = Scene3dView { width: 32, height: 32, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
+    let quad_uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let geometries = vec![Scene3dGeometry {
+        id: 1,
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        uvs: Vec::new(),
+        colors: Vec::new(),
+        lightmap_uvs: quad_uvs,
+        indices: vec![0, 1, 2, 3, 4, 5],
+    }];
+    let materials = vec![Scene3dMaterial {
+        id: 1,
+        rgba: [1.0, 1.0, 1.0, 1.0],
+        texture: None,
+        lightmap: Some(Scene3dTexture { width: 2, height: 1, rgba: vec![64, 64, 64, 255, 255, 255, 255, 255] }),
+        alpha_cutoff: None,
+    }];
+    let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
+    let scene = Scene3d::new(view, geometries, materials, instances).expect("lightmap scene");
+    let frame = renderer.render(&scene).expect("lightmap render");
+    let left = frame.pixel_at(8, 16).expect("left pixel");
+    let right = frame.pixel_at(24, 16).expect("right pixel");
+    assert!((60..=80).contains(&left[0]), "left pixel must be modulated near 64: {left:?}");
+    assert!((235..=255).contains(&right[0]), "right pixel must stay bright: {right:?}");
+    assert_eq!(left[3], 255, "lightmap alpha must not cut out fragments");
+    assert_eq!(right[3], 255, "lightmap alpha must not cut out fragments");
 }

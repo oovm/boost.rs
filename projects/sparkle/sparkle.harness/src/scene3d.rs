@@ -30,6 +30,8 @@ pub struct Scene3dGeometry {
     pub uvs: Vec<[f32; 2]>,
     /// 每顶点线性 RGBA 颜色；为空时所有顶点取不透明白色，否则长度必须与 `positions` 相同。
     pub colors: Vec<[f32; 4]>,
+    /// 每顶点 Lightmap 纹理坐标；为空时所有顶点取 `(0, 0)`，否则长度必须与 `positions` 相同。
+    pub lightmap_uvs: Vec<[f32; 2]>,
     /// 三角列表索引，长度非零且为 3 的倍数。
     pub indices: Vec<u32>,
 }
@@ -54,6 +56,8 @@ pub struct Scene3dMaterial {
     pub rgba: [f32; 4],
     /// 可选 RGBA8 纹理，与 `rgba` 相乘并采用重复线性寻址。
     pub texture: Option<Scene3dTexture>,
+    /// 可选 RGBA8 光照图，按 `lightmap_uvs` 采样后乘入 RGB；缺省为白色。
+    pub lightmap: Option<Scene3dTexture>,
     /// 可选 alpha cutoff（`0..=1`）：小于该值的片元被丢弃。
     pub alpha_cutoff: Option<f32>,
 }
@@ -173,6 +177,17 @@ impl Scene3d {
             }
             if geometry.colors.iter().flatten().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
                 return Err(OffscreenError::InvalidScene(format!("geometry {} colors must be finite in 0..=1", geometry.id)));
+            }
+            if !geometry.lightmap_uvs.is_empty() && geometry.lightmap_uvs.len() != geometry.positions.len() {
+                return Err(OffscreenError::InvalidScene(format!(
+                    "geometry {} has {} lightmap uvs for {} positions",
+                    geometry.id,
+                    geometry.lightmap_uvs.len(),
+                    geometry.positions.len()
+                )));
+            }
+            if geometry.lightmap_uvs.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(OffscreenError::InvalidScene(format!("geometry {} contains non-finite lightmap uvs", geometry.id)));
             }
         }
         if self.materials.is_empty() {
@@ -516,6 +531,7 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
                 positions: geometry.positions.clone(),
                 uvs: geometry.uvs.clone(),
                 colors: geometry.colors.clone(),
+                lightmap_uvs: geometry.lightmap_uvs.clone(),
                 indices: geometry.indices.clone(),
             })
             .collect();
@@ -526,6 +542,11 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
                 id: material.id,
                 rgba: material.rgba,
                 texture: material.texture.as_ref().map(|texture| SceneTexture {
+                    width: texture.width,
+                    height: texture.height,
+                    rgba: texture.rgba.clone(),
+                }),
+                lightmap: material.lightmap.as_ref().map(|texture| SceneTexture {
                     width: texture.width,
                     height: texture.height,
                     rgba: texture.rgba.clone(),

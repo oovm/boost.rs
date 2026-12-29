@@ -177,6 +177,8 @@ pub struct SceneGeometry {
     pub uvs: Vec<[f32; 2]>,
     /// Optional linear RGBA colour per vertex; empty selects opaque white.
     pub colors: Vec<[f32; 4]>,
+    /// Optional lightmap texture coordinates per vertex; empty selects `(0, 0)`.
+    pub lightmap_uvs: Vec<[f32; 2]>,
     /// Triangle-list indices into `positions`.
     pub indices: Vec<u32>,
 }
@@ -202,6 +204,8 @@ pub struct SceneMaterial {
     pub rgba: [f32; 4],
     /// Optional RGBA texture sampled with repeated linear addressing.
     pub texture: Option<SceneTexture>,
+    /// Optional linear lightmap multiplied into the shaded RGB; white when absent.
+    pub lightmap: Option<SceneTexture>,
     /// When set, fragments with alpha below this cutoff are discarded.
     pub alpha_cutoff: Option<f32>,
 }
