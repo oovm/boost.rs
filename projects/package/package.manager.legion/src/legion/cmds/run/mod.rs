@@ -423,14 +423,10 @@ impl ExecutionManifest {
             }
         }
         // 库产物没有可执行入口，`run_contracts` 可以为空；它的新鲜度由导出索引承担。
-        match self.artifact_kind {
-            ProjectArtifactKind::Library if self.library_exports.is_empty() => {
-                return Ok(ManifestVerdict::Stale("library manifest missing library_exports".into()));
-            }
-            ProjectArtifactKind::Binary if self.run_contracts.is_empty() => {
-                return Ok(ManifestVerdict::Stale("binary manifest missing run_contracts".into()));
-            }
-            _ => {}
+        // 测试包（TestBundle）以 library 形态产出并携带 `run_contracts`、不填 `library_exports`，
+        // 因此只在导出索引与运行合同同时为空时才判过期。
+        if let Some(reason) = manifest_index_gate_stale_reason(self.library_exports.is_empty(), self.run_contracts.is_empty(), self.artifact_kind) {
+            return Ok(ManifestVerdict::Stale(reason.to_string()));
         }
         // 运行合同必须携带冻结宿主边界与入口返回值观测投影：任一缺失都不得让
         // 消费端退回按 target 名字猜测宿主或观测通道。
@@ -922,9 +918,27 @@ fn hex_encode(bytes: &[u8]) -> String {
     text
 }
 
+fn manifest_index_gate_stale_reason(exports_empty: bool, contracts_empty: bool, kind: ProjectArtifactKind) -> Option<&'static str> {
+    match kind {
+        ProjectArtifactKind::Library if exports_empty && contracts_empty => Some("library manifest missing library_exports"),
+        ProjectArtifactKind::Binary if contracts_empty => Some("binary manifest missing run_contracts"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod artifact_digest_tests {
     use super::*;
+
+    #[test]
+    fn library_manifest_with_run_contracts_passes_index_gate() {
+        // TestBundle：无 library_exports 但有 run_contracts -> 放行；普通空库 -> 拒绝。
+        assert_eq!(manifest_index_gate_stale_reason(true, false, ProjectArtifactKind::Library), None);
+        assert_eq!(manifest_index_gate_stale_reason(false, true, ProjectArtifactKind::Library), None);
+        assert!(manifest_index_gate_stale_reason(true, true, ProjectArtifactKind::Library).is_some());
+        assert_eq!(manifest_index_gate_stale_reason(true, false, ProjectArtifactKind::Binary), None);
+        assert!(manifest_index_gate_stale_reason(true, true, ProjectArtifactKind::Binary).is_some());
+    }
 
     /// 产物摘要采集只收本代交付文件：事务元数据（锁、generation 清单）与各快照
     /// 必须被排除，否则提交后锁文件消失会让 freshness 永远判 stale。

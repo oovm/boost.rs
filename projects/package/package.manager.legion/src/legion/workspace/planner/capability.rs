@@ -273,6 +273,7 @@ mod tests {
                 namespace: vec!["std".into(), "adaptor".into(), "wasm".into(), "math".into()],
                 kind: DeclarationKind::Micro,
                 owner: None,
+                member_selector: None,
                 name: "f64_add".into(),
             },
             source_file: std::path::PathBuf::from("arithmetic.v"),
