@@ -5,10 +5,18 @@
 
 #![forbid(missing_docs)]
 
+pub mod frame_loop;
+pub mod host;
 pub mod input;
 pub mod runtime;
 pub mod time;
 
+pub use frame_loop::{FrameLoop, FrameLoopConfig, StepMode};
+pub use host::{
+    AppExit, CursorGrabPref, DrawBuffer2d, FrameSnapshot, NativeGamePlugin, OsCursorVisible, RenderFrame2d,
+    RenderSchedule2d, RenderSystem2d, RuntimeFailure, RuntimeHost2d, RustCommands, RustPhase, SparkRuntime,
+    SystemContext, SystemOrder, UiBuffer2d,
+};
 pub use input::{
     InputError, InputEventKind, InputQueue, InputSnapshot, InputSource, InputState, KEY_ENTER, KEY_ESCAPE, KEY_SPACE, KeyCode, ScheduledInput,
 };
