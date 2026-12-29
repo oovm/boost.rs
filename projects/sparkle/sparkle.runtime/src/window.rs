@@ -43,7 +43,10 @@ where
     let mut last = Instant::now();
     let mut timing = FrameTiming::default();
 
-    while renderer.pump_messages() {
+    loop {
+        if !renderer.pump_messages() {
+            break;
+        }
         let now = Instant::now();
         let elapsed = now.checked_duration_since(last).unwrap_or_default();
         last = now;
@@ -51,6 +54,7 @@ where
         let dt = dt_ns as f32 / 1_000_000_000.0;
         let (width, height) = renderer.refresh_client_size();
         input.begin_frame();
+        renderer.pump_input(&mut input);
 
         let update_start = Instant::now();
         let frame = FrameCtx {
@@ -64,6 +68,7 @@ where
         };
         pump.simulate(&frame);
         let update_secs = update_start.elapsed().as_secs_f32();
+        renderer.set_cursor_visible(pump.cursor_visible());
 
         let draw_start = Instant::now();
         let mut draw = DrawList::new(clear);

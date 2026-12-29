@@ -155,13 +155,16 @@ fn paused_and_scaled_clock_plan_zero_or_scaled_steps() {
     let input = Input::default();
 
     host.simulate(&frame(&input, 1_000_000_000 / 30));
-    assert_eq!(host.frame_loop().last_report().planned_steps, 1);
+    let running = host.frame_loop().last_report();
+    assert_eq!(running.planned_steps, 1);
+    assert!(!running.paused);
 
     host.frame_loop_mut().set_paused(true);
     host.simulate(&frame(&input, 1_000_000_000));
     let paused = host.frame_loop().last_report();
     assert_eq!(paused.planned_steps, 0);
     assert_eq!(paused.requested_steps, 0);
+    assert!(paused.paused);
     assert!(!paused.clamped);
 }
 
