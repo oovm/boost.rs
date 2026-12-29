@@ -28,7 +28,7 @@ fn triangle_positions() -> Vec<[f32; 3]> {
 fn scene_for_frame(frame: u64) -> Scene3d {
     let (near_object, near_material, near_z) = if frame == 1 { (3, 1, 0.2) } else { (5, 3, 0.15) };
     let view = Scene3dView { width: 64, height: 48, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
-    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), indices: vec![0, 1, 2] }];
+    let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), colors: Vec::new(), indices: vec![0, 1, 2] }];
     let materials = vec![
         Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
         Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, alpha_cutoff: None },
@@ -488,6 +488,7 @@ fn dx12_scene3d_textured_material_and_alpha_cutoff_reach_harness_readback() {
         id: 1,
         positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        colors: Vec::new(),
         indices: vec![0, 1, 2, 3, 4, 5],
     }];
     let materials = vec![Scene3dMaterial {
@@ -506,4 +507,35 @@ fn dx12_scene3d_textured_material_and_alpha_cutoff_reach_harness_readback() {
     assert_eq!(frame.object_id(4, 27), Some(1));
     assert_eq!(frame.object_id(4, 4), Some(0));
     assert_eq!(frame.identified_pixel_count(), 32 * 32 / 2, "only the opaque lower half carries object ids");
+}
+
+#[cfg(feature = "dx12")]
+#[test]
+fn dx12_scene3d_per_vertex_colors_interpolate_across_triangle() {
+    let mut renderer = match Dx12Scene3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(OffscreenError::NoAdapter(reason)) => {
+            eprintln!("skip dx12 scene3d contract: no adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("unexpected renderer init error: {error}"),
+    };
+    let view = Scene3dView { width: 32, height: 32, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
+    let geometries = vec![Scene3dGeometry {
+        id: 1,
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+        uvs: Vec::new(),
+        colors: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+        indices: vec![0, 1, 2],
+    }];
+    let materials = vec![Scene3dMaterial { id: 1, rgba: [1.0, 1.0, 1.0, 1.0], texture: None, alpha_cutoff: None }];
+    let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
+    let scene = Scene3d::new(view, geometries, materials, instances).expect("vertex color scene");
+    let frame = renderer.render(&scene).expect("vertex color render");
+    let left = frame.pixel_at(4, 27).expect("lower-left pixel");
+    let right = frame.pixel_at(27, 27).expect("lower-right pixel");
+    let top = frame.pixel_at(16, 4).expect("top pixel");
+    assert!(left[0] > left[1] && left[0] > left[2], "lower-left must lean red: {left:?}");
+    assert!(right[1] > right[0] && right[1] > right[2], "lower-right must lean green: {right:?}");
+    assert!(top[2] > top[0] && top[2] > top[1], "top must lean blue: {top:?}");
 }

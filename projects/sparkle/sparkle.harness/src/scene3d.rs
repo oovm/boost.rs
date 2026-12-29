@@ -28,6 +28,8 @@ pub struct Scene3dGeometry {
     pub positions: Vec<[f32; 3]>,
     /// 每顶点纹理坐标；为空时所有顶点取 `(0, 0)`，否则长度必须与 `positions` 相同。
     pub uvs: Vec<[f32; 2]>,
+    /// 每顶点线性 RGBA 颜色；为空时所有顶点取不透明白色，否则长度必须与 `positions` 相同。
+    pub colors: Vec<[f32; 4]>,
     /// 三角列表索引，长度非零且为 3 的倍数。
     pub indices: Vec<u32>,
 }
@@ -160,6 +162,17 @@ impl Scene3d {
             }
             if geometry.uvs.iter().flatten().any(|value| !value.is_finite()) {
                 return Err(OffscreenError::InvalidScene(format!("geometry {} contains non-finite uvs", geometry.id)));
+            }
+            if !geometry.colors.is_empty() && geometry.colors.len() != geometry.positions.len() {
+                return Err(OffscreenError::InvalidScene(format!(
+                    "geometry {} has {} colors for {} positions",
+                    geometry.id,
+                    geometry.colors.len(),
+                    geometry.positions.len()
+                )));
+            }
+            if geometry.colors.iter().flatten().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                return Err(OffscreenError::InvalidScene(format!("geometry {} colors must be finite in 0..=1", geometry.id)));
             }
         }
         if self.materials.is_empty() {
@@ -502,6 +515,7 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
                 id: geometry.id,
                 positions: geometry.positions.clone(),
                 uvs: geometry.uvs.clone(),
+                colors: geometry.colors.clone(),
                 indices: geometry.indices.clone(),
             })
             .collect();

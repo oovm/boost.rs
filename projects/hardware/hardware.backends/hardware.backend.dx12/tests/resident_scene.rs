@@ -26,6 +26,7 @@ fn quad_geometry(id: u64) -> SceneGeometry {
         id,
         positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        colors: Vec::new(),
         indices: vec![0, 1, 2, 3, 4, 5],
     }
 }
@@ -63,13 +64,13 @@ fn invalid_scene_inputs_are_refused() {
         return;
     };
     let bad_geometry = ResidentSceneDesc {
-        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], indices: vec![0, 1, 2] }],
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], colors: vec![], indices: vec![0, 1, 2] }],
         materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, alpha_cutoff: None }],
         shadow_size: 64,
     };
     assert!(backend.resident_scene(&bad_geometry).is_err(), "out-of-range index must be refused");
     let bad_triangles = ResidentSceneDesc {
-        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], indices: vec![0, 0] }],
+        geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], colors: vec![], indices: vec![0, 0] }],
         materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, alpha_cutoff: None }],
         shadow_size: 64,
     };

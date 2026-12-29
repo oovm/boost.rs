@@ -293,6 +293,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             id: 1,
             positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
             uvs: Vec::new(),
+            colors: Vec::new(),
             indices: vec![0, 1, 2, 3, 4, 5],
         }];
         let count = scene.quads.len();

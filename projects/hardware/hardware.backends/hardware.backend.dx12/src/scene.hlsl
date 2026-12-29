@@ -8,11 +8,12 @@ SamplerState AlbedoSampler : register(s0);
 struct SceneVertex {
     float3 position : POSITION;
     float2 uv : TEXCOORD0;
+    float4 vertex_color : COLOR0;
     float4 instance0 : INSTANCE0;
     float4 instance1 : INSTANCE1;
     float4 instance2 : INSTANCE2;
     float4 instance3 : INSTANCE3;
-    float4 color : COLOR;
+    float4 instance_color : COLOR1;
     uint object : OBJECT;
 };
 
@@ -37,7 +38,7 @@ SceneFragment vs_main(SceneVertex vertex) {
         dot(world, view_projection[2]),
         dot(world, view_projection[3]));
     fragment.uv = vertex.uv;
-    fragment.color = vertex.color;
+    fragment.color = vertex.vertex_color * vertex.instance_color;
     fragment.id = float(vertex.object);
     return fragment;
 }

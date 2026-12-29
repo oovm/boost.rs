@@ -175,6 +175,8 @@ pub struct SceneGeometry {
     pub positions: Vec<[f32; 3]>,
     /// Optional texture coordinates per vertex; empty selects `(0, 0)` for every vertex.
     pub uvs: Vec<[f32; 2]>,
+    /// Optional linear RGBA colour per vertex; empty selects opaque white.
+    pub colors: Vec<[f32; 4]>,
     /// Triangle-list indices into `positions`.
     pub indices: Vec<u32>,
 }

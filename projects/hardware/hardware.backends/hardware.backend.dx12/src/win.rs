@@ -2437,8 +2437,8 @@ impl Dx12Backend {
 // and the shadow map stay on the device between frames.
 // ---------------------------------------------------------------------------
 
-/// Bytes per scene vertex: `POSITION` (12) then `TEXCOORD0` (8).
-const SCENE_VERTEX_STRIDE: u32 = 20;
+/// Bytes per scene vertex: `POSITION` (12), `TEXCOORD0` (8), then RGBA colour (16).
+const SCENE_VERTEX_STRIDE: u32 = 36;
 /// Bytes per scene instance: four matrix columns (64), RGBA tint (16), object id (4).
 const SCENE_INSTANCE_STRIDE: u32 = 84;
 
@@ -2834,6 +2834,15 @@ unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D1
                 InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             },
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(b"COLOR\0".as_ptr()),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 20,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
         ];
         for index in 0..4u32 {
             layout.push(D3D12_INPUT_ELEMENT_DESC {
@@ -2848,7 +2857,7 @@ unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D1
         }
         layout.push(D3D12_INPUT_ELEMENT_DESC {
             SemanticName: PCSTR(b"COLOR\0".as_ptr()),
-            SemanticIndex: 0,
+            SemanticIndex: 1,
             Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
             InputSlot: 1,
             AlignedByteOffset: 64,
@@ -3013,8 +3022,17 @@ impl ResidentScene {
                     geometry.positions.len()
                 ))));
             }
+            if !geometry.colors.is_empty() && geometry.colors.len() != geometry.positions.len() {
+                return Err(map_backend_err(BackendError(format!(
+                    "scene geometry {} has {} colors for {} positions",
+                    geometry.id,
+                    geometry.colors.len(),
+                    geometry.positions.len()
+                ))));
+            }
             if geometry.positions.iter().flatten().any(|value| !value.is_finite())
                 || geometry.uvs.iter().flatten().any(|value| !value.is_finite())
+                || geometry.colors.iter().flatten().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
             {
                 return Err(map_backend_err(BackendError(format!("scene geometry {} contains non-finite values", geometry.id))));
             }
@@ -3672,6 +3690,10 @@ impl ResidentScene {
                 }
                 let uv = geometry.uvs.get(index).copied().unwrap_or([0.0, 0.0]);
                 for value in uv {
+                    vertex_host.extend_from_slice(&value.to_le_bytes());
+                }
+                let color = geometry.colors.get(index).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                for value in color {
                     vertex_host.extend_from_slice(&value.to_le_bytes());
                 }
             }
