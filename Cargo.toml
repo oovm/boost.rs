@@ -601,9 +601,12 @@ members = [
     "projects/searcher/searcher.store",
     "projects/searcher/searcher.types",
     "projects/sparkle/sparkle.ecs",
+    "projects/sparkle/sparkle.geometry",
     "projects/sparkle/sparkle.harness",
     "projects/sparkle/sparkle.input",
+    "projects/sparkle/sparkle.renderer",
     "projects/sparkle/sparkle.runtime",
+    "projects/sparkle/sparkle.texture",
     "projects/sparkle/sparkle.types",
     "projects/template/template",
     "projects/template/template.framework",
@@ -982,8 +985,11 @@ searcher-store = { path = "projects/searcher/searcher.store" }
 searcher-types = { path = "projects/searcher/searcher.types" }
 
 sparkle-ecs = { path = "projects/sparkle/sparkle.ecs" }
+sparkle-geometry = { path = "projects/sparkle/sparkle.geometry" }
 sparkle-input = { path = "projects/sparkle/sparkle.input" }
+sparkle-renderer = { path = "projects/sparkle/sparkle.renderer" }
 sparkle-runtime = { path = "projects/sparkle/sparkle.runtime" }
+sparkle-texture = { path = "projects/sparkle/sparkle.texture" }
 sparkle-types = { path = "projects/sparkle/sparkle.types" }
 template = { path = "projects/template/template" }
 template-framework = { path = "projects/template/template.framework" }
