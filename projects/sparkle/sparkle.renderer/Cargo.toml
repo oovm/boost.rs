@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+hardware-backend-dx12 = { workspace = true }
 sparkle-geometry = { workspace = true }
 sparkle-input = { workspace = true }
 sparkle-texture = { workspace = true }

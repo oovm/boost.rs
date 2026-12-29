@@ -334,3 +334,5 @@ pub use win::{Dx12Backend, ResidentScene};
 
 #[cfg(not(windows))]
 pub use stub::{Dx12Backend, ResidentScene};
+
+pub mod present;
