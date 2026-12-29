@@ -16,4 +16,4 @@ pub use runtime::{
     Advance, DEFAULT_MAX_STEPS_PER_FRAME, DEFAULT_STEP_HZ, DeliveredInput, FrameInfo, FrameReport, PendingPoint, Phase, PhaseRecord, Runtime,
     RuntimeCommand, RuntimeCounters, RuntimeError, RuntimeStatus, ScriptEvent, ScriptHandler, StepContext, StepMailbox,
 };
-pub use time::{FixedClock, FixedClockError, FramePlan, NANOS_PER_SECOND};
+pub use time::{DropPolicy, FixedClock, FixedClockError, FramePlan, NANOS_PER_SECOND};
