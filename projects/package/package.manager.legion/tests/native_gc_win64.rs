@@ -5,7 +5,8 @@
 use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
-    X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint, replace_root_snapshot,
+    NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
+    replace_root_snapshot,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -132,7 +133,7 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let scratch = (roots.len() + 1) as u16;
         let mut instructions = (0..scratch).map(|slot| Lir::LoadParam { index: slot as u8, slot }).collect::<Vec<_>>();
         let publication = if may_collect { publish_safepoint } else { replace_root_snapshot };
-        instructions.extend(publication(name, 0, roots, scratch).expect("lower root snapshot"));
+        instructions.extend(publication(NativeRuntimeLink::Import(name), 0, roots, scratch).expect("lower root snapshot"));
         instructions.push(Lir::Return);
         X64ProgramFunction { name: symbol.into(), slot_count: scratch + roots.len() as u16 + 2, instructions }
     };

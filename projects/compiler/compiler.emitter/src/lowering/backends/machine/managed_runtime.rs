@@ -2,23 +2,43 @@
 
 use super::X64TextInstruction::{self, *};
 
+/// Where the product's native runtime ABI is linked. All calls in an image
+/// use the same binding; a local definition never becomes a host import.
+#[derive(Debug, Clone, Copy)]
+pub enum NativeRuntimeLink<'a> {
+    /// The product supplies the ABI symbols as local function definitions.
+    InImage,
+    /// Resolve the ABI symbols in a separately linked module.
+    Import(&'a str),
+}
+
+impl NativeRuntimeLink<'_> {
+    /// Emit a call to one entry of the selected runtime ABI.
+    pub fn call(self, symbol: &str) -> X64TextInstruction {
+        match self {
+            Self::InImage => Call(symbol.into()),
+            Self::Import(module) => CallImport { module: module.into(), field: symbol.into() },
+        }
+    }
+}
+
 /// Publish a snapshot of already-verified object base pointers from physical
 /// frame slots. The emitter does not infer GC roots from word width or types.
 ///
 /// The caller provides a scratch range of at least roots.len() + 2 slots
 /// beginning at scratch, and must include it in the function's frame.
 /// The ABI status is returned in the integer return register.
-pub fn replace_root_snapshot(runtime_module: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
-    emit_root_snapshot(runtime_module, "nyar_gc_v0_replace_roots", heap, roots, scratch)
+pub fn replace_root_snapshot(runtime: NativeRuntimeLink<'_>, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
+    emit_root_snapshot(runtime, "nyar_gc_v0_replace_roots", heap, roots, scratch)
 }
 
 /// Publish the active frame and allow the runtime to collect if due. The root
 /// slots, scratch range and returned status follow [replace_root_snapshot].
-pub fn publish_safepoint(runtime_module: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
-    emit_root_snapshot(runtime_module, "nyar_gc_v0_safepoint", heap, roots, scratch)
+pub fn publish_safepoint(runtime: NativeRuntimeLink<'_>, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
+    emit_root_snapshot(runtime, "nyar_gc_v0_safepoint", heap, roots, scratch)
 }
 
-fn emit_root_snapshot(runtime_module: &str, symbol: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
+fn emit_root_snapshot(runtime: NativeRuntimeLink<'_>, symbol: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
     let count = u16::try_from(roots.len()).map_err(|_| "native root snapshot exceeds frame slot capacity")?;
     let last = scratch
         .checked_add(count)
@@ -48,7 +68,7 @@ fn emit_root_snapshot(runtime_module: &str, symbol: &str, heap: u16, roots: &[u1
         LoadSlotToArg { slot: heap, index: 0 },
         LoadSlotToArg { slot: pointer, index: 1 },
         LoadSlotToArg { slot: last, index: 2 },
-        CallImport { module: runtime_module.into(), field: symbol.into() },
+        runtime.call(symbol),
     ]);
     Ok(operations)
 }
@@ -60,7 +80,7 @@ fn emit_root_snapshot(runtime_module: &str, symbol: &str, heap: u16, roots: &[u1
 /// Scratch requires offsets.len() + 7 disjoint frame slots. On success the
 /// object base is in rax. Failure branches without using the out parameter.
 pub fn allocate_traced_object_win64(
-    runtime_module: &str, heap: u16, bytes: u32, alignment: u32, offsets: &[u32], scratch: u16,
+    runtime: NativeRuntimeLink<'_>, heap: u16, bytes: u32, alignment: u32, offsets: &[u32], scratch: u16,
     success: u32, failure: u32,
 ) -> Result<Vec<X64TextInstruction>, String> {
     if !alignment.is_power_of_two() || offsets.iter().any(|&offset| offset % 8 != 0 || bytes.checked_sub(offset).is_none_or(|n| n < 8)) {
@@ -92,7 +112,7 @@ pub fn allocate_traced_object_win64(
         LoadSlotToArg { slot: start + 5, index: 3 },
         ZeroStackArg(0),
         StoreSlotAddressToStackArg { slot: last, index: 1 },
-        CallImport { module: runtime_module.into(), field: "nyar_gc_v0_allocate".into() },
+        runtime.call("nyar_gc_v0_allocate"),
         JumpIfZero(success), Jump(failure), Label(success), LoadSlot(last),
     ]);
     Ok(out)

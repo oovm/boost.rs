@@ -31,6 +31,7 @@ use crate::compiler::valkyrie_mir::{
     ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator, MirLivePoint, visit_live_values,
 };
 use super::super::lane::{FunctionView, LaneContext};
+use compiler_emitter::emitter_backend_machine::NativeRuntimeLink;
 
 /// 函数值统一表示为堆上两槽闭包对象：`{i64 code_ptr, i64 env_ptr}`。
 ///
@@ -290,7 +291,7 @@ struct FunctionLowerer<'a> {
 }
 
 struct ManagedFrame<'a> {
-    module: &'a str,
+    runtime: NativeRuntimeLink<'a>,
     safepoints: BTreeMap<compiler_types::semantic_ids::InstructionId, Vec<u16>>,
     root_capacity: usize,
     entry_failure_label: u32,
@@ -317,7 +318,7 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
 impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
-        module: &'a str, entry_failure_label: u32, corrupt_frame_label: u32,
+        runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| Ok((value, managed_reference(ctx, ty)?)))
@@ -387,7 +388,7 @@ impl<'a> ManagedFrame<'a> {
                 safepoints.insert(instruction.id, roots.into_iter().collect());
             },
         );
-        Ok(Self { module, safepoints, root_capacity, entry_failure_label, corrupt_frame_label })
+        Ok(Self { runtime, safepoints, root_capacity, entry_failure_label, corrupt_frame_label })
     }
 }
 
@@ -435,12 +436,12 @@ impl FunctionLowerer<'_> {
 
     fn enter_managed_frame(&mut self) -> Result<(), String> {
         let Some(frame) = &self.managed else { return Ok(()) };
-        let (module, root_capacity, failure) = (frame.module, frame.root_capacity, frame.entry_failure_label);
+        let (runtime, root_capacity, failure) = (frame.runtime, frame.root_capacity, frame.entry_failure_label);
         let scratch = self.reserve_temps(1);
         self.push(X64TextInstruction::LoadI64(root_capacity as i64));
         self.push(X64TextInstruction::StoreSlot(scratch));
         self.emit_integer_call_slots("native push frame", &[self.heap_slot(), scratch])?;
-        self.push(X64TextInstruction::CallImport { module: module.into(), field: "nyar_gc_v0_push_frame".into() });
+        self.push(runtime.call("nyar_gc_v0_push_frame"));
         let ready = self.fresh_label();
         self.push(X64TextInstruction::JumpIfZero(ready));
         self.push(X64TextInstruction::Jump(failure));
@@ -450,11 +451,11 @@ impl FunctionLowerer<'_> {
 
     fn leave_managed_frame(&mut self) {
         let Some(frame) = &self.managed else { return };
-        let (module, failure) = (frame.module, frame.corrupt_frame_label);
+        let (runtime, failure) = (frame.runtime, frame.corrupt_frame_label);
         let ready = self.fresh_label();
         self.instructions.extend([
             X64TextInstruction::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
-            X64TextInstruction::CallImport { module: module.into(), field: "nyar_gc_v0_pop_frame".into() },
+            runtime.call("nyar_gc_v0_pop_frame"),
             X64TextInstruction::JumpIfZero(ready), X64TextInstruction::Jump(failure), X64TextInstruction::Label(ready),
         ]);
     }
@@ -495,9 +496,9 @@ impl FunctionLowerer<'_> {
     fn publish_managed_roots(&mut self, instruction: &ValkyrieMirInstruction) -> Result<(), String> {
         let Some(frame) = &self.managed else { return Ok(()) };
         let Some(roots) = frame.safepoints.get(&instruction.id).cloned() else { return Ok(()) };
-        let module = frame.module;
+        let runtime = frame.runtime;
         let scratch = self.reserve_temps(roots.len() + 2);
-        self.instructions.extend(compiler_emitter::emitter_backend_machine::publish_safepoint(module, self.heap_slot(), &roots, scratch)?);
+        self.instructions.extend(compiler_emitter::emitter_backend_machine::publish_safepoint(runtime, self.heap_slot(), &roots, scratch)?);
         let ready = self.fresh_label();
         self.push(X64TextInstruction::JumpIfZero(ready));
         self.push(X64TextInstruction::Jump(self.failure_label));
@@ -512,13 +513,13 @@ impl FunctionLowerer<'_> {
     ) -> Result<(), String> {
         self.uses_failure_exit = true;
         if let Some(frame) = &self.managed {
-            let module = frame.module;
+            let runtime = frame.runtime;
             let refs = trace(self)?;
             let scratch = self.reserve_temps(refs.len() + 16).checked_add(9).ok_or("managed allocation scratch overflow")?;
             let ready = self.fresh_label();
             let bytes = u32::try_from(bytes).map_err(|_| "managed allocation size exceeds fixed object layout")?;
             self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
-                module, self.heap_slot(), bytes, 8, &refs, scratch, ready, self.failure_label,
+                runtime, self.heap_slot(), bytes, 8, &refs, scratch, ready, self.failure_label,
             )?);
         } else {
             self.push(X64TextInstruction::LoadI64(bytes));
@@ -3867,9 +3868,9 @@ pub(crate) fn lower_function(
 // these functions passes its domain and failure context before visible arguments.
 fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
-    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime_module: Option<&str>,
+    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    if runtime_module.is_some() && !platform.is_windows() {
+    if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
     }
     let function = ctx
@@ -3888,13 +3889,13 @@ fn lower_function_with_runtime(
         .checked_add(1)
         .ok_or_else(|| "x86_64 lowering：块标签编号已耗尽，无法分配数组失败出口".to_string())?;
     let entry_failure = failure_label.checked_add(1).ok_or("native failure label capacity exhausted")?;
-    let corrupt_frame = if runtime_module.is_some() {
+    let corrupt_frame = if runtime.is_some() {
         entry_failure.checked_add(1).ok_or("managed frame label capacity exhausted")?
     } else {
         entry_failure
     };
-    let next_label = if runtime_module.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
-    let managed = runtime_module.map(|module| ManagedFrame::plan(ctx, function, view, &slots, module, entry_failure, corrupt_frame)).transpose()?;
+    let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
+    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,
@@ -4073,7 +4074,7 @@ unite Reading {
         lower_source_with_runtime(source, platform, None)
     }
 
-    fn lower_source_with_runtime(source: &str, platform: X64Platform, runtime_module: Option<&str>) -> Result<(Vec<X64ProgramFunction>, String), String> {
+    fn lower_source_with_runtime(source: &str, platform: X64Platform, runtime: Option<NativeRuntimeLink<'_>>) -> Result<(Vec<X64ProgramFunction>, String), String> {
         let group = CompilerSourceGroup::from_source_files(
             "app",
             "app",
@@ -4110,7 +4111,7 @@ unite Reading {
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
         let mut functions = super::super::runtime::link(&ctx, &mut names)?;
         for instance in &reachable {
-            functions.push(lower_function_with_runtime(&ctx, instance, &reachable, &names, platform, &layouts, runtime_module)?);
+            functions.push(lower_function_with_runtime(&ctx, instance, &reachable, &names, platform, &layouts, runtime)?);
         }
         Ok((functions, entry_name))
     }
@@ -4124,7 +4125,7 @@ micro run(address: ◇i64) -> ◇i64 { return address }
 "#;
         let platform = X64Platform::windows_x64();
         lower_source_for_platform(source, platform).expect("unmanaged pointer identity");
-        let error = lower_source_with_runtime(source, platform, Some("runtime.dll")).unwrap_err();
+        let error = lower_source_with_runtime(source, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
         assert!(error.contains("managed Win64 representation is not established"), "unexpected refusal: {error}");
     }
 
@@ -4240,8 +4241,33 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             source.push_str(&format!("micro churn_batch_{depth}(seed: i64) {{ churn_batch_{child}(seed); churn_batch_{child}(seed) }}\n"));
         }
         let platform = X64Platform::windows_x64();
-        let (functions, entry) = lower_source_with_runtime(&source, platform, Some(runtime_name)).expect("lower managed source");
+        let (mut functions, entry) = lower_source_with_runtime(&source, platform, Some(NativeRuntimeLink::InImage)).expect("lower managed source");
         assert!(functions.iter().flat_map(|f| &f.instructions).all(|op| !matches!(op, X64TextInstruction::CallImport { field, .. } if field == "HeapAlloc")));
+        let missing = encode_x64_program(&functions, X64CallConv::Win64).unwrap_err();
+        assert!(missing.contains("nyar_gc_v0_"), "unexpected link error: {missing}");
+        // Local ABI definitions in the probe forward to the separate reference
+        // runtime. A product supplies its own definitions instead.
+        for (name, arity) in [("nyar_gc_v0_push_frame", 2), ("nyar_gc_v0_pop_frame", 1),
+            ("nyar_gc_v0_safepoint", 3), ("nyar_gc_v0_allocate", 6)] {
+            let mut instructions = Vec::new();
+            for index in 0..arity {
+                instructions.push(if index < 4 {
+                    X64TextInstruction::LoadParam { index, slot: index.into() }
+                } else {
+                    X64TextInstruction::LoadStackParam { index: (index - 4).into(), slot: index.into() }
+                });
+            }
+            for index in 0..arity {
+                instructions.push(if index < 4 {
+                    X64TextInstruction::LoadSlotToArg { index, slot: index.into() }
+                } else {
+                    X64TextInstruction::StoreSlotToStackArg { index: (index - 4).into(), slot: index.into() }
+                });
+            }
+            instructions.push(NativeRuntimeLink::Import(runtime_name).call(name));
+            instructions.push(X64TextInstruction::Return);
+            functions.push(X64ProgramFunction { name: name.into(), slot_count: arity.into(), instructions });
+        }
         let image = encode_x64_program(&functions, X64CallConv::Win64).expect("encode the lowered functions");
         let path = folder.path().join("managed_guest.dll");
         fs::write(&path, compile_shared_container(platform, &image).expect("assemble PE")).expect("write PE");
