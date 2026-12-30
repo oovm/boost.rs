@@ -788,6 +788,7 @@ impl Dx12Scene3dRenderer {
 
     }
 
+#[cfg(feature = "dx12")]
 fn scene_geometry_fingerprint(geometry: &hardware_backend_dx12::SceneGeometry) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     let mut feed = |bytes: &[u8]| {
