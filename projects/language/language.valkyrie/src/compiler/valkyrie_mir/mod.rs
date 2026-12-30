@@ -14,6 +14,7 @@
 pub mod layout;
 /// Valkyrie 链接与类型表。
 pub mod linked;
+mod liveness;
 mod operation;
 mod program;
 pub mod representation;
@@ -24,6 +25,7 @@ mod validation;
 
 pub mod pipeline;
 
+pub use liveness::{MirLivePoint, visit_live_values};
 pub use operation::{
     ValkyrieMir, ValkyrieMirArrayInitialization, ValkyrieMirBlock, ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirConstant,
     ValkyrieMirEffectKind, ValkyrieMirError, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperand, ValkyrieMirOperation,

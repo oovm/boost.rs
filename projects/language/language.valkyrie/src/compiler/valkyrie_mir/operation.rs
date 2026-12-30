@@ -228,6 +228,61 @@ pub enum ValkyrieMirOperation {
     },
 }
 
+impl ValkyrieMirOperation {
+    /// Visit inputs in MIR operand order. An aggregate copy's destination is
+    /// a definition recorded in the instruction results, not an input.
+    pub(crate) fn visit_inputs(&self, mut visit: impl FnMut(MirValueId)) {
+        match self {
+            Self::Invoke { callee, arguments } => {
+                if let ValkyrieMirCallee::Value(value) = callee {
+                    visit(*value);
+                }
+                arguments.iter().copied().for_each(visit);
+            }
+            Self::Copy { source } | Self::Cast { source, .. } | Self::AggregateCopy { source, .. } => visit(*source),
+            Self::StoreVar { value, .. } | Self::NullIsNull { value } | Self::NullUnwrap { value } => visit(*value),
+            Self::LoadConstant { .. } => (),
+            Self::LoadFunctionRef { environment, .. } => {
+                if let Some(ValkyrieMirOperand::Value(value)) = environment {
+                    visit(*value);
+                }
+            }
+            Self::SumNew { payload, .. } => payload.iter().copied().for_each(visit),
+            Self::SumPayloadGet { object, .. }
+            | Self::SumVariantIs { object, .. }
+            | Self::FieldGet { object, .. }
+            | Self::TupleGet { object, .. } => visit(*object),
+            Self::StructNew { fields, .. } => fields.iter().for_each(|(_, value)| visit(*value)),
+            Self::FieldSet { object, value, .. } => {
+                visit(*object);
+                visit(*value);
+            }
+            Self::ArrayGet { array, index } => {
+                visit(*array);
+                visit(*index);
+            }
+            Self::ArraySet { array, index, value } => {
+                visit(*array);
+                visit(*index);
+                visit(*value);
+            }
+            Self::ArrayNew { length, initialization, .. } => {
+                visit(*length);
+                if let ValkyrieMirArrayInitialization::Fill(value) = initialization {
+                    visit(*value);
+                }
+            }
+            Self::ArrayFromElements { elements, .. } | Self::TupleNew { fields: elements, .. } => elements.iter().copied().for_each(visit),
+            Self::ArrayLength { array } => visit(*array),
+            Self::PointerDeref { pointer } => visit(*pointer),
+            Self::PointerStore { pointer, value } => {
+                visit(*pointer);
+                visit(*value);
+            }
+        }
+    }
+}
+
 /// 已完成类型检查的调用目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValkyrieMirCallee {
@@ -327,6 +382,35 @@ pub enum ValkyrieMirTerminator {
     },
     /// 不可达终点。
     Unreachable,
+}
+
+impl ValkyrieMirTerminator {
+    pub(crate) fn visit_inputs(&self, mut visit: impl FnMut(MirValueId)) {
+        match self {
+            Self::Return { value } | Self::PerformEffect { payload: value, .. } | Self::YieldToRuntime { payload: value, .. } => {
+                value.iter().copied().for_each(visit);
+            }
+            Self::Jump { arguments, .. } => arguments.iter().copied().for_each(visit),
+            Self::Branch { condition, .. } => visit(*condition),
+            Self::StateDispatch { state, .. } => visit(*state),
+            Self::Unreachable => (),
+        }
+    }
+
+    pub(crate) fn visit_successors(&self, mut visit: impl FnMut(ValkyrieMirBlockId)) {
+        match self {
+            Self::Jump { target, .. } | Self::PerformEffect { resume_target: target, .. } => visit(*target),
+            Self::Branch { then_target, else_target, .. } => {
+                visit(*then_target);
+                visit(*else_target);
+            }
+            Self::StateDispatch { cases, default_target, .. } => {
+                cases.iter().for_each(|(_, target)| visit(*target));
+                visit(*default_target);
+            }
+            Self::Return { .. } | Self::YieldToRuntime { .. } | Self::Unreachable => (),
+        }
+    }
 }
 
 /// Semantic MIR 中不依赖目标的 effect 类别。

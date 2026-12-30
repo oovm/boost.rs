@@ -111,7 +111,6 @@ impl SlotPlan {
     // slots overwritten by the next construction.
     fn plan_direct_projections(&mut self, function: &ValkyrieMirFunction) {
         use ValkyrieMirOperation as Op;
-        use ValkyrieMirTerminator as Term;
         #[derive(Clone, Copy)]
         enum Carrier {
             Tuple(ValkyrieMirBlockId, usize),
@@ -162,73 +161,15 @@ impl SlotPlan {
                     }
                     continue;
                 }
-                let mut reject = |value: &MirValueId| {
-                    candidates.remove(&origin(value));
-                };
-                match &instruction.operation {
-                    Op::TupleGet { .. } | Op::SumPayloadGet { .. } | Op::SumVariantIs { .. } => unreachable!(),
-                    Op::Copy { source } | Op::Cast { source, .. } => reject(source),
-                    Op::StoreVar { value, .. } if !instruction.results.is_empty() => reject(value),
-                    Op::StoreVar { .. } | Op::LoadConstant { .. } => (),
-                    Op::AggregateCopy { source, destination } => {
-                        reject(source);
-                        reject(destination);
-                    }
-                    Op::Invoke { callee, arguments } => {
-                        if let ValkyrieMirCallee::Value(value) = callee {
-                            reject(value);
-                        }
-                        arguments.iter().for_each(reject);
-                    }
-                    Op::LoadFunctionRef { environment, .. } => {
-                        if let Some(ValkyrieMirOperand::Value(value)) = environment {
-                            reject(value);
-                        }
-                    }
-                    Op::SumNew { payload, .. } => payload.iter().for_each(reject),
-                    Op::FieldGet { object, .. } => reject(object),
-                    Op::StructNew { fields, .. } => fields.iter().for_each(|(_, value)| reject(value)),
-                    Op::FieldSet { object, value, .. } => {
-                        reject(object);
-                        reject(value);
-                    }
-                    Op::ArrayGet { array, index } => {
-                        reject(array);
-                        reject(index);
-                    }
-                    Op::ArrayNew { length, initialization, .. } => {
-                        reject(length);
-                        if let ValkyrieMirArrayInitialization::Fill(value) = initialization {
-                            reject(value);
-                        }
-                    }
-                    Op::TupleNew { fields, .. } | Op::ArrayFromElements { elements: fields, .. } => fields.iter().for_each(reject),
-                    Op::ArraySet { array, index, value } => {
-                        reject(array);
-                        reject(index);
-                        reject(value);
-                    }
-                    Op::ArrayLength { array } => reject(array),
-                    Op::NullIsNull { value } | Op::NullUnwrap { value } => reject(value),
-                    Op::PointerDeref { pointer } => reject(pointer),
-                    Op::PointerStore { pointer, value } => {
-                        reject(pointer);
-                        reject(value);
-                    }
+                if !matches!(instruction.operation, Op::StoreVar { .. } if instruction.results.is_empty()) {
+                    instruction.operation.visit_inputs(|value| {
+                        candidates.remove(&origin(&value));
+                    });
                 }
             }
-            let mut reject = |value: &MirValueId| {
-                candidates.remove(&origin(value));
-            };
-            match &block.terminator {
-                Term::Return { value } | Term::PerformEffect { payload: value, .. } | Term::YieldToRuntime { payload: value, .. } => {
-                    value.iter().for_each(reject)
-                }
-                Term::Jump { arguments, .. } => arguments.iter().for_each(reject),
-                Term::Branch { condition, .. } => reject(condition),
-                Term::StateDispatch { state, .. } => reject(state),
-                Term::Unreachable => (),
-            }
+            block.terminator.visit_inputs(|value| {
+                candidates.remove(&origin(&value));
+            });
         }
         // Bound additional frame space; larger functions keep the boxed ABI.
         let limit = (self.local_types.len() + 32).min(256);
