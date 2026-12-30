@@ -448,6 +448,77 @@ pub unsafe extern "C" fn nyar_gc_v0_retain_trace_window(
     heap.0.retain_trace_window(holder.addr(), source.addr(), start, end).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Attaches fresh typed storage to an unpublished holder. No element is visible yet.
+///
+/// # Safety
+/// The caller owns the fresh holder and keeps it live, has exclusive access to
+/// the heap, and supplies a validated closed element descriptor as in allocate_windowed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_allocate(
+    heap: *mut Heap, holder: *const u8, alignment: usize, element: *const GuardedRegionV0, capacity: usize,
+) -> Status {
+    if !element.is_aligned() { return Status::InvalidArgument; }
+    let (Some(heap), Some(element)) = (unsafe { heap.as_mut() }, unsafe { element.as_ref() }) else { return Status::InvalidArgument };
+    let element = match unsafe { copy_guarded_region(element) } { Ok(element) => element, Err(status) => return status };
+    heap.0.allocate_storage(holder.addr(), alignment, element, capacity).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Grants the fresh holder access to part of the source's visible range.
+///
+/// # Safety
+/// Both holders must remain live, the destination must be unpublished, and the
+/// caller must prove the same closed element type and granted access mode.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_view(
+    heap: *mut Heap, holder: *const u8, source: *const u8, start: usize, end: usize, writable: u32,
+) -> Status {
+    if writable > 1 { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.storage_view(holder.addr(), source.addr(), start..end, writable != 0).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Shrinks the owner's visible range. Other holders retain their ranges.
+///
+/// # Safety
+/// The caller must keep the holder live and update guest length before any safepoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_truncate(heap: *mut Heap, holder: *const u8, len: usize) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.truncate_storage(holder.addr(), len).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Materializes an element into a disjoint, caller-owned slot. Does not collect.
+///
+/// # Safety
+/// The holder is live and has the exact element type of the supplied out slot.
+/// The slot is valid for a disjoint write of len initialized bytes on success.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_read(
+    heap: *mut Heap, holder: *const u8, index: usize, out: *mut u8, len: usize,
+) -> Status {
+    if out.is_null() || len == 0 || len > isize::MAX as usize { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    // The out slot may be uninitialized. Do not create an initialized slice of it.
+    let out = unsafe { slice::from_raw_parts_mut(out.cast::<core::mem::MaybeUninit<u8>>(), len) };
+    heap.0.read_storage(holder.addr(), index, out).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Copies an element into a writable slot, or publishes the next owner slot.
+///
+/// # Safety
+/// The holder is live and the caller has the verified closed element type and
+/// permission. The input must point to a disjoint, initialized physical slot
+/// (including padding); heap-domain references must remain live during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_write(
+    heap: *mut Heap, holder: *const u8, index: usize, data: *const u8, len: usize, append: u32,
+) -> Status {
+    if append > 1 || len == 0 { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    let data = match unsafe { descriptor_slice(data, len) } { Ok(data) => data, Err(status) => return status };
+    heap.0.write_storage(holder.addr(), index, data, append != 0).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Seals fresh backing bytes and grants the backing holder read-only access
 /// to exactly the specified half-open range. Does not collect.
 ///

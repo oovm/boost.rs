@@ -8,7 +8,7 @@ use compiler_emitter::emitter_backend_machine::{
     NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
     Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
     allocate_guarded_win64, allocate_untraced_bytes_win64, publish_initialized_extent_win64, replace_root_snapshot,
-    allocate_windowed_win64, clear_trace_window_win64, publish_trace_window_win64,
+    allocate_typed_storage_win64, allocate_windowed_win64, clear_trace_window_win64, publish_trace_window_win64,
 };
 use interpreter_gc::native::{NativeCollectionStats, NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -70,7 +70,7 @@ fn emitted_win64_store_changes_the_precise_object_graph() {
     let frame = heap.enter_root_frame(1).unwrap();
     let parent = heap.allocate(64, TraceRegion::new(2 * word, vec![word]).unwrap(), None).unwrap();
     let scalar = TraceRegion::new(word, []).unwrap();
-    let unrelated = heap.allocate(word, scalar.clone(), None).unwrap();
+    let unrelated = heap.allocate(word, TraceRegion::new(word, []).unwrap(), None).unwrap();
     let child = heap.allocate(word, scalar, None).unwrap();
     heap.publish_root(frame, 0, parent.addr()).unwrap();
     // Both objects are live allocations in this domain, and no GC can run inside this setter.
@@ -171,6 +171,12 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let mut extent: Vec<_> = (0..3).map(|index| Lir::LoadParam { index, slot: u16::from(index) }).collect();
     extent.extend(publish_initialized_extent_win64(runtime_link, 0, 1, 2));
     extent.push(Lir::Return);
+    let mut typed: Vec<_> = (0..3).map(|index| Lir::LoadParam { index, slot: u16::from(index) }).collect();
+    let element = Win64TraceRegion { bytes: 1, references: &[], conditional: &[] };
+    assert!(allocate_typed_storage_win64(runtime_link, 0, 1, 1, element, 2, 2, 1, 0).is_err());
+    let (allocate_typed, typed_end) = allocate_typed_storage_win64(runtime_link, 0, 1, 1, element, 2, 3, 1, 0).unwrap();
+    typed.extend(allocate_typed);
+    typed.extend([Lir::LoadI64(1), Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         X64ProgramFunction { name: "allocate_bytes".into(), slot_count: 9, instructions: allocate_bytes },
@@ -179,6 +185,9 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         X64ProgramFunction { name: "publish_extent".into(), slot_count: 3, instructions: extent },
         X64ProgramFunction { name: "publish_window".into(), slot_count: 5, instructions: window },
         X64ProgramFunction { name: "clear_window".into(), slot_count: 2, instructions: clear },
+        X64ProgramFunction { name: "attach_storage".into(), slot_count: typed_end, instructions: typed },
+        make_thunk("write_storage", "nyar_gc_v0_storage_write", 6),
+        make_thunk("read_storage", "nyar_gc_v0_storage_read", 5),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("collection_stats", "nyar_gc_v0_collection_stats", 2),
@@ -222,6 +231,12 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"publish_window"));
         let clear_window: unsafe extern "system" fn(*mut c_void, *mut u8) -> u32 =
             std::mem::transmute(symbol(&module, c"clear_window"));
+        let attach_storage: unsafe extern "system" fn(*mut c_void, *const u8, usize) -> usize =
+            std::mem::transmute(symbol(&module, c"attach_storage"));
+        let write_storage: unsafe extern "system" fn(*mut c_void, *const u8, usize, *const u8, usize, u32) -> u32 =
+            std::mem::transmute(symbol(&module, c"write_storage"));
+        let read_storage: unsafe extern "system" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> u32 =
+            std::mem::transmute(symbol(&module, c"read_storage"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let collection_stats: unsafe extern "system" fn(*mut c_void, *mut NativeCollectionStats) -> u32 =
@@ -444,6 +459,30 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 1);
+        let mut holder = ptr::null_mut();
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut holder), 0);
+        assert_eq!(push_frame(heap, 1), 0);
+        assert_eq!(publish_one(heap, holder.addr()), 0);
+        assert_eq!(attach_storage(heap, holder, usize::MAX), 0);
+        assert_eq!(attach_storage(heap, holder, 19), 1);
+        assert_eq!(attach_storage(heap, holder, 19), 0);
+        let mut output = 0x9au8;
+        assert_eq!(read_storage(heap, holder, 0, &mut output, 1), 1);
+        assert_eq!(output, 0x9a);
+        for (index, byte) in [0x63u8, 0, 0xff].iter().enumerate() {
+            assert_eq!(write_storage(heap, holder, index, byte, 1, 1), 0);
+        }
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 0);
+        for (index, byte) in [0x63u8, 0, 0xff].iter().enumerate() {
+            assert_eq!(read_storage(heap, holder, index, &mut output, 1), 0);
+            assert_eq!(output, *byte);
+        }
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 2);
+        assert_eq!(stats(heap, &mut accounting), 0);
+        assert_eq!(accounting.live_backing_bytes, 0);
         destroy(foreign);
         destroy(heap);
     }

@@ -320,6 +320,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn typed_storage_access_and_tracing_follow_each_live_holder() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let tag = [TagTestV0 { offset: 0, width: word, expected: 1 }];
+        let refs = [ConditionalReferenceV0 { offset: word, tests: tag.as_ptr(), test_count: 1 }];
+        let element = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: 2 * word, ..plain }, conditional: refs.as_ptr(), conditional_count: 1,
+        };
+        let bytes = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: 1, ..plain }, conditional: ptr::null(), conditional_count: 0,
+        };
+        unsafe {
+            let fresh = || {
+                let mut address = ptr::null_mut();
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, &mut address), Status::Ok);
+                address
+            };
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 3), Status::Ok);
+            let (owner, left, right, gap, saved, other, forged) = (fresh(), fresh(), fresh(), fresh(), fresh(), fresh(), fresh());
+            for (count, holder) in [owner, left, right].into_iter().enumerate() {
+                assert_eq!(nyar_gc_v0_set_root(heap.0, count, holder), Status::Ok);
+            }
+            let mut out = [usize::MAX; 2];
+            let read = |holder, index, out: &mut [usize; 2]| nyar_gc_v0_storage_read(heap.0, holder, index, out.as_mut_ptr().cast(), 2 * word);
+            let write = |holder, index, value: [usize; 2], append| nyar_gc_v0_storage_write(heap.0, holder, index, value.as_ptr().cast(), 2 * word, append);
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, owner, word, &element, 6), Status::Ok);
+            assert_eq!(read(owner, 0, &mut out), Status::InvalidArgument);
+            assert_eq!(out, [usize::MAX; 2]);
+            assert_eq!(write(owner, 1, [0, 9], 1), Status::InvalidArgument);
+            assert_eq!(write(owner, 0, [1, 1], 1), Status::UnknownReference);
+            assert_eq!(read(owner, 0, &mut out), Status::InvalidArgument);
+            for (i, value) in [[0, 17], [1, saved.addr()], [1, gap.addr()], [1, other.addr()]].into_iter().enumerate() {
+                assert_eq!(write(owner, i, value, 1), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, left, owner, 1, 2, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, right, owner, 3, 4, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, forged, left, 0, 1, 1), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, forged, left, 0, 1), Status::InvalidArgument);
+            assert_eq!(write(left, 0, [0, 99], 0), Status::InvalidArgument);
+            assert_eq!(write(right, 0, [1, 1], 0), Status::UnknownReference);
+            assert_eq!(read(right, 0, &mut out), Status::Ok);
+            assert_eq!(out, [1, other.addr()]);
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, owner, 0), Status::Ok);
+            let mut swept = 0;
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 2, "gap and failed view holder are unreachable");
+            assert_eq!(read(owner, 1, &mut out), Status::InvalidArgument);
+            assert_eq!(read(left, 0, &mut out), Status::Ok);
+            assert_eq!(out, [1, saved.addr()]);
+            assert_eq!(read(right, 0, &mut out), Status::Ok);
+            assert_eq!(out, [1, other.addr()]);
+            // Replace the list's owner with fresh storage. The old windows and
+            // the active conditional references survive on the old backing.
+            let replacement = fresh();
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, replacement), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, replacement, 1, &bytes, 16), Status::Ok);
+            for (i, byte) in [0x61u8, 0x00, 0xfc].into_iter().enumerate() {
+                assert_eq!(nyar_gc_v0_storage_write(heap.0, replacement, i, &byte, 1, 1), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1, "only the previous owner dies");
+            assert_eq!(read(right, 0, &mut out), Status::Ok);
+            assert_eq!(out, [1, other.addr()]);
+            assert_eq!(write(right, 0, [0, other.addr()], 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1, "an inactive conditional word does not keep its former payload");
+            let mut byte = core::mem::MaybeUninit::<u8>::uninit();
+            assert_eq!(nyar_gc_v0_storage_read(heap.0, replacement, 2, byte.as_mut_ptr(), 1), Status::Ok);
+            assert_eq!(byte.assume_init(), 0xfc);
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 6, "two windows, one active payload, two backings, and the replacement owner");
+        }
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn packed_tags_keep_only_the_active_payload() {

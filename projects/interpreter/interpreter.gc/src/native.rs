@@ -3,7 +3,7 @@
 
 use crate::mark;
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
-use core::{cell::Cell, mem::size_of, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
+use core::{cell::Cell, mem::{MaybeUninit, size_of}, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
 
 const WORD: usize = size_of::<usize>();
 const MIN_COLLECTION_DEBT_BYTES: usize = 256 * 1024;
@@ -137,13 +137,23 @@ struct Allocation {
 enum ElementTrace {
     Prefix(usize),
     Windows,
+    TypedStorage,
     ReadOnlyBytes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowAccess {
+    TraceOnly,
+    ReadOnlyBytes,
+    StorageOwner,
+    StorageRead,
+    StorageWrite,
 }
 
 struct TraceWindow {
     storage: usize,
     elements: Range<usize>,
-    read_only_bytes: bool,
+    access: WindowAccess,
 }
 
 impl Allocation {
@@ -153,24 +163,7 @@ impl Allocation {
 
     fn visit_region(&self, shape: &TraceRegion, base: usize, mut visit: impl FnMut(usize)) {
         let read = |offset: usize| self.storage[self.start + (base + offset) / WORD].get();
-        for offset in shape.reference_offsets.iter() {
-            visit(read(*offset));
-        }
-        for reference in shape.conditional.iter() {
-            if reference.guards.iter().all(|test| {
-                let word = read(test.offset);
-                match test.value {
-                    Discriminant::Word(expected) => word == expected,
-                    Discriminant::U32(expected) => {
-                        let bytes = word.to_ne_bytes();
-                        let start = test.offset % WORD;
-                        u32::from_ne_bytes(bytes[start..start + size_of::<u32>()].try_into().unwrap()) == expected
-                    }
-                }
-            }) {
-                visit(read(reference.offset));
-            }
-        }
+        visit_references(shape, read, &mut visit);
     }
 
     fn visit_elements(&self, elements: Range<usize>, mut visit: impl FnMut(usize)) {
@@ -180,6 +173,27 @@ impl Allocation {
             for index in elements {
                 self.visit_region(element, self.prefix.bytes + index * element.bytes, &mut visit);
             }
+        }
+    }
+}
+
+fn visit_references(shape: &TraceRegion, read: impl Fn(usize) -> usize, mut visit: impl FnMut(usize)) {
+    for offset in shape.reference_offsets.iter() {
+        visit(read(*offset));
+    }
+    for reference in shape.conditional.iter() {
+        if reference.guards.iter().all(|test| {
+            let word = read(test.offset);
+            match test.value {
+                Discriminant::Word(expected) => word == expected,
+                Discriminant::U32(expected) => {
+                    let bytes = word.to_ne_bytes();
+                    let start = test.offset % WORD;
+                    u32::from_ne_bytes(bytes[start..start + size_of::<u32>()].try_into().unwrap()) == expected
+                }
+            }
+        }) {
+            visit(read(reference.offset));
         }
     }
 }
@@ -441,6 +455,24 @@ impl NativeHeap {
         self.allocate_object(alignment, prefix, Some((element, count)), ElementTrace::Windows)
     }
 
+    /// Attaches an empty, writable typed storage range to an unpublished holder.
+    /// The backing has a separate lifetime and is never exposed as an address.
+    pub fn allocate_storage(
+        &mut self, holder: usize, alignment: usize, element: TraceRegion, capacity: usize,
+    ) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        if self.windows.contains_key(&holder) || element.bytes == 0 {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        if !alignment.is_power_of_two() || element.bytes % alignment != 0 || (element.has_references() && alignment < WORD) {
+            return Err(NativeHeapError::InvalidAlignment);
+        }
+        let backing = self.allocate_object(alignment, TraceRegion::new(0, [])?, Some((element, capacity)), ElementTrace::TypedStorage)?;
+        let storage = self.by_address[&backing.addr()];
+        self.windows.insert(holder, TraceWindow { storage, elements: 0..0, access: WindowAccess::StorageOwner });
+        Ok(())
+    }
+
     fn allocate_object(
         &mut self,
         alignment: usize,
@@ -535,12 +567,12 @@ impl NativeHeap {
         {
             return Err(NativeHeapError::InvalidElementExtent);
         }
-        self.replace_window(holder, TraceWindow { storage, elements, read_only_bytes: false })?;
+        self.replace_window(holder, TraceWindow { storage, elements, access: WindowAccess::TraceOnly })?;
         Ok(())
     }
 
     fn replace_window(&mut self, holder: usize, window: TraceWindow) -> Result<(), NativeHeapError> {
-        if self.windows.get(&holder).is_some_and(|edge| edge.read_only_bytes) {
+        if self.windows.get(&holder).is_some_and(|edge| edge.access != WindowAccess::TraceOnly) {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         self.windows.insert(holder, window);
@@ -551,7 +583,7 @@ impl NativeHeap {
     /// A caller with other live holders must leave their edges unchanged.
     pub fn clear_trace_window(&mut self, holder: usize) -> Result<(), NativeHeapError> {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
-        if self.windows.get(&slot).is_some_and(|edge| edge.read_only_bytes) {
+        if self.windows.get(&slot).is_some_and(|edge| edge.access != WindowAccess::TraceOnly) {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         self.windows.remove(&slot);
@@ -563,6 +595,100 @@ impl NativeHeap {
     /// This changes tracing only; the caller still owns the access permissions.
     pub fn retain_trace_window(&mut self, holder: usize, source: usize, start: usize, end: usize) -> Result<(), NativeHeapError> {
         self.retain_window(holder, source, start..end, false)
+    }
+
+    /// Installs a subrange in a fresh holder. Neither a trace-only edge nor
+    /// a read-only view can issue a writable view.
+    pub fn storage_view(&mut self, holder: usize, source: usize, range: Range<usize>, writable: bool) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        if self.windows.contains_key(&holder) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let source = self.storage_window(source)?;
+        if range.start > range.end || range.end > source.elements.len() || (writable && source.access == WindowAccess::StorageRead) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let window = TraceWindow {
+            storage: source.storage,
+            elements: (source.elements.start + range.start)..(source.elements.start + range.end),
+            access: if writable { WindowAccess::StorageWrite } else { WindowAccess::StorageRead },
+        };
+        self.windows.insert(holder, window);
+        Ok(())
+    }
+
+    /// Shrinks the owner's visible range without changing its other holders.
+    pub fn truncate_storage(&mut self, holder: usize, len: usize) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        let window = self.windows.get_mut(&holder).ok_or(NativeHeapError::InvalidElementExtent)?;
+        if window.access != WindowAccess::StorageOwner || len > window.elements.end {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        window.elements.end = len;
+        Ok(())
+    }
+
+    fn storage_window(&self, holder: usize) -> Result<&TraceWindow, NativeHeapError> {
+        let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        self.windows.get(&slot).filter(|edge| {
+            matches!(edge.access, WindowAccess::StorageOwner | WindowAccess::StorageRead | WindowAccess::StorageWrite)
+        }).ok_or(NativeHeapError::InvalidElementExtent)
+    }
+
+    /// Copies one visible element, never an address into the backing store.
+    pub fn read_storage(&self, holder: usize, index: usize, out: &mut [MaybeUninit<u8>]) -> Result<(), NativeHeapError> {
+        let window = self.storage_window(holder)?;
+        let backing = self.objects[window.storage].as_ref().expect("live storage edge");
+        let (element, _) = backing.elements.as_ref().expect("typed storage layout");
+        if index >= window.elements.len() || out.len() != element.bytes {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let offset = (window.elements.start + index) * element.bytes;
+        for (index, dest) in out.iter_mut().enumerate() {
+            let byte = offset + index;
+            dest.write(backing.storage[backing.start + byte / WORD].get().to_ne_bytes()[byte % WORD]);
+        }
+        Ok(())
+    }
+
+    /// Replaces an already visible element or appends to the owner. Active
+    /// references are validated before any bytes or the visible range change.
+    pub fn write_storage(&mut self, holder: usize, index: usize, value: &[u8], append: bool) -> Result<(), NativeHeapError> {
+        let window = self.storage_window(holder)?;
+        let backing = self.objects[window.storage].as_ref().expect("live storage edge");
+        let (element, capacity) = backing.elements.as_ref().expect("typed storage layout");
+        let len = window.elements.len();
+        if value.len() != element.bytes || if append {
+            window.access != WindowAccess::StorageOwner || index != len || index >= *capacity
+        } else {
+            window.access == WindowAccess::StorageRead || index >= len
+        } {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let mut invalid = None;
+        visit_references(element, |offset| usize::from_ne_bytes(value[offset..offset + WORD].try_into().unwrap()), |address| {
+            if address != 0 && !self.by_address.contains_key(&address) {
+                invalid.get_or_insert(address);
+            }
+        });
+        if let Some(address) = invalid { return Err(NativeHeapError::UnknownReference(address)); }
+        let offset = (window.elements.start + index) * element.bytes;
+        let mut written = 0;
+        while written < value.len() {
+            let byte = offset + written;
+            let cell = &backing.storage[backing.start + byte / WORD];
+            let start = byte % WORD;
+            let count = (WORD - start).min(value.len() - written);
+            let mut word = if count == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
+            word[start..start + count].copy_from_slice(&value[written..written + count]);
+            cell.set(usize::from_ne_bytes(word));
+            written += count;
+        }
+        if append {
+            let slot = self.by_address[&holder];
+            self.windows.get_mut(&slot).expect("active storage owner").elements.end += 1;
+        }
+        Ok(())
     }
 
     /// Freezes fresh byte storage, granting its own holder a read-only view of
@@ -579,7 +705,7 @@ impl NativeHeap {
         {
             return Err(NativeHeapError::InvalidElementExtent);
         }
-        self.windows.insert(storage, TraceWindow { storage, elements, read_only_bytes: true });
+        self.windows.insert(storage, TraceWindow { storage, elements, access: WindowAccess::ReadOnlyBytes });
         object.element_trace = ElementTrace::ReadOnlyBytes;
         Ok(())
     }
@@ -594,20 +720,23 @@ impl NativeHeap {
         let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
         let source = *self.by_address.get(&source).ok_or(NativeHeapError::UnknownReference(source))?;
         let window = self.windows.get(&source).ok_or(NativeHeapError::InvalidElementExtent)?;
-        if range.start > range.end || range.end > window.elements.len() || (read_only_bytes && !window.read_only_bytes) {
+        if matches!(window.access, WindowAccess::StorageOwner | WindowAccess::StorageRead | WindowAccess::StorageWrite) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        if range.start > range.end || range.end > window.elements.len() || (read_only_bytes && window.access != WindowAccess::ReadOnlyBytes) {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         let retained = TraceWindow {
             storage: window.storage,
             elements: (window.elements.start + range.start)..(window.elements.start + range.end),
-            read_only_bytes,
+            access: if read_only_bytes { WindowAccess::ReadOnlyBytes } else { WindowAccess::TraceOnly },
         };
         self.replace_window(holder, retained)
     }
 
     fn byte_window(&self, holder: usize) -> Result<(&Allocation, &Range<usize>), NativeHeapError> {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
-        let window = self.windows.get(&slot).filter(|edge| edge.read_only_bytes).ok_or(NativeHeapError::InvalidElementExtent)?;
+        let window = self.windows.get(&slot).filter(|edge| edge.access == WindowAccess::ReadOnlyBytes).ok_or(NativeHeapError::InvalidElementExtent)?;
         let backing = self.objects[window.storage].as_ref().expect("live window must refer to live storage");
         debug_assert!(matches!(backing.element_trace, ElementTrace::ReadOnlyBytes));
         Ok((backing, &window.elements))

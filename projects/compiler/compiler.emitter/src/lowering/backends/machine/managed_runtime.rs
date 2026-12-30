@@ -274,6 +274,34 @@ fn emit_guarded_allocation_win64(
     Ok((writer.instructions, end))
 }
 
+/// Attach an initially empty typed region to a fresh holder. The guest must
+/// keep the holder live, use the same closed element shape for all access, and
+/// publish the holder only after success. This call does not collect.
+pub fn allocate_typed_storage_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, holder: u16, alignment: u32, element: Win64TraceRegion<'_>,
+    capacity: u16, scratch: u16, success: u32, failure: u32,
+) -> Result<(Vec<X64TextInstruction>, u16), String> {
+    if !alignment.is_power_of_two() || element.bytes == 0 || element.bytes % alignment != 0 {
+        return Err("invalid Win64 typed storage layout".into());
+    }
+    let mut writer = Win64DescriptorWriter { cursor: scratch, instructions: Vec::new() };
+    let descriptor = writer.region(element)?;
+    let args = writer.reserve(2)?;
+    let end = writer.cursor;
+    if [heap, holder, capacity].iter().any(|slot| (scratch..end).contains(slot)) {
+        return Err("Win64 typed storage scratch overlaps an input slot".into());
+    }
+    writer.store(u64::from(alignment), args);
+    writer.address(Some(descriptor), args - 1);
+    writer.instructions.extend([
+        LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: holder, index: 1 },
+        LoadSlotToArg { slot: args, index: 2 }, LoadSlotToArg { slot: args - 1, index: 3 },
+        StoreSlotToStackArg { slot: capacity, index: 0 }, runtime.call("nyar_gc_v0_storage_allocate"),
+        ZeroExtend32, JumpIfZero(success), Jump(failure), Label(success),
+    ]);
+    Ok((writer.instructions, end))
+}
+
 /// Set the initialized extent after all new active references are valid. The
 /// caller owns the visibility proof, including any existing views. The status
 /// is returned in rax; this operation cannot collect.

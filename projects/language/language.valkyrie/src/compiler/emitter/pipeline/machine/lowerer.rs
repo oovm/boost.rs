@@ -4588,12 +4588,41 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                     *op = NativeRuntimeLink::InImage.call("nyar_gc_v0_stats");
                 }
             }
-            use compiler_emitter::emitter_backend_machine::allocate_traced_object_win64;
+            use compiler_emitter::emitter_backend_machine::{Win64TraceRegion, allocate_traced_object_win64, allocate_typed_storage_win64};
             // The guest fixture exposes bytes only through its published window.
             // Its holder has no byte address or length fields to inspect.
             // Collect on every conversion to test both the current buffer and all
             // already converted arguments through the same shadow stack.
             let runtime = NativeRuntimeLink::InImage;
+            // Verify the typed storage relocation against the selected
+            // freestanding archive, in the same image as the Node wrapper.
+            let mut typed_storage = vec![
+                Lir::LoadParam { index: 0, slot: 0 },
+                Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(1),
+                Lir::LoadParam { index: 1, slot: 2 },
+            ];
+            typed_storage.extend(allocate_traced_object_win64(runtime, 1, 8, 8, &[], 6, 0, 3).unwrap());
+            typed_storage.extend([Lir::StoreSlot(3), Lir::LoadI64(1), Lir::StoreSlot(4), Lir::LoadI64(0), Lir::StoreSlot(5)]);
+            let (attach, end) = allocate_typed_storage_win64(runtime, 1, 3, 1,
+                Win64TraceRegion { bytes: 1, references: &[], conditional: &[] }, 4, 8, 1, 3).unwrap();
+            typed_storage.extend(attach);
+            typed_storage.extend([
+                Lir::LoadSlotAddress(2), Lir::StoreSlot(6),
+                Lir::LoadSlotToArg { slot: 1, index: 0 }, Lir::LoadSlotToArg { slot: 3, index: 1 },
+                Lir::LoadSlotToArg { slot: 5, index: 2 }, Lir::LoadSlotToArg { slot: 6, index: 3 },
+                Lir::StoreSlotToStackArg { slot: 4, index: 0 }, Lir::StoreSlotToStackArg { slot: 4, index: 1 },
+                runtime.call("nyar_gc_v0_storage_write"), Lir::ZeroExtend32, Lir::JumpIfZero(2), Lir::Jump(3), Lir::Label(2),
+                Lir::LoadI64(0), Lir::StoreSlot(7), Lir::LoadSlotAddress(7), Lir::StoreSlot(6),
+                Lir::LoadSlotToArg { slot: 1, index: 0 }, Lir::LoadSlotToArg { slot: 3, index: 1 },
+                Lir::LoadSlotToArg { slot: 5, index: 2 }, Lir::LoadSlotToArg { slot: 6, index: 3 },
+                Lir::StoreSlotToStackArg { slot: 4, index: 0 }, runtime.call("nyar_gc_v0_storage_read"),
+                Lir::ZeroExtend32, Lir::JumpIfZero(4), Lir::Jump(3), Lir::Label(4), Lir::LoadSlot(7), Lir::Return,
+                Lir::Label(3), Lir::LoadI64(-1), Lir::Return,
+            ]);
+            guest.push(X64ProgramFunction { name: "fixture_typed_storage".into(), slot_count: end, instructions: typed_storage });
+            let read_typed = HostMethod {
+                name: "readTyped".into(), symbol: "fixture_typed_storage".into(), parameters: vec![Param::Int64], returns: HostValueKind::Int64,
+            };
             let verify_collect = |heap, swept, ready| vec![
                 Lir::LoadSlotToArg { slot: heap, index: 0 },
                 Lir::LoadSlotAddress(swept), Lir::StoreSlot(swept), Lir::LoadSlotToArg { slot: swept, index: 1 },
@@ -4669,7 +4698,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             };
             let input = X64ExtensionProgramInput::new(
                 X64Platform::windows_x64(), HostModule::Node, "node.exe".into(), Vec::new(), guest,
-                vec![method.clone(), counter.clone(), inspect_text], Vec::new(), None, ".node".into(), None, None,
+                vec![method.clone(), counter.clone(), inspect_text, read_typed], Vec::new(), None, ".node".into(), None, None,
             ).with_managed_text_input("fixture_convert_text".into()).unwrap();
             use std::path::Path;
             let archive = std::fs::read(archive).expect("read selected runtime archive");
@@ -4700,12 +4729,17 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let static_script = folder.join("probe-static.cjs");
             std::fs::write(&static_script, r#"
 const assert = require('node:assert/strict');
-const { run, heapCounter, inspectText } = require('./managed_static.node');
+const { run, heapCounter, inspectText, readTyped } = require('./managed_static.node');
 assert.equal(heapCounter(false), 0n);
 for (let i = 1n; i <= 1024n; ++i) {
     assert.equal(run(33n, true, false, i, false), i);
     assert.equal(heapCounter(true), 0n);
 }
+for (const byte of [0n, 1n, 0x83n, 0xffn]) {
+    assert.equal(readTyped(byte), byte);
+    assert.equal(heapCounter(true), 0n);
+}
+console.log('managed typed storage: packed bytes through the statically linked ABI, zero live backing after each');
 assert.equal(run(9223372036854775806n, true, true, 9223372036854775805n, true), 9223372036854775805n);
 assert.ok(heapCounter(false) > 1024n);
 console.log('managed single image: 1024 successful calls; zero live backing after each call');
