@@ -81,7 +81,12 @@ fn hundred_task_capacity_acceptance() {
     let crash = outcome.results.iter().find(|result| result.task_id == "game-097").unwrap();
     assert_eq!(crash.status, RunStatus::Crashed);
     assert!(crash.synthetic, "crash has no worker report and is synthesized by the scheduler");
-    assert!(crash.exit_code.is_some(), "abnormal exit code recorded: {:?}", crash.exit_code);
+    // Unix 上 abort 以信号终止时没有退出码；Windows 上为异常码。两种都必须合成崩溃现场并留下诊断。
+    assert!(
+        crash.exit_code.is_some() || crash.detail.as_deref().is_some_and(|detail| detail.contains("exit code none")),
+        "abnormal exit code not recorded: {:?}",
+        crash.exit_code
+    );
     assert!(crash.report_json.contains("\"status\":\"crashed\""));
     assert!(crash.detail.as_deref().unwrap_or_default().contains("without report"));
 
