@@ -1117,7 +1117,7 @@ pub(super) fn node_method_wrapper_with_runtime(
     let input_frame_slot = swept_slot + 1;
     let byte_alloc_scratch = input_frame_slot + 1;
     let roots_text = managed && text_param_count != 0;
-    let slot_count = slot_count + if roots_text { 12 } else if managed { 4 } else { 0 };
+    let mut slot_count = slot_count + if roots_text { 5 } else if managed { 4 } else { 0 };
     const COLLECTED: u32 = 602;
     const BOXED: u32 = 603;
     const GUEST_SUCCEEDED: u32 = 604;
@@ -1465,7 +1465,19 @@ pub(super) fn node_method_wrapper_with_runtime(
                 instructions.extend([
                     Lir::LoadSlot(length), Lir::AddRaxImmediate(1), Lir::JumpIfZero(allocation_failure_label), Lir::StoreSlot(capacity),
                 ]);
-                instructions.extend(super::allocate_untraced_bytes_win64(runtime, heap_slot, capacity, 1, byte_alloc_scratch, label + 1, allocation_failure_label)?);
+                // The producer can adopt this backing by publishing a window.
+                // N-API also needs room for a terminator; that extra byte is
+                // not part of the initialized UTF-8 input to the constructor.
+                let layout = super::Win64GuardedAllocation {
+                    alignment: 1,
+                    prefix: super::Win64TraceRegion { bytes: 0, references: &[], conditional: &[] },
+                    tail: Some((super::Win64TraceRegion { bytes: 1, references: &[], conditional: &[] }, capacity)),
+                };
+                let (allocation, end) = super::allocate_windowed_win64(
+                    runtime, heap_slot, layout, byte_alloc_scratch, label + 1, allocation_failure_label,
+                )?;
+                slot_count = slot_count.max(end);
+                instructions.extend(allocation);
                 instructions.extend([
                     Lir::StoreSlot(base), Lir::LoadI64(i64::from(ordinal)), Lir::StoreSlot(root_index),
                     Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: root_index, index: 1 },

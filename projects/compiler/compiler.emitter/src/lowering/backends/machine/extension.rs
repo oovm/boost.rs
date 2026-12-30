@@ -128,8 +128,10 @@ impl X64ExtensionProgramInput {
     /// The local constructor receives (invocation context, rooted byte allocation base,
     /// initialized UTF-8 byte length), and returns a managed base in the same domain or
     /// sets the invocation failure word. The producer must verify this physical signature
-    /// and the returned representation. The constructor may adopt the base through a
-    /// traced reference; the bridge does not know the guest's private fields.
+    /// and the returned representation. The base is windowed byte storage. The
+    /// constructor can copy the initialized bytes or publish a retaining window
+    /// from the selected representation before the bridge replaces the temporary
+    /// byte root with the result. The bridge does not read guest fields.
     pub fn with_managed_text_input(self, constructor: String) -> Result<Self> {
         self.select_managed_runtime(Some(constructor))
     }
