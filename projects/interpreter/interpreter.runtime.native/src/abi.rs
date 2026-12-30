@@ -1,5 +1,5 @@
 use crate::native::{ConditionalReference, Discriminant, DiscriminantTest, NativeHeap, NativeHeapError, TraceRegion};
-pub use crate::native::{NativeHeapStats as HeapStatsV0, NativeHostRoot as HostRootV0};
+pub use crate::native::{NativeCollectionStats as CollectionStatsV0, NativeHeapStats as HeapStatsV0, NativeHostRoot as HostRootV0};
 use alloc::{boxed::Box, vec::Vec};
 use core::{mem::size_of, ptr, slice};
 
@@ -471,5 +471,21 @@ pub unsafe extern "C" fn nyar_gc_v0_stats(heap: *mut Heap, out: *mut HeapStatsV0
         return Status::InvalidArgument;
     };
     unsafe { ptr::write(out, heap.0.stats()) };
+    Status::Ok
+}
+
+/// Reads successful collection counts and last-cycle and high-water data.
+/// This query does not collect, allocate or write the payload stats structure.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible for this call.
+/// The non-null output must be valid for an aligned disjoint write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_collection_stats(heap: *mut Heap, out: *mut CollectionStatsV0) -> Status {
+    if out.is_null() {
+        return Status::InvalidArgument;
+    }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    unsafe { ptr::write(out, heap.0.collection_stats()) };
     Status::Ok
 }

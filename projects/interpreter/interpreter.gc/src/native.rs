@@ -228,6 +228,41 @@ pub struct NativeHeapStats {
     pub live_objects: usize,
 }
 
+/// Native collector measurements. These count tracked buffers and slots;
+/// process commit, allocator retention and tree node storage are separate.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeCollectionStats {
+    /// Successful explicit and debt-triggered collections, including empty cycles.
+    pub collections: u64,
+    /// Successful debt-triggered collections, included in collections.
+    pub debt_collections: u64,
+    /// Backing bytes tracked immediately before the last successful collection.
+    pub last_before_backing_bytes: usize,
+    /// Reachable backing bytes after the last successful collection.
+    pub last_after_backing_bytes: usize,
+    /// Tracked objects immediately before the last successful collection.
+    pub last_before_objects: usize,
+    /// Reachable objects after the last successful collection.
+    pub last_after_objects: usize,
+    /// Highest tracked backing bytes, including garbage awaiting collection.
+    pub peak_backing_bytes: usize,
+    /// Highest simultaneous tracked objects, including garbage awaiting collection.
+    pub peak_objects: usize,
+    /// Highest reachable backing bytes observed after a successful collection.
+    pub peak_surviving_backing_bytes: usize,
+    /// Highest reachable object count observed after a successful collection.
+    pub peak_surviving_objects: usize,
+    /// Peak simultaneously active shadow frames.
+    pub peak_root_frames: usize,
+    /// Peak reserved root slots across active shadow frames, including null slots.
+    pub peak_root_slots: usize,
+    /// Peak live host root handles.
+    pub peak_host_roots: usize,
+    /// Peak number of collector object slots, including reusable slots.
+    pub peak_object_slots: usize,
+}
+
 /// Native storage owned by one mutator. Separate domains cannot share object pointers.
 #[derive(Default)]
 pub struct NativeHeap {
@@ -243,6 +278,7 @@ pub struct NativeHeap {
     root_slots: Vec<usize>,
     host_roots: BTreeMap<NativeHostRoot, usize>,
     stats: NativeHeapStats,
+    collections: NativeCollectionStats,
     allocation_debt_bytes: usize,
     post_collection_bytes: usize,
     backing_limit: Option<usize>,
@@ -273,6 +309,8 @@ impl NativeHeap {
         let start = self.root_slots.len();
         self.root_slots.resize(start + slots, 0);
         self.root_frames.push(PublishedFrame { id, start });
+        self.collections.peak_root_frames = self.collections.peak_root_frames.max(self.root_frames.len());
+        self.collections.peak_root_slots = self.collections.peak_root_slots.max(self.root_slots.len());
         Ok(id)
     }
 
@@ -331,6 +369,7 @@ impl NativeHeap {
         }
         let root = NativeHostRoot(self.next_root_identity()?);
         self.host_roots.insert(root, address);
+        self.collections.peak_host_roots = self.collections.peak_host_roots.max(self.host_roots.len());
         Ok(root)
     }
 
@@ -444,6 +483,9 @@ impl NativeHeap {
         self.stats.acquired_bytes = self.stats.acquired_bytes.saturating_add(backing_bytes as u64);
         self.stats.live_requested_bytes += bytes;
         self.stats.live_backing_bytes += backing_bytes;
+        self.collections.peak_backing_bytes = self.collections.peak_backing_bytes.max(self.stats.live_backing_bytes);
+        self.collections.peak_objects = self.collections.peak_objects.max(self.by_address.len());
+        self.collections.peak_object_slots = self.collections.peak_object_slots.max(self.objects.len());
         self.allocation_debt_bytes = self.allocation_debt_bytes.saturating_add(backing_bytes);
         Ok(pointer)
     }
@@ -501,6 +543,11 @@ impl NativeHeap {
         NativeHeapStats { live_objects: self.live_count(), ..self.stats }
     }
 
+    /// Reads collection history and high water without walking the heap.
+    pub fn collection_stats(&self) -> NativeCollectionStats {
+        self.collections
+    }
+
     /// At a safepoint, collects after allocating at least as many backing
     /// bytes as survived the last collection, subject to a minimum interval.
     /// All live objects must be reachable from the published roots.
@@ -509,7 +556,9 @@ impl NativeHeap {
         if self.allocation_debt_bytes < self.post_collection_bytes.max(MIN_COLLECTION_DEBT_BYTES) {
             return Ok(None);
         }
-        self.collect().map(Some)
+        let swept = self.collect()?;
+        self.collections.debt_collections = self.collections.debt_collections.saturating_add(1);
+        Ok(Some(swept))
     }
 
     /// Collects from every shadow frame and persistent host root in this heap.
@@ -561,6 +610,7 @@ impl NativeHeap {
         }
 
         let before = self.live_count();
+        let backing_before = self.stats.live_backing_bytes;
         let dead = self.by_address.values().filter(|&&slot| !self.marked[slot]).count();
         self.free.try_reserve(dead).map_err(|_| NativeHeapError::AllocationTooLarge)?;
         self.by_address.retain(|_, slot| {
@@ -579,6 +629,13 @@ impl NativeHeap {
         });
         let swept = before - self.live_count();
         self.stats.reclaimed_objects = self.stats.reclaimed_objects.saturating_add(swept as u64);
+        self.collections.collections = self.collections.collections.saturating_add(1);
+        self.collections.last_before_backing_bytes = backing_before;
+        self.collections.last_after_backing_bytes = self.stats.live_backing_bytes;
+        self.collections.last_before_objects = before;
+        self.collections.last_after_objects = before - swept;
+        self.collections.peak_surviving_backing_bytes = self.collections.peak_surviving_backing_bytes.max(self.stats.live_backing_bytes);
+        self.collections.peak_surviving_objects = self.collections.peak_surviving_objects.max(before - swept);
         self.allocation_debt_bytes = 0;
         self.post_collection_bytes = self.stats.live_backing_bytes;
         Ok(swept)

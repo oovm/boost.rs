@@ -74,6 +74,7 @@ mod tests {
         let word = size_of::<usize>();
         let scalar = RegionV0 { bytes: 1, reference_offsets: ptr::null(), reference_count: 0 };
         let mut stats = HeapStatsV0::default();
+        let mut cycle = CollectionStatsV0::default();
         let (mut held, mut scratch, mut swept) = (ptr::null_mut(), ptr::null_mut(), 0);
         // One mutator. Separate out slots and an active frame across collections.
         unsafe {
@@ -81,6 +82,8 @@ mod tests {
             assert_eq!(nyar_gc_v0_allocate(heap.0, word, &scalar, ptr::null(), 0, &mut held), Status::Ok);
             assert_eq!(nyar_gc_v0_set_root(heap.0, 0, held), Status::Ok);
             held.write(23);
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
             for batch in 1..=10 {
                 for _ in 0..100 {
                     assert_eq!(nyar_gc_v0_allocate(heap.0, word, &scalar, ptr::null(), 0, &mut scratch), Status::Ok);
@@ -97,6 +100,11 @@ mod tests {
                 assert_eq!(stats.acquired_bytes - stats.reclaimed_bytes, stats.live_backing_bytes as u64);
                 assert_eq!(stats.live_objects, 1);
                 assert_eq!(stats.live_requested_bytes, 1);
+                assert_eq!(nyar_gc_v0_collection_stats(heap.0, &mut cycle), Status::Ok);
+                assert_eq!((cycle.collections, cycle.last_before_objects, cycle.last_after_objects), (batch, 101, 1));
+                assert_eq!((cycle.last_before_backing_bytes, cycle.last_after_backing_bytes), (101 * word, word));
+                assert_eq!((cycle.peak_objects, cycle.peak_backing_bytes, cycle.peak_object_slots), (101, 101 * word, 101));
+                assert_eq!((cycle.peak_root_frames, cycle.peak_root_slots), (2, 4));
                 assert_eq!(held.read(), 23);
             }
             assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
@@ -105,6 +113,10 @@ mod tests {
             assert_eq!(nyar_gc_v0_stats(heap.0, &mut stats), Status::Ok);
             assert_eq!(stats.live_backing_bytes, 0);
             assert_eq!(stats.acquired_bytes, stats.reclaimed_bytes);
+            assert_eq!(nyar_gc_v0_collection_stats(heap.0, &mut cycle), Status::Ok);
+            assert_eq!((cycle.collections, cycle.last_before_objects, cycle.last_after_objects), (11, 1, 0));
+            assert_eq!(cycle.last_after_backing_bytes, 0);
+            assert_eq!(cycle.peak_object_slots, 101);
         }
     }
 

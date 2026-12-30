@@ -10,7 +10,7 @@ use compiler_emitter::emitter_backend_machine::{
     allocate_guarded_win64, allocate_untraced_bytes_win64, publish_initialized_extent_win64, replace_root_snapshot,
     allocate_windowed_win64, clear_trace_window_win64, publish_trace_window_win64,
 };
-use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
+use interpreter_gc::native::{NativeCollectionStats, NativeHeap, NativeHeapStats, TraceRegion};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -181,6 +181,7 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         X64ProgramFunction { name: "clear_window".into(), slot_count: 2, instructions: clear },
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
+        make_thunk("collection_stats", "nyar_gc_v0_collection_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
         make_thunk("pop_frame", "nyar_gc_v0_pop_frame", 1),
         publish("publish_two", &[1, 2], false),
@@ -223,6 +224,8 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"clear_window"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
+        let collection_stats: unsafe extern "system" fn(*mut c_void, *mut NativeCollectionStats) -> u32 =
+            std::mem::transmute(symbol(&module, c"collection_stats"));
         let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
         let pop_frame: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"pop_frame"));
         let publish_two: unsafe extern "system" fn(*mut c_void, usize, usize) -> u32 = std::mem::transmute(symbol(&module, c"publish_two"));
@@ -322,6 +325,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         keep.cast::<usize>().write(29);
         assert_eq!(safepoint(heap, keep.addr()), 0);
         let large = Region { bytes: 128 * 1024, ..scalar };
+        let mut cycles = NativeCollectionStats::default();
+        assert_eq!(collection_stats(heap, &mut cycles), 0);
+        let before = cycles.collections;
+        assert_eq!(cycles.debt_collections, 0);
         for _ in 0..32 {
             assert_eq!(allocate(heap, word, &large, ptr::null(), 0, &mut scratch), 0);
             assert_eq!(safepoint(heap, keep.addr()), 0);
@@ -330,11 +337,22 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             assert_eq!(caller.cast::<usize>().read(), 19);
             assert_eq!(keep.cast::<usize>().read(), 29);
         }
+        assert_eq!(collection_stats(heap, &mut cycles), 0);
+        assert_eq!(cycles.collections - before, 16, "two allocations trigger one collection");
+        assert_eq!(cycles.debt_collections, 16);
+        assert_eq!((cycles.last_before_objects, cycles.last_after_objects), (4, 2));
+        assert_eq!((cycles.last_before_backing_bytes, cycles.last_after_backing_bytes), (2 * large.bytes + 2 * word, 2 * word));
+        assert_eq!((cycles.peak_backing_bytes, cycles.peak_root_frames, cycles.peak_root_slots, cycles.peak_host_roots),
+            (2 * large.bytes + 2 * word, 2, 3, 1));
         assert_eq!(accounting.live_objects, 2);
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 2);
+        assert_eq!(collection_stats(heap, &mut cycles), 0);
+        assert_eq!(cycles.last_after_objects, 0);
+        assert_eq!(cycles.debt_collections, 16);
+        assert_eq!((cycles.peak_surviving_objects, cycles.peak_surviving_backing_bytes), (3, 3 * word));
         assert_eq!(push_frame(foreign, 1), 0);
         // A real runtime size crosses the generated call, including zero and
         // sizes unrelated to the native word. Scalar bytes are never roots.
