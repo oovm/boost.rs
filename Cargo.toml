@@ -993,7 +993,9 @@ searcher-types = { path = "projects/searcher/searcher.types" }
 
 sparkle-ecs = { path = "projects/sparkle/sparkle.ecs" }
 sparkle-geometry = { path = "projects/sparkle/sparkle.geometry" }
+sparkle-harness = { path = "projects/sparkle/sparkle.harness" }
 sparkle-input = { path = "projects/sparkle/sparkle.input" }
+sparkle-ra3 = { path = "projects/sparkle/sparkle.ra3" }
 sparkle-renderer = { path = "projects/sparkle/sparkle.renderer" }
 sparkle-runtime = { path = "projects/sparkle/sparkle.runtime" }
 sparkle-texture = { path = "projects/sparkle/sparkle.texture" }
