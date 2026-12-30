@@ -46,6 +46,7 @@ pub struct WindowRenderer2d {
     window: Window2d,
     clear: [f32; 4],
     textures: Vec<TextureUpload2d>,
+    releases: Vec<u64>,
     batches: Vec<PendingBatch>,
     skipped_texts: usize,
     width: u32,
@@ -81,6 +82,7 @@ impl WindowRenderer2d {
             window,
             clear,
             textures: Vec::new(),
+            releases: Vec::new(),
             batches: Vec::new(),
             skipped_texts: 0,
             width: config.width,
@@ -150,6 +152,7 @@ impl WindowRenderer2d {
     pub fn begin_frame(&mut self, clear: Color) {
         self.clear = clear.to_array();
         self.textures.clear();
+        self.releases.clear();
         self.batches.clear();
         self.skipped_texts = 0;
     }
@@ -161,6 +164,7 @@ impl WindowRenderer2d {
         for (id, upload) in &draw.texture_uploads {
             self.textures.push(convert_texture(*id, upload)?);
         }
+        self.releases.extend(draw.texture_releases.iter().map(|id| id.0 as u64));
         push_quads(&mut self.batches, &draw.quads);
         push_tex_quads(&mut self.batches, &draw.tex_quads);
         push_quads(&mut self.batches, &draw.hud_quads);
@@ -192,11 +196,14 @@ impl WindowRenderer2d {
         let frame = PresentFrame2d {
             clear: self.clear,
             textures: std::mem::take(&mut self.textures),
+            released_textures: std::mem::take(&mut self.releases),
             batches: frame_batches,
         };
         self.window.present(&frame).map_err(|error| error.to_string())?;
         self.textures = frame.textures;
         self.textures.clear();
+        self.releases = frame.released_textures;
+        self.releases.clear();
         if atlas_dirty {
             self.text_atlas.mark_clean();
         }

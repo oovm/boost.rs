@@ -82,6 +82,8 @@ pub struct DrawList {
     pub texts: Vec<TextCmd>,
     /// 本帧待上传纹理：`(句柄, 像素/压缩数据)`，由后端在 draw 前提交 GPU。
     pub texture_uploads: Vec<(TextureId, TextureUpload)>,
+    /// 本帧显式释放的纹理句柄；后端在应用上传前回收，之后同 ID 可重新创建。
+    pub texture_releases: Vec<TextureId>,
     /// 全屏 bloom 强度；`0` 关闭后处理（仅 `sparkle-renderer-wgpu` 2D 路径）。
     pub bloom_strength: f32,
     layer: DrawLayer2d,
@@ -101,6 +103,7 @@ impl DrawList {
             hud_tex_quads: Vec::new(),
             texts: Vec::new(),
             texture_uploads: Vec::new(),
+            texture_releases: Vec::new(),
             bloom_strength: 0.0,
             layer: DrawLayer2d::World,
             camera: Camera2d::default(),
@@ -214,6 +217,11 @@ impl DrawList {
     /// 用已有 ID 排队 [`TextureUpload`]。
     pub fn queue_texture_upload(&mut self, id: TextureId, upload: TextureUpload) {
         self.texture_uploads.push((id, upload));
+    }
+
+    /// 排队释放一个已缓存纹理句柄。后端在下一帧上传前回收 GPU 资源。
+    pub fn release_texture(&mut self, id: TextureId) {
+        self.texture_releases.push(id);
     }
 
     /// 绘制纹理四边形。`uv` 为归一化 [0,1] 源矩形。

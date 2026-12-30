@@ -64,6 +64,8 @@ pub struct PresentFrame2d<'a> {
     pub clear: [f32; 4],
     /// Textures created or replaced before drawing.
     pub textures: Vec<TextureUpload2d>,
+    /// Texture keys released before uploads are applied.
+    pub released_textures: Vec<u64>,
     /// Draw batches in submission order; `None` selects the white texture.
     pub batches: Vec<Batch2d<'a>>,
 }
@@ -523,6 +525,7 @@ mod imp {
         height: u32,
         textures: HashMap<u64, GpuTexture>,
         next_descriptor: u32,
+        free_descriptors: Vec<u32>,
         white_descriptor: u32,
         white_ready: bool,
         frame_upload: Option<ID3D12Resource>,
@@ -699,6 +702,7 @@ mod imp {
                     height: config.height,
                     textures: HashMap::new(),
                     next_descriptor: 1,
+                    free_descriptors: Vec::new(),
                     white_descriptor: 0,
                     white_ready: false,
                     frame_upload: None,
@@ -818,6 +822,14 @@ mod imp {
                     let white = vec![255u8; 4];
                     self.upload_texture(0, 1, 1, &white, true)?;
                     self.white_ready = true;
+                }
+                for id in &frame.released_textures {
+                    if *id == 0 {
+                        continue;
+                    }
+                    if let Some(old) = self.textures.remove(id) {
+                        self.free_descriptors.push(old.descriptor);
+                    }
                 }
                 for upload in &frame.textures {
                     if upload.width == 0 || upload.height == 0 {
@@ -1065,6 +1077,8 @@ mod imp {
 
             let descriptor = if let Some(existing) = self.textures.get(&id) {
                 existing.descriptor
+            } else if let Some(index) = self.free_descriptors.pop() {
+                index
             } else {
                 let index = self.next_descriptor;
                 if index >= SRV_DESCRIPTOR_COUNT {

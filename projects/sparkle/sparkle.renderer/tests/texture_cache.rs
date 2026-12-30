@@ -21,3 +21,13 @@ fn hit_skips_decode() {
     let _ = cache.get_or_upload(&mut draw, "icon", || load(&mut calls)).unwrap();
     assert_eq!(calls, 2);
 }
+
+#[test]
+fn explicit_release_records_handle_for_backend_reclamation() {
+    let mut draw = DrawList::new(Color::rgb(0.0, 0.0, 0.0));
+    let id = draw
+        .create_texture(1, 1, vec![255, 0, 0, 255])
+        .unwrap();
+    draw.release_texture(id);
+    assert_eq!(draw.texture_releases, vec![id]);
+}

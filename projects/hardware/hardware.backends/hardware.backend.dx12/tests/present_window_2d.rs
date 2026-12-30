@@ -47,7 +47,8 @@ fn hidden_window_presents_solid_and_textured_frame() {
     window.pump_messages();
     let frame = PresentFrame2d {
         clear: [0.05, 0.06, 0.10, 1.0],
-        textures: vec![TextureUpload2d { id: 7, width: 2, height: 2, rgba: texture }],
+        textures: vec![TextureUpload2d { id: 7, width: 2, height: 2, rgba: texture.clone() }],
+        released_textures: Vec::new(),
         batches: vec![
             Batch2d { texture: None, vertices: &quad },
             Batch2d { texture: Some(7), vertices: &textured },
@@ -55,5 +56,19 @@ fn hidden_window_presents_solid_and_textured_frame() {
     };
     window.present(&frame).expect("present solid and textured batches");
     window.present(&frame).expect("present second frame");
+    let release = PresentFrame2d {
+        clear: [0.05, 0.06, 0.10, 1.0],
+        textures: Vec::new(),
+        released_textures: vec![7],
+        batches: vec![Batch2d { texture: None, vertices: &quad }],
+    };
+    window.present(&release).expect("release uploaded texture");
+    let reused = PresentFrame2d {
+        clear: [0.05, 0.06, 0.10, 1.0],
+        textures: vec![TextureUpload2d { id: 8, width: 2, height: 2, rgba: texture }],
+        released_textures: Vec::new(),
+        batches: vec![Batch2d { texture: Some(8), vertices: &textured }],
+    };
+    window.present(&reused).expect("reuse descriptor for new texture after release");
     assert!(window.pump_messages(), "hidden window stays open until closed");
 }
