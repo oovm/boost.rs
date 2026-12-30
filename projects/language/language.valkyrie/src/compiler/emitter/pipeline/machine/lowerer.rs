@@ -4201,6 +4201,11 @@ micro churn(seed: i64) -> (i64, i64) { return (seed, 73_i64) }
 
 [export(name: "run")]
 micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: bool) -> i64 {
+    if stress {
+        if use_cell {
+            if check_absent { return expected }
+        }
+    }
     let pair: (Reading, i64) = bundle(make(seed), expected)
     let assertion: Reading = make_absent(340_i64)
     let temporary: (i64, i64) = churn(pair.1)
@@ -4274,7 +4279,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
         let guest = Module::open(&path);
         let runtime = Module::open(&runtime_copy);
         let entry = std::ffi::CString::new(entry).unwrap();
-        unsafe {
+        let failure_limit = unsafe {
             let run: unsafe extern "system" fn(*mut Invocation, i64, u64, u64, i64, u64) -> i64 = std::mem::transmute(guest.address(&entry));
             let create: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(runtime.address(c"nyar_gc_v0_create"));
             let create_bounded: unsafe extern "system" fn(usize) -> *mut c_void = std::mem::transmute(runtime.address(c"nyar_gc_v0_create_bounded"));
@@ -4345,10 +4350,129 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             }
             eprintln!("managed Win64: 8 allocation rejections at {limit} backing bytes; each unwound all frames and allowed a second call");
             destroy(bounded);
-        }
+            limit
+        };
         drop(guest);
         drop(runtime);
+        managed_node_probe(folder.path(), functions, entry.to_str().unwrap(), runtime_name, failure_limit);
         folder.close().expect("release probe directory");
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn managed_node_probe(
+        folder: &std::path::Path, mut functions: Vec<X64ProgramFunction>, entry: &str, runtime_name: &str, limit: usize,
+    ) {
+        use compiler_emitter::emitter_backend_machine::{
+            HostMethod, HostModule, HostParameterKind as Param, HostValueKind, X64ExtensionProgramInput, assemble_x64_extension_image,
+        };
+        use X64TextInstruction as Lir;
+
+        // The .node exercises the real Node boundary. Local ABI definitions
+        // forward to the same reference runtime as the direct PE probe.
+        for (name, arity) in [("nyar_gc_v0_destroy", 1), ("nyar_gc_v0_collect", 2)] {
+            let mut instructions = Vec::new();
+            for index in 0..arity {
+                instructions.push(Lir::LoadParam { index, slot: index.into() });
+            }
+            for index in 0..arity {
+                instructions.push(Lir::LoadSlotToArg { index, slot: index.into() });
+            }
+            instructions.push(NativeRuntimeLink::Import(runtime_name).call(name));
+            instructions.push(Lir::Return);
+            functions.push(X64ProgramFunction { name: name.into(), slot_count: arity.into(), instructions });
+        }
+        functions.push(X64ProgramFunction {
+            name: "nyar_gc_v0_create".into(),
+            slot_count: 1,
+            instructions: vec![
+                Lir::LoadI64(limit as i64), Lir::StoreSlot(0), Lir::LoadSlotToArg { index: 0, slot: 0 },
+                NativeRuntimeLink::Import(runtime_name).call("nyar_gc_v0_create_bounded"), Lir::Return,
+            ],
+        });
+        // Read the reference heap's counter ABI inside this fixture only.
+        // The diagnostic never gives JavaScript a native pointer.
+        functions.push(X64ProgramFunction {
+            name: "probe_heap_counter".into(),
+            slot_count: 10,
+            instructions: vec![
+                Lir::LoadParam { index: 0, slot: 0 },
+                Lir::LoadParam { index: 1, slot: 1 },
+                Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(0),
+                Lir::LoadSlotToArg { index: 0, slot: 0 },
+                Lir::LoadSlotAddress(9), Lir::StoreSlot(2), Lir::LoadSlotToArg { index: 1, slot: 2 },
+                NativeRuntimeLink::Import(runtime_name).call("nyar_gc_v0_stats"),
+                Lir::ZeroExtend32, Lir::JumpIfZero(0), Lir::Trap, Lir::Label(0),
+                Lir::LoadSlot(1), Lir::JumpIfZero(1),
+                Lir::LoadSlot(3), Lir::Return, // live backing bytes, word 6
+                Lir::Label(1), Lir::LoadSlot(9), Lir::Return, // cumulative allocations, word 0
+            ],
+        });
+        let method = HostMethod {
+            name: "run".into(),
+            symbol: entry.into(),
+            parameters: vec![Param::Int64, Param::Bool, Param::Bool, Param::Int64, Param::Bool],
+            returns: HostValueKind::Int64,
+        };
+        let image = |functions, methods| X64ExtensionProgramInput::new(
+            X64Platform::windows_x64(), HostModule::Node, "node.exe".into(), Vec::new(), functions, methods,
+            Vec::new(), None, ".node".into(), None, None,
+        ).with_managed_runtime();
+        let unsupported = HostMethod { parameters: vec![Param::Utf8], ..method.clone() };
+        assert!(image(Vec::new(), vec![unsupported]).is_err(), "text does not have a managed ownership agreement");
+        let without_runtime = image(functions.iter().filter(|f| f.name != "nyar_gc_v0_collect").cloned().collect(), vec![method.clone()]).unwrap();
+        assert!(assemble_x64_extension_image(&without_runtime).unwrap_err().contains("nyar_gc_v0_collect"));
+
+        let counter = HostMethod {
+            name: "heapCounter".into(), symbol: "probe_heap_counter".into(), parameters: vec![Param::Bool], returns: HostValueKind::Int64,
+        };
+        let addon = assemble_x64_extension_image(&image(functions, vec![method, counter]).unwrap()).expect("link managed Node fixture");
+        let path = folder.join("managed_guest.node");
+        std::fs::write(&path, addon.executable).expect("write Node fixture");
+        let script = folder.join("probe.cjs");
+        std::fs::write(&script, r#"
+const assert = require('node:assert/strict');
+const { isMainThread, Worker, workerData } = require('node:worker_threads');
+const { run, heapCounter } = require('./managed_guest.node');
+assert.equal(heapCounter(false), 0n, 'each environment starts with a fresh heap');
+function exercise(turns, offset) {
+    // The fourth and fifth visible arguments are on the Win64 stack after
+    // the bridge prepends the invocation context.
+    assert.equal(run(33n, true, true, 9223372036854775805n, true), 9223372036854775805n);
+    const allocations = heapCounter(false);
+    for (let i = 0; i < turns; i++) {
+        const value = BigInt(offset + i);
+        assert.throws(() => run(33n, true, false, value, false), /native runtime .* failed/);
+        assert.equal(heapCounter(true), 0n, 'failure must release all transient backing');
+        assert.equal(run(value, false, true, value + 3n, false), 340n);
+        assert.equal(heapCounter(true), 0n, 'success must release all transient backing');
+    }
+    assert.ok(heapCounter(false) > allocations, 'calls must allocate in the heap that the host observes');
+    assert.throws(() => run(33, false, true, 79n, false), TypeError);
+    assert.throws(() => run(33n, false, true, 2n ** 64n, false), RangeError);
+}
+function worker(offset) {
+    return new Promise((resolve, reject) => {
+        const thread = new Worker(__filename, { workerData: offset });
+        thread.once('error', reject);
+        thread.once('exit', code => code === 0 ? resolve() : reject(new Error('Worker exited with ' + code)));
+    });
+}
+async function main() {
+    const workers = [worker(10000), worker(20000)];
+    exercise(4096, 100);
+    await Promise.all(workers);
+    exercise(4096, 30000);
+    await worker(40000);
+    exercise(1, 50000);
+    console.log('managed Node: 14337 allocation rejections and same-heap successful calls; zero live backing bytes after each call in four environments');
+}
+if (isMainThread) main().catch(error => { console.error(error); process.exitCode = 1; });
+else exercise(2048, workerData);
+"#).expect("write Node verification script");
+        let output = std::process::Command::new("node.exe").arg(script).output().expect("start Node fixture");
+        assert!(output.status.success(), "managed Node failed: {}\n{}", output.status,
+            String::from_utf8_lossy(&output.stderr));
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
     }
 
     /// 从间接调用的函数 LIR 中找出闭包对象读取出的 code/env 槽与调用指令。

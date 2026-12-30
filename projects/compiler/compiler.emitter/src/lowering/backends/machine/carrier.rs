@@ -150,6 +150,12 @@ impl HostMethod {
     pub fn uses_text_carrier(&self) -> bool {
         self.returns == HostValueKind::Utf8 || self.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Utf8))
     }
+
+    pub(super) fn supports_managed_node_boundary(&self) -> bool {
+        self.parameters.len() <= NODE_METHOD_MAX_PARAMETERS
+            && self.parameters.iter().all(|kind| matches!(kind, HostParameterKind::Int64 | HostParameterKind::Bool))
+            && matches!(self.returns, HostValueKind::Int64 | HostValueKind::Bool | HostValueKind::Unit)
+    }
 }
 
 /// 宿主桥的 `utf8` 文本载体显式描述：由语言适配器按需提交。
@@ -790,7 +796,22 @@ pub fn node_addon_registration(
     arena: Option<u32>,
     environment_offset: Option<u32>,
 ) -> X64ProgramFunction {
+    node_addon_registration_with_runtime(properties, property_name_offsets, methods, method_name_offsets, platform, dll, arena, environment_offset, None)
+}
+
+pub(super) fn node_addon_registration_with_runtime(
+    properties: &[HostProperty],
+    property_name_offsets: &[u32],
+    methods: &[HostMethod],
+    method_name_offsets: &[u32],
+    platform: X64Platform,
+    dll: &str,
+    arena: Option<u32>,
+    environment_offset: Option<u32>,
+    managed_error_offset: Option<u32>,
+) -> X64ProgramFunction {
     use X64TextInstruction as Lir;
+    let managed = managed_error_offset.is_some();
     const ENV_SLOT: u16 = 0;
     const EXPORTS_SLOT: u16 = 1;
     const VALUE_SLOT: u16 = 2;
@@ -798,6 +819,10 @@ pub fn node_addon_registration(
     const FUNCTION_SLOT: u16 = 4;
     const ZERO_SLOT: u16 = 5;
     const OUT_SLOT: u16 = 6;
+    const HEAP_SLOT: u16 = 7;
+    const FAIL: u32 = 0;
+    const HOOK_FAILED: u32 = 1;
+    const HOOK_REGISTERED: u32 = 2;
 
     let mut instructions = vec![
         Lir::LoadParam { index: 0, slot: ENV_SLOT },
@@ -814,6 +839,26 @@ pub fn node_addon_registration(
     }
     if let Some(arena) = arena {
         instructions.extend(reset_text_arena(TEMP_SLOT, arena));
+    }
+    if managed {
+        // The registration owns the heap until the cleanup hook takes it.
+        // Every callback receives the same heap as opaque data; separate
+        // registrations (including Worker environments) never share it.
+        instructions.extend([
+            super::NativeRuntimeLink::InImage.call("nyar_gc_v0_create"),
+            Lir::JumpIfZero(FAIL),
+            Lir::StoreSlot(HEAP_SLOT),
+            Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
+            Lir::LoadFunctionAddress("nyar_gc_v0_destroy".into()),
+            Lir::StoreSlot(TEMP_SLOT),
+            Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 1 },
+            Lir::LoadSlotToArg { slot: HEAP_SLOT, index: 2 },
+            Lir::CallImport { module: dll.into(), field: "napi_add_env_cleanup_hook".into() },
+            Lir::ZeroExtend32,
+            Lir::JumpIfZero(HOOK_REGISTERED),
+            Lir::Jump(HOOK_FAILED),
+            Lir::Label(HOOK_REGISTERED),
+        ]);
     }
     for (property, name_offset) in properties.iter().zip(property_name_offsets) {
         instructions.extend([
@@ -844,7 +889,7 @@ pub fn node_addon_registration(
             Lir::CallImport { module: dll.to_string(), field: "napi_set_named_property".to_string() },
         ]);
     }
-    for (method, name_offset) in methods.iter().zip(method_name_offsets) {
+    for (index, (method, name_offset)) in methods.iter().zip(method_name_offsets).enumerate() {
         // `napi_create_function(env, name, len, wrapper, data, &fn)`。
         instructions.extend([
             Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
@@ -859,8 +904,8 @@ pub fn node_addon_registration(
             Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 3 },
         ]);
         if platform.is_windows() {
-            // 第 5、6 个实参走 Win64 栈：`data = NULL`、`result = &fn`。
-            instructions.push(Lir::ZeroStackArg(0));
+            // Win64 stack arguments: callback data and result pointer.
+            instructions.push(if managed { Lir::StoreSlotToStackArg { slot: HEAP_SLOT, index: 0 } } else { Lir::ZeroStackArg(0) });
             instructions.push(Lir::StoreSlotAddressToStackArg { slot: FUNCTION_SLOT, index: 1 });
         }
         else {
@@ -869,8 +914,11 @@ pub fn node_addon_registration(
             instructions.push(Lir::StoreSlot(TEMP_SLOT));
             instructions.push(Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 5 });
         }
+        instructions.push(Lir::CallImport { module: dll.to_string(), field: "napi_create_function".to_string() });
+        if managed {
+            node_checked_status(&mut instructions, FAIL, 3 + 2 * index as u32);
+        }
         instructions.extend([
-            Lir::CallImport { module: dll.to_string(), field: "napi_create_function".to_string() },
             // `napi_set_named_property(env, exports, name, fn)`。
             Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
             Lir::LoadSlotToArg { slot: EXPORTS_SLOT, index: 1 },
@@ -880,11 +928,35 @@ pub fn node_addon_registration(
             Lir::LoadSlotToArg { slot: FUNCTION_SLOT, index: 3 },
             Lir::CallImport { module: dll.to_string(), field: "napi_set_named_property".to_string() },
         ]);
+        if managed {
+            node_checked_status(&mut instructions, FAIL, 4 + 2 * index as u32);
+        }
     }
     instructions.push(Lir::LoadSlot(EXPORTS_SLOT));
     instructions.push(Lir::Return);
 
-    X64ProgramFunction { name: "napi_register_module_v1".to_string(), slot_count: 7, instructions }
+    if let Some(error_offset) = managed_error_offset {
+        instructions.extend([
+            Lir::Label(HOOK_FAILED),
+            Lir::LoadSlotToArg { slot: HEAP_SLOT, index: 0 },
+            super::NativeRuntimeLink::InImage.call("nyar_gc_v0_destroy"),
+            Lir::Label(FAIL),
+            Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
+            Lir::LoadSlotToArg { slot: ZERO_SLOT, index: 1 },
+            Lir::LoadDataAddress(error_offset),
+            Lir::StoreSlot(TEMP_SLOT),
+            Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 2 },
+            Lir::CallImport { module: dll.into(), field: "napi_throw_error".into() },
+            Lir::LoadI64(0),
+            Lir::Return,
+        ]);
+    }
+    X64ProgramFunction { name: "napi_register_module_v1".to_string(), slot_count: if managed { 8 } else { 7 }, instructions }
+}
+
+fn node_checked_status(instructions: &mut Vec<X64TextInstruction>, failure: u32, success: u32) {
+    use X64TextInstruction as Lir;
+    instructions.extend([Lir::ZeroExtend32, Lir::JumpIfZero(success), Lir::Jump(failure), Lir::Label(success)]);
 }
 
 /// `napi_value wrapper(napi_env env, napi_callback_info info)`：把 Node 实参解析成
@@ -910,6 +982,22 @@ pub fn node_method_wrapper(
     text_carrier: Option<MachineTextCarrier>,
     environment_offset: Option<u32>,
     int64_array: Option<ArrayObjectLayout>,
+) -> X64ProgramFunction {
+    node_method_wrapper_with_runtime(method, error_message_offset, range_error_offset, allocation_error_offset, platform, dll, arena, text_carrier, environment_offset, int64_array, false)
+}
+
+pub(super) fn node_method_wrapper_with_runtime(
+    method: &HostMethod,
+    error_message_offset: u32,
+    range_error_offset: u32,
+    allocation_error_offset: u32,
+    platform: X64Platform,
+    dll: &str,
+    arena: Option<u32>,
+    text_carrier: Option<MachineTextCarrier>,
+    environment_offset: Option<u32>,
+    int64_array: Option<ArrayObjectLayout>,
+    managed: bool,
 ) -> X64ProgramFunction {
     use X64TextInstruction as Lir;
     // 文本载体布局是语言按需提交的显式描述（同 CPython 路径）：桥不默认构造，
@@ -1017,6 +1105,16 @@ pub fn node_method_wrapper(
     const AR_BASE: u16 = 6;
     const AR_STRIDE: u16 = 7;
     let slot_count = array_return_base + if returns_array { 8 } else { 0 };
+    // Frame slots grow toward lower addresses. The heap word is the base
+    // of the invocation; its failure word lives at the next higher address.
+    let failure_slot = slot_count;
+    let heap_slot = failure_slot + 1;
+    let context_slot = heap_slot + 1;
+    let swept_slot = context_slot + 1;
+    let slot_count = slot_count + if managed { 4 } else { 0 };
+    const COLLECTED: u32 = 602;
+    const BOXED: u32 = 603;
+    const GUEST_SUCCEEDED: u32 = 604;
 
     // 失败清理：只释放本次调用真正分配成功过的镜像副本（标记在分配后置 1），
     // 因此部分编组失败不会泄漏，也不会写回半成品。
@@ -1105,10 +1203,10 @@ pub fn node_method_wrapper(
         Lir::StoreSlot(TEMP_SLOT),
         Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 3 },
     ]);
-    // `napi_get_cb_info` 的第 5、6 个实参是 `this` 与 `data`，恒为 `NULL`。
+    // Win64 passes the receiver and opaque callback data by stack.
     if platform.is_windows() {
         instructions.push(Lir::ZeroStackArg(0));
-        instructions.push(Lir::ZeroStackArg(1));
+        instructions.push(if managed { Lir::StoreSlotAddressToStackArg { slot: heap_slot, index: 1 } } else { Lir::ZeroStackArg(1) });
     }
     else {
         instructions.push(Lir::LoadSlotToArg { slot: ZERO_SLOT, index: 4 });
@@ -1116,6 +1214,7 @@ pub fn node_method_wrapper(
     }
     instructions.extend([
         Lir::CallImport { module: dll.to_string(), field: "napi_get_cb_info".to_string() },
+        Lir::ZeroExtend32,
         // `napi_get_cb_info` 返回 0 才是成功。
         Lir::JumpIfZero(CALLBACK_OK_LABEL),
         Lir::Jump(FAIL_LABEL),
@@ -1128,6 +1227,16 @@ pub fn node_method_wrapper(
         Lir::Eq,
         Lir::JumpIfZero(FAIL_LABEL),
     ]);
+    if managed {
+        instructions.extend([
+            Lir::LoadSlot(heap_slot),
+            Lir::JumpIfZero(allocation_failure_label),
+            Lir::LoadI64(0),
+            Lir::StoreSlot(failure_slot),
+            Lir::LoadSlotAddress(heap_slot),
+            Lir::StoreSlot(context_slot),
+        ]);
+    }
     for (index, kind) in method.parameters.iter().enumerate() {
         match kind {
             HostParameterKind::Int64 => {
@@ -1145,6 +1254,7 @@ pub fn node_method_wrapper(
                     Lir::StoreSlot(TEMP_SLOT),
                     Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 3 },
                     Lir::CallImport { module: dll.to_string(), field: "napi_get_value_bigint_int64".to_string() },
+                    Lir::ZeroExtend32,
                     Lir::JumpIfZero(continue_label(index)),
                     Lir::Jump(FAIL_LABEL),
                     Lir::Label(continue_label(index)),
@@ -1165,6 +1275,7 @@ pub fn node_method_wrapper(
                     Lir::StoreSlot(TEMP_SLOT),
                     Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 2 },
                     Lir::CallImport { module: dll.to_string(), field: "napi_get_value_bool".to_string() },
+                    Lir::ZeroExtend32,
                     Lir::JumpIfZero(continue_label(index)),
                     Lir::Jump(FAIL_LABEL),
                     Lir::Label(continue_label(index)),
@@ -1442,6 +1553,9 @@ pub fn node_method_wrapper(
             }
         }
     }
+    if managed {
+        instructions.push(Lir::LoadSlotToArg { slot: context_slot, index: 0 });
+    }
     for (index, kind) in method.parameters.iter().enumerate() {
         let slot = match kind {
             HostParameterKind::Int64 | HostParameterKind::Bool | HostParameterKind::Int64Array => out_slot(index),
@@ -1452,12 +1566,35 @@ pub fn node_method_wrapper(
                 TEMP_SLOT
             }
         };
-        instructions.push(Lir::LoadSlotToArg { slot, index: index as u8 });
+        let index = index as u8 + u8::from(managed);
+        instructions.push(if platform.is_windows() && index >= 4 {
+            Lir::StoreSlotToStackArg { slot, index: index - 4 }
+        } else {
+            Lir::LoadSlotToArg { slot, index }
+        });
     }
     instructions.push(Lir::Call(method.symbol.clone()));
     // 返回值先落槽：数组写回会借用 `rax` 作循环载体，不能把返回寄存器留到最后。
     if !matches!(method.returns, HostValueKind::Unit) {
         instructions.push(Lir::StoreSlot(RESULT_SLOT));
+    }
+    if managed {
+        // The guest has withdrawn its frames on both exits. No reference
+        // crosses this scalar host boundary, including on the failure path.
+        instructions.extend([
+            Lir::LoadSlotToArg { slot: heap_slot, index: 0 },
+            Lir::LoadSlotAddress(swept_slot),
+            Lir::StoreSlot(TEMP_SLOT),
+            Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 1 },
+            super::NativeRuntimeLink::InImage.call("nyar_gc_v0_collect"),
+        ]);
+        node_checked_status(&mut instructions, allocation_failure_label, COLLECTED);
+        instructions.extend([
+            Lir::LoadSlot(failure_slot),
+            Lir::JumpIfZero(GUEST_SUCCEEDED),
+            Lir::Jump(allocation_failure_label),
+            Lir::Label(GUEST_SUCCEEDED),
+        ]);
     }
     // 数组实参的原地修改对宿主可见：调用后逐元素写回。
     for (index, kind) in method.parameters.iter().enumerate() {
@@ -1693,6 +1830,9 @@ pub fn node_method_wrapper(
                 Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 2 },
                 Lir::CallImport { module: dll.to_string(), field: field.to_string() },
             ]);
+            if managed {
+                node_checked_status(&mut instructions, allocation_failure_label, BOXED);
+            }
         }
         HostValueKind::Unit => {
             // 回调返回 `NULL`：Node-API 把 `undefined` 交给调用方，不伪造值。
@@ -1738,7 +1878,7 @@ pub fn node_method_wrapper(
         Lir::LoadI64(0),
         Lir::Return,
     ]);
-    if array_count > 0 || text_param_count > 0 || returns_array || returns_text {
+    if managed || array_count > 0 || text_param_count > 0 || returns_array || returns_text {
         // 宿主载体分配失败（容量溢出或分配实现报错）走宿主 error，而不是 Type 错误；
         // 仍先释放此前已分配成功的镜像副本。
         instructions.push(Lir::Label(allocation_failure_label));

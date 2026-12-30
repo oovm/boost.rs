@@ -25,7 +25,8 @@ use crate::{Result, emitter_backend_machine::HostProperty};
 use super::{
     HostMethod, HostModule, HostParameterKind, HostValueKind, MachineTextCarrier, ArrayObjectLayout, X64Platform, X64ProgramFunction, any_returns_bool, any_returns_int64_array,
     any_returns_utf8, append_text_arena,
-    compile_shared_container, node_addon_registration, node_method_wrapper, node_module_data, python_method_wrapper,
+    carrier::{node_addon_registration_with_runtime, node_method_wrapper_with_runtime},
+    compile_shared_container, node_module_data, python_method_wrapper,
     python_module_data, python_module_exec, python_module_registration, x64_program::encode_x64_program_with_dependencies,
 };
 
@@ -89,6 +90,7 @@ pub struct X64ExtensionProgramInput {
     artifact_extension: String,
     text_carrier: Option<MachineTextCarrier>,
     int64_array: Option<ArrayObjectLayout>,
+    managed: bool,
 }
 
 impl X64ExtensionProgramInput {
@@ -107,7 +109,25 @@ impl X64ExtensionProgramInput {
         text_carrier: Option<MachineTextCarrier>,
         int64_array: Option<ArrayObjectLayout>,
     ) -> Self {
-        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier, int64_array }
+        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier, int64_array, managed: false }
+    }
+
+    /// Select the native invocation ABI for all guest methods. The product
+    /// must supply the matching local runtime definitions in its function set.
+    pub fn with_managed_runtime(mut self) -> Result<Self> {
+        if self.host != HostModule::Node || !self.platform.is_windows() {
+            return Err("managed extension invocation currently requires Win64 Node-API".into());
+        }
+        if self.methods.is_empty() {
+            return Err("managed Node-API extension requires at least one method".into());
+        }
+        for method in &self.methods {
+            if !method.supports_managed_node_boundary() {
+                return Err(format!("managed Node-API method '{}' has unsupported host carriers or arity", method.name));
+            }
+        }
+        self.managed = true;
+        Ok(self)
     }
 
     /// 目标平台身份（容器与调用约定一次冻结）。
@@ -141,39 +161,50 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
     }
     let int64_array = input.int64_array;
 
-    let (image, entry_symbol) = match input.host {
+    let (mut image, entry_symbol) = match input.host {
         HostModule::Node => {
             let (node_data, property_name_offsets, method_name_offsets, error_message_offset, range_error_offset, allocation_error_offset) =
                 node_module_data(properties, &input.methods);
             let mut data = node_data;
-            let arena_offset = Some(append_text_arena(&mut data));
-            let environment_offset = data.len() as u32;
-            data.extend_from_slice(&[0u8; 8]);
-            functions.push(X64ProgramFunction {
-                name: "__valkyrie_host_environment".to_string(),
-                slot_count: 1,
-                instructions: vec![
-                    super::X64TextInstruction::LoadDataAddress(environment_offset),
-                    super::X64TextInstruction::LoadFromRax,
-                    super::X64TextInstruction::Return,
-                ],
+            let managed_error_offset = input.managed.then(|| {
+                let offset = data.len() as u32;
+                data.extend_from_slice(b"native runtime initialization or invocation failed\0");
+                offset
             });
+            let (arena_offset, environment_offset) = if input.managed {
+                (None, None)
+            } else {
+                let arena = append_text_arena(&mut data);
+                let environment = data.len() as u32;
+                data.extend_from_slice(&[0u8; 8]);
+                functions.push(X64ProgramFunction {
+                    name: "__valkyrie_host_environment".to_string(),
+                    slot_count: 1,
+                    instructions: vec![
+                        super::X64TextInstruction::LoadDataAddress(environment),
+                        super::X64TextInstruction::LoadFromRax,
+                        super::X64TextInstruction::Return,
+                    ],
+                });
+                (Some(arena), Some(environment))
+            };
             let bool_exports = any_returns_bool(properties, &input.methods);
             for method in &input.methods {
-                functions.push(node_method_wrapper(
+                functions.push(node_method_wrapper_with_runtime(
                     method,
                     error_message_offset,
                     range_error_offset,
-                    allocation_error_offset,
+                    managed_error_offset.unwrap_or(allocation_error_offset),
                     platform,
                     &input.host_library,
                     arena_offset,
                     text_carrier,
-                    Some(environment_offset),
+                    environment_offset,
                     int64_array,
+                    input.managed,
                 ));
             }
-            functions.push(node_addon_registration(
+            functions.push(node_addon_registration_with_runtime(
                 properties,
                 &property_name_offsets,
                 input.methods.as_slice(),
@@ -181,9 +212,15 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
                 platform,
                 &input.host_library,
                 arena_offset,
-                Some(environment_offset),
+                environment_offset,
+                managed_error_offset,
             ));
-            let imports = node_imports(&input.methods, bool_exports, &input.host_library);
+            let mut imports = node_imports(&input.methods, bool_exports, &input.host_library);
+            if input.managed {
+                for symbol in ["napi_add_env_cleanup_hook", "napi_throw_error"] {
+                    imports.push((input.host_library.clone(), symbol.to_string()));
+                }
+            }
             let image = encode_x64_program_with_dependencies(&functions, &imports, abi, &data, &[], &input.host_dependencies)?;
             (image, "napi_register_module_v1".to_string())
         }
@@ -207,6 +244,11 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
         }
     };
 
+    if input.managed {
+        // Guest code and runtime entry points cannot be called as DLL exports:
+        // only the registration entry establishes the hidden invocation ABI.
+        image.symbols.retain(|(name, _)| name == &entry_symbol);
+    }
     let executable = compile_shared_container(platform, &image)?;
     verify_shared_image(&executable, platform)?;
 
