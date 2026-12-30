@@ -94,6 +94,46 @@ micro make(seed: i64) -> Pair { return Pair { cell: Cell { value: seed }, number
     let stale = check_artifact_fresh_for_delivery(&output, "node", Some(root), Some(&different));
     assert!(!stale.fresh && stale.reason.unwrap().contains("managed runtime"));
 
+    let scalar = r#"namespace application;
+using std.primitive;
+[c("fixture.lib", "scalar_sum")]
+micro scalar_sum(left: i64, right: i64) -> i64
+[export] micro probe(seed: i64) -> i64 { return scalar_sum(seed, 31_i64) }
+"#;
+    fs::write(root.join("source/main.v"), scalar).unwrap();
+    let assembly = root.join("source/scalar.s");
+    let leaf = r#"# target x86_64-pc-windows-msvc
+# library fixture.lib
+# prototype int64_t int64_t int64_t
+.globl scalar_sum
+scalar_sum:
+    mov rax, rcx
+    add rax, rdx
+    ret
+"#;
+    fs::write(&assembly, leaf).unwrap();
+    let static_build = build(root, &root.join("scalar-leaf"), "node");
+    assert!(static_build.success, "{:?}", static_build.diagnostics);
+    let artifact = static_build.artifacts.iter().find(|file| file.ends_with(".node")).unwrap();
+    let status = Command::new("node").args(["-e", r#"
+        const assert = require('node:assert/strict');
+        const addon = require(process.argv[1]);
+        for (const seed of [0n, -46n, 2n ** 63n - 1n])
+            assert.equal(addon.probe(seed), BigInt.asIntN(64, seed + 31n));
+    "#, artifact]).status().unwrap();
+    assert!(status.success());
+
+    fs::write(&assembly, leaf.replace("mov rax, rcx", "mov rax, [rcx]")).unwrap();
+    let memory_operand = build(root, &root.join("memory-operand"), "node");
+    assert!(!memory_operand.success && memory_operand.artifacts.is_empty());
+    assert!(memory_operand.diagnostics.iter().any(|d| d.message().contains("[rcx]")), "{:?}", memory_operand.diagnostics);
+
+    fs::write(&assembly, leaf.replace("prototype int64_t", "prototype uint64_t")).unwrap();
+    let wrong_signature = build(root, &root.join("wrong-signature"), "node");
+    assert!(!wrong_signature.success && wrong_signature.artifacts.is_empty());
+    assert!(wrong_signature.diagnostics.iter().any(|d| d.message().contains("is not a scalar leaf")), "{:?}", wrong_signature.diagnostics);
+    fs::remove_file(assembly).unwrap();
+
     let text = r#"namespace application;
 using std.primitive;
 [export] micro probe(text: utf8) -> i64 { return 42 }

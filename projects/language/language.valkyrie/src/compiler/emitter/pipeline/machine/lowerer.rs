@@ -1206,10 +1206,12 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::Call(name.clone()));
                 return self.store_call_result(instruction, name, &import.return_type);
             }
-            if self.managed.is_some() && import.links.iter().any(|link|
-                link.matches_host_platform("c") || x86_64_operator_target(link).is_some_and(is_typed_bridge_operator))
-            {
-                return Err(format!("managed Win64 import lacks a heap-domain contract: {instance:?}"));
+            if self.managed.is_some() {
+                if let Some(link) = import.links.iter().find(|link|
+                    x86_64_operator_target(link).is_some_and(is_typed_bridge_operator))
+                {
+                    return Err(format!("managed Win64 import lacks a heap-domain contract: {link} ({instance:?}) in {}", self.view.symbol));
+                }
             }
             return self.emit_import_call(instruction, instance, arguments);
         }
@@ -1406,6 +1408,10 @@ impl FunctionLowerer<'_> {
         let [library, field] = locator else {
             return Err(format!("C import `{symbol}` requires a library and an export name"));
         };
+        let is_static = library.to_ascii_lowercase().ends_with(".lib");
+        if self.managed.is_some() && !is_static {
+            return Err(format!("managed Win64 import lacks a heap-domain contract: {library}::{field} in {}", self.view.symbol));
+        }
         let linked = self.ctx.linked();
         let sum_layouts = self.ctx.sum_layout_by_semantic_type();
         let is_c_scalar = |ty: &SemanticType| {
@@ -1429,21 +1435,25 @@ impl FunctionLowerer<'_> {
         if field.is_empty() || !field.is_ascii() || field.as_bytes().contains(&0) {
             return Err(format!("C import `{symbol}` requires a nonempty ASCII export name"));
         }
-        if library.to_ascii_lowercase().ends_with(".lib") {
+        if is_static {
             let definitions = parse_static_link_sources(&self.ctx.linked().link_sources)?;
-            let definition = definitions
-                .into_iter()
-                .find(|definition| definition.library.eq_ignore_ascii_case(library) && definition.symbol == *field)
-                .ok_or_else(|| {
+            let mut matches = definitions.iter().filter(|definition| definition.library.eq_ignore_ascii_case(library) && definition.symbol == *field);
+            let definition = matches.next().ok_or_else(|| {
                     format!(
                         "C import `{symbol}` 缺少静态交付体会员 `{library}::{field}`：function={}",
                         self.view.symbol
                     )
                 })?;
+            if matches.next().is_some() {
+                return Err(format!("C import `{symbol}` has multiple static definitions for `{library}::{field}`"));
+            }
+            if self.managed.is_some() && !definition.is_managed_scalar_leaf(parameter_types, return_type) {
+                return Err(format!("managed Win64 static import {library}::{field} is not a scalar leaf in {}", self.view.symbol));
+            }
             return self.emit_static_library_call(
                 instruction,
                 symbol,
-                &definition,
+                definition,
                 parameter_types,
                 return_type,
                 arguments,
@@ -2017,7 +2027,7 @@ impl FunctionLowerer<'_> {
         };
         let plan = match binding {
             X86OperatorBinding::Array(_) | X86OperatorBinding::Console(_) if self.managed.is_some() => {
-                return Err("managed Win64 import lacks a heap-domain contract".into());
+                return Err(format!("managed Win64 import lacks a heap-domain contract: {link} ({instance:?}) in {}", self.view.symbol));
             }
             X86OperatorBinding::Array(plan) => return self.emit_array_operator_call(instruction, plan, arguments),
             X86OperatorBinding::Console(operation) => return self.emit_console_write(instruction, operation, arguments),
@@ -3733,6 +3743,36 @@ struct StaticDefinition {
     prototype: Vec<String>,
     relocation: Option<(String, usize)>,
     lines: Vec<String>,
+}
+
+impl StaticDefinition {
+    // Static member bodies are translated to virtual registers and local
+    // scalar instructions. The instruction decoder below rejects calls and
+    // memory operands. Check the interface before entering that path, rather
+    // than assuming that a library suffix proves anything about heap access.
+    fn is_managed_scalar_leaf(&self, params: &[SemanticType], result: &SemanticType) -> bool {
+        fn prototype(ty: &SemanticType) -> Option<&'static str> {
+            use SemanticType::*;
+            Some(match ty {
+                Boolean => "_Bool",
+                Integer8 { signed: true } => "int8_t",
+                Integer8 { signed: false } => "uint8_t",
+                Integer16 { signed: true } => "int16_t",
+                Integer16 { signed: false } => "uint16_t",
+                Integer32 { signed: true } => "int32_t",
+                Integer32 { signed: false } => "uint32_t",
+                Integer64 { signed: true } => "int64_t",
+                Integer64 { signed: false } => "uint64_t",
+                _ => return None,
+            })
+        }
+        let Some((result_decl, param_decls)) = self.prototype.split_first() else { return false };
+        let Some((last, body)) = self.lines.split_last() else { return false };
+        self.relocation.is_none() && params.len() <= 2 && params.len() == param_decls.len()
+            && prototype(result) == Some(result_decl.as_str())
+            && params.iter().zip(param_decls).all(|(ty, declared)| prototype(ty) == Some(declared.as_str()))
+            && last == "ret" && body.iter().all(|line| line != "ret")
+    }
 }
 
 /// 解析源码组携带的静态交付体文本；仅接受目标平台为 x86_64 Windows 的 `.lib` 会员。
