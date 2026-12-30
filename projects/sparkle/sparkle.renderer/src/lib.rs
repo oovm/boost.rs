@@ -19,7 +19,10 @@ mod text2d;
 mod texture;
 mod texture_cache;
 mod ui_batch;
-#[cfg(feature = "dx12")]
+#[cfg(all(feature = "dx12", windows))]
+mod window2d;
+#[cfg(all(feature = "dx12", not(windows)))]
+#[path = "window2d_stub.rs"]
 mod window2d;
 
 pub use camera2d::Camera2d;
@@ -48,7 +51,6 @@ pub use texture_cache::TextureCache;
 pub use ui_batch::UiRenderBatch;
 #[cfg(feature = "dx12")]
 pub use window2d::WindowRenderer2d;
-
 /// 启动窗口配置（后端无关字段）。
 #[derive(Debug, Clone)]
 pub struct WindowConfig {

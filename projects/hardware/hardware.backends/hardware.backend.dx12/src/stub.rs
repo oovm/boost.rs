@@ -5,7 +5,7 @@ use hardware_types::TaskNode;
 
 use crate::{
     AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentInstance, ResidentSceneDesc,
-    ResidentViewDesc, SceneStats, SharedBufferId, Vertex, ViewFrameStats, ViewVisibility,
+    ResidentViewDesc, SceneMaterial, SceneSky, SceneStats, SharedBufferId, Vertex, ViewFrameStats, ViewVisibility,
 };
 
 /// The only failure a non-Windows DX12 handle can report.
@@ -198,6 +198,16 @@ impl ResidentScene {
     }
     /// Setting a clear colour fails without a device.
     pub fn set_view_clear_color(&mut self, _view_id: &str, _color: [f32; 4]) -> Result<()> {
+        Err(unsupported())
+    }
+
+    /// Material update is rejected off Windows.
+    pub fn update_material(&mut self, _material: &SceneMaterial) -> Result<()> {
+        Err(unsupported())
+    }
+
+    /// View sky update is rejected off Windows.
+    pub fn set_view_sky(&mut self, _view_id: &str, _sky: Option<SceneSky>) -> Result<()> {
         Err(unsupported())
     }
     /// Setting visibility fails without a device.
