@@ -68,7 +68,7 @@ pub struct ConditionalReference {
     pub guards: Box<[DiscriminantTest]>,
 }
 
-/// Tests an integer tag at an aligned word offset, using its physical width.
+/// Tests an integer tag at an offset aligned to its physical width.
 #[derive(Debug, Clone, Copy)]
 pub struct DiscriminantTest {
     /// Byte offset of the tag, relative to the region.
@@ -82,7 +82,7 @@ pub struct DiscriminantTest {
 pub enum Discriminant {
     /// A tag stored as a native word.
     Word(usize),
-    /// A 32-bit tag starting at the word offset.
+    /// A naturally aligned 32-bit tag, including one in the upper half of a word.
     U32(u32),
 }
 
@@ -100,11 +100,11 @@ impl TraceRegion {
     ) -> Result<Self, NativeHeapError> {
         let reference_offsets = reference_offsets.into();
         let conditional = conditional.into();
-        let valid = |offset: usize, width| offset % WORD == 0 && offset.checked_add(width).is_some_and(|end| end <= bytes);
+        let valid = |offset: usize, width| offset % width == 0 && offset.checked_add(width).is_some_and(|end| end <= bytes);
         if reference_offsets.iter().any(|&offset| !valid(offset, WORD)) || conditional.iter().any(|reference| {
             !valid(reference.offset, WORD) || reference.guards.is_empty() || reference.guards.iter().any(|test| {
                 let width = match test.value { Discriminant::Word(_) => WORD, Discriminant::U32(_) => size_of::<u32>() };
-                !valid(test.offset, width) || test.offset == reference.offset
+                !valid(test.offset, width) || test.offset / WORD == reference.offset / WORD
             })
         }) {
             return Err(NativeHeapError::InvalidReferenceOffset);
@@ -144,7 +144,8 @@ impl Allocation {
                         Discriminant::Word(expected) => word == expected,
                         Discriminant::U32(expected) => {
                             let bytes = word.to_ne_bytes();
-                            u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == expected
+                            let start = test.offset % WORD;
+                            u32::from_ne_bytes(bytes[start..start + size_of::<u32>()].try_into().unwrap()) == expected
                         }
                     }
                 }) {

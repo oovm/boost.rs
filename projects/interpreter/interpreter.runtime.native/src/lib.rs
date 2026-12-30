@@ -163,6 +163,45 @@ mod tests {
         }
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn packed_tags_keep_only_the_active_payload() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let tags = [TagTestV0 { offset: 4, width: 4, expected: 3 }];
+        let references = [ConditionalReferenceV0 { offset: word, tests: tags.as_ptr(), test_count: tags.len() }];
+        let shape = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: 2 * word, ..plain },
+            conditional: references.as_ptr(), conditional_count: references.len(),
+        };
+        // One rooted record keeps its child alive while the upper tag is active.
+        // Hold the other half at 3 after flipping the real tag to catch word-based tracing.
+        unsafe {
+            let (mut record, mut payload, mut swept) = (ptr::null_mut(), ptr::null_mut(), usize::MAX);
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_guarded(heap.0, word, &shape, ptr::null(), 0, &mut record), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, &mut payload), Status::Ok);
+            record.cast::<u32>().write(7);
+            record.add(4).cast::<u32>().write(3);
+            record.add(word).cast::<usize>().write(payload.addr());
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, record), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 0);
+            record.cast::<u32>().write(3);
+            record.add(4).cast::<u32>().write(7);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1);
+
+            let overlap = [ConditionalReferenceV0 { offset: 0, ..references[0] }];
+            let invalid = GuardedRegionV0 { conditional: overlap.as_ptr(), ..shape };
+            let mut rejected = ptr::null_mut();
+            assert_eq!(nyar_gc_v0_allocate_guarded(heap.0, word, &invalid, ptr::null(), 0, &mut rejected), Status::InvalidLayout);
+            assert!(rejected.is_null());
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+        }
+    }
+
     #[test]
     fn persistent_host_root_survives_collection_and_rejects_foreign_and_stale_tokens() {
         let owner = Domain(nyar_gc_v0_create());

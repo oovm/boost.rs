@@ -37,10 +37,9 @@ fn gc_src_must_not_import_external_crates() {
         let source = fs::read_to_string(&file).unwrap_or_else(|error| panic!("failed to read {}: {error}", file.display()));
         for line in source.lines() {
             let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("extern crate ")
-                && !rest.trim_end_matches(';').starts_with("crate")
-            {
-                panic!("{} must not extern crate `{rest}`", file.display());
+            if let Some(rest) = trimmed.strip_prefix("extern crate ") {
+                let root = rest.split([' ', ';']).next().unwrap_or("");
+                assert!(matches!(root, "std" | "core" | "alloc"), "{} imports external crate `{root}`", file.display());
             }
             if let Some(rest) = trimmed.strip_prefix("use ") {
                 let root = rest.split([':', ' ', '{', '(']).next().unwrap_or("");
