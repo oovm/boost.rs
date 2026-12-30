@@ -109,6 +109,27 @@ pub fn encode_x64_program_with_dependencies(
     data_relocations: &[(u32, X64DataTarget)],
     host_dependencies: &[String],
 ) -> Result<X64ProgramImage> {
+    encode_program(functions, imports, abi, data, data_relocations, host_dependencies, &[], &mut Vec::new())
+}
+
+pub(super) fn encode_win64_object_parts(
+    functions: &[X64ProgramFunction], imports: &[(String, String)], data: &[u8], archive_symbols: &[&str],
+) -> Result<(X64ProgramImage, Vec<(u32, String)>)> {
+    let mut archive_relocations = Vec::new();
+    let image = encode_program(functions, imports, X64CallConv::Win64, data, &[], &[], archive_symbols, &mut archive_relocations)?;
+    Ok((image, archive_relocations))
+}
+
+fn encode_program(
+    functions: &[X64ProgramFunction],
+    imports: &[(String, String)],
+    abi: X64CallConv,
+    data: &[u8],
+    data_relocations: &[(u32, X64DataTarget)],
+    host_dependencies: &[String],
+    archive_symbols: &[&str],
+    archive_relocations: &mut Vec<(u32, String)>,
+) -> Result<X64ProgramImage> {
     if functions.is_empty() {
         return Err("native text program has no functions".to_string());
     }
@@ -398,11 +419,19 @@ pub fn encode_x64_program_with_dependencies(
     }
 
     for (field, name) in calls {
+        if !symbol_offsets.contains_key(&name) && archive_symbols.contains(&name.as_str()) {
+            archive_relocations.push((u32::try_from(field).map_err(|_| "archive call offset exceeds u32")?, name));
+            continue;
+        }
         let target = symbol_offsets.get(&name).copied().ok_or_else(|| format!("native text program 调用了未定义函数 `{name}`"))?;
         patch_rel32(&mut text, field, target as usize, || format!("native text 调用位移超出 rel32：`{name}`"))?;
     }
 
     for (field, name) in function_addresses {
+        if !symbol_offsets.contains_key(&name) && archive_symbols.contains(&name.as_str()) {
+            archive_relocations.push((u32::try_from(field).map_err(|_| "archive function address offset exceeds u32")?, name));
+            continue;
+        }
         let target = symbol_offsets.get(&name).copied().ok_or_else(|| format!("native 函数地址引用了未定义函数 `{name}`"))?;
         patch_rel32(&mut text, field, target as usize, || format!("native 函数地址位移超出 rel32：`{name}`"))?;
     }

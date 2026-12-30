@@ -37,7 +37,7 @@ pub use array_runtime::{
     array_allocate, array_object_allocate, PackedArrayElementWidth, array_bounds_check, array_failure_exit, array_free, object_allocate,
     pack_array_bytes, pack_array_elements, unpack_array_bytes, unpack_array_elements,
 };
-pub use extension::{MachineHostExport, X64ExtensionProgramInput, X64LoweredExtension};
+pub use extension::{MachineHostExport, Win64ManagedExtensionObject, X64ExtensionProgramInput, X64LoweredExtension, assemble_win64_managed_extension_object};
 pub use library::{MachineLibraryExport, X64LibraryProgramInput, X64LoweredLibrary};
 pub use managed_runtime::{NativeRuntimeLink, allocate_traced_object_win64, publish_safepoint, replace_root_snapshot};
 

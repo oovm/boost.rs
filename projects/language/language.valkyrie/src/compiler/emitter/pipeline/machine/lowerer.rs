@@ -4364,6 +4364,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
     ) {
         use compiler_emitter::emitter_backend_machine::{
             HostMethod, HostModule, HostParameterKind as Param, HostValueKind, X64ExtensionProgramInput, assemble_x64_extension_image,
+            assemble_win64_managed_extension_object,
         };
         use X64TextInstruction as Lir;
 
@@ -4425,6 +4426,71 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
         let counter = HostMethod {
             name: "heapCounter".into(), symbol: "probe_heap_counter".into(), parameters: vec![Param::Bool], returns: HostValueKind::Int64,
         };
+        let static_inputs = ["NYAR_GC_STATIC_ARCHIVE", "NYAR_WIN64_LINK", "NYAR_WIN64_LIB", "NYAR_WIN64_KERNEL32"];
+        let tools: Vec<_> = static_inputs.into_iter().map(std::env::var_os).collect();
+        if let [Some(archive), Some(link), Some(librarian), Some(kernel32)] = tools.as_slice() {
+            let mut guest: Vec<_> = functions.iter().filter(|f| !f.name.starts_with("nyar_gc_v0_")).cloned().collect();
+            let stats = guest.iter_mut().find(|f| f.name == "probe_heap_counter").unwrap();
+            for op in &mut stats.instructions {
+                if matches!(op, Lir::CallImport { field, .. } if field == "nyar_gc_v0_stats") {
+                    *op = NativeRuntimeLink::InImage.call("nyar_gc_v0_stats");
+                }
+            }
+            let input = image(guest, vec![method.clone(), counter.clone()]).unwrap();
+            let object = assemble_win64_managed_extension_object(&input).expect("encode managed COFF");
+            let path = folder.join("managed.obj");
+            std::fs::write(&path, object.object).expect("write COFF");
+            assert!(object.imports.iter().all(|(dll, _)| dll == "node.exe"));
+            let definition = folder.join("node.def");
+            let mut exports = String::from("LIBRARY node.exe\nEXPORTS\n");
+            for (_, symbol) in &object.imports {
+                exports.push_str(&format!("    {symbol}\n"));
+            }
+            std::fs::write(&definition, exports).expect("write Node-API import names");
+            let run = |tool: &std::ffi::OsStr, arguments: &[&std::ffi::OsStr]| {
+                let result = std::process::Command::new(tool).args(arguments).current_dir(folder).output().expect("start link tool");
+                assert!(result.status.success(), "{:?} failed: {}\n{}\n{}", tool, result.status,
+                    String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            };
+            use std::ffi::OsStr;
+            let args = |values: &[&'static str]| values.iter().map(|value| OsStr::new(*value)).collect::<Vec<_>>();
+            run(librarian, &args(&["/nologo", "/machine:x64", "/def:node.def", "/out:node.lib"]));
+            let mut link_args = args(&[
+                "/nologo", "/dll", "/noentry", "/nodefaultlib", "/machine:x64", "/out:managed_static.node",
+                "/export:napi_register_module_v1", "managed.obj", "node.lib",
+            ]);
+            link_args.extend([archive.as_os_str(), kernel32.as_os_str()]);
+            run(link, &link_args);
+            use data_binary_pe::pe::{parse_pe, read_delay_imports, read_exports, read_imports};
+            let bytes = std::fs::read(folder.join("managed_static.node")).expect("read single image");
+            let pe = parse_pe(&bytes).expect("parse single image");
+            let imports = read_imports(&pe, &bytes).expect("single image imports");
+            let libraries = imports.iter().map(|import| import.library.to_ascii_lowercase()).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(libraries, ["kernel32.dll".into(), "node.exe".into()].into_iter().collect());
+            assert!(read_delay_imports(&pe, &bytes).unwrap().modules.is_empty());
+            let exports = read_exports(&pe, &bytes).expect("single image exports");
+            assert_eq!(exports.len(), 1);
+            assert_eq!(exports[0].name.as_deref(), Some("napi_register_module_v1"));
+            assert!(exports[0].forwarder.is_none());
+            let static_script = folder.join("probe-static.cjs");
+            std::fs::write(&static_script, r#"
+const assert = require('node:assert/strict');
+const { run, heapCounter } = require('./managed_static.node');
+assert.equal(heapCounter(false), 0n);
+for (let i = 1n; i <= 1024n; ++i) {
+    assert.equal(run(33n, true, false, i, false), i);
+    assert.equal(heapCounter(true), 0n);
+}
+assert.equal(run(9223372036854775806n, true, true, 9223372036854775805n, true), 9223372036854775805n);
+assert.ok(heapCounter(false) > 1024n);
+console.log('managed single image: 1024 successful calls; zero live backing after each call');
+"#).expect("write single image verification");
+            let output = std::process::Command::new("node.exe").arg(static_script).output().expect("start single image fixture");
+            assert!(output.status.success(), "managed single image failed: {}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+            eprint!("{}", String::from_utf8_lossy(&output.stdout));
+        } else {
+            assert!(tools.iter().all(Option::is_none), "set every single image probe tool setting or none");
+        }
         let addon = assemble_x64_extension_image(&image(functions, vec![method, counter]).unwrap()).expect("link managed Node fixture");
         let path = folder.join("managed_guest.node");
         std::fs::write(&path, addon.executable).expect("write Node fixture");

@@ -21,9 +21,14 @@
 //! - Windows CPython 的导入 DLL 名必须由构建环境提供，版本相关名不能由编译器猜。
 
 use crate::{Result, emitter_backend_machine::HostProperty};
+use data_binary_pe::{
+    coff::{CoffMachine, CoffObjectWriter, CoffRelocation, CoffRelocationKind, CoffSection, CoffSymbol, coff_object_from_sections},
+    pe::build_native_import_table,
+};
+use std::collections::BTreeMap;
 
 use super::{
-    HostMethod, HostModule, HostParameterKind, HostValueKind, MachineTextCarrier, ArrayObjectLayout, X64Platform, X64ProgramFunction, any_returns_bool, any_returns_int64_array,
+    HostMethod, HostModule, HostParameterKind, HostValueKind, MachineTextCarrier, ArrayObjectLayout, X64Platform, X64ProgramFunction, X64ProgramImage, any_returns_bool, any_returns_int64_array,
     any_returns_utf8, append_text_arena,
     carrier::{node_addon_registration_with_runtime, node_method_wrapper_with_runtime},
     compile_shared_container, node_module_data, python_method_wrapper,
@@ -143,6 +148,110 @@ impl X64ExtensionProgramInput {
 
 /// 目标私有宿主扩展输入 → 共享库镜像（宿主包装体编组 + 编码 + 容器 + 自检）。
 pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<X64LoweredExtension> {
+    let (mut image, entry_symbol, _) = encode_extension(input, false)?;
+    if input.managed {
+        // Guest code and runtime entry points cannot be called as DLL exports:
+        // only the registration entry establishes the hidden invocation ABI.
+        image.symbols.retain(|(name, _)| name == &entry_symbol);
+    }
+    let executable = compile_shared_container(input.platform, &image)?;
+    verify_shared_image(&executable, input.platform)?;
+
+    Ok(X64LoweredExtension {
+        executable,
+        entry_symbol,
+        host_exports: input.host_exports.clone(),
+        artifact_extension: input.artifact_extension.clone(),
+        module_name: input.module_name.clone(),
+    })
+}
+
+/// Win64 object and its link receipt. The linker must resolve the named
+/// imports and runtime ABI symbols, and only publish the registration symbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win64ManagedExtensionObject {
+    /// Relocatable COFF bytes, with no embedded PE import table.
+    pub object: Vec<u8>,
+    /// The single symbol that the Node module loader must see.
+    pub entry_symbol: String,
+    /// Required DLL and function pairs, for binding the import libraries.
+    pub imports: Vec<(String, String)>,
+}
+
+/// Emit a real relocatable object for linking an explicit Win64 runtime
+/// archive. Unresolved guest functions are errors; only the versioned runtime
+/// ABI can be resolved from the archive.
+pub fn assemble_win64_managed_extension_object(input: &X64ExtensionProgramInput) -> Result<Win64ManagedExtensionObject> {
+    if !input.managed {
+        return Err("Win64 managed object requires a checked managed extension input".into());
+    }
+    let (image, entry_symbol, archive_relocations) = encode_extension(input, true)?;
+    let imports: Vec<_> = image.imports.iter().flat_map(|dll| {
+        dll.functions.iter().map(|symbol| (dll.dll.clone(), symbol.clone()))
+    }).collect();
+    // This PE table was used only to intern imports while encoding. Resolve
+    // the resulting slot IDs to names and let COFF carry real IAT relocations.
+    let table = build_native_import_table(&imports).map_err(|error| error.to_string())?;
+    let slots: BTreeMap<_, _> = table.slot_offsets.into_iter().map(|(key, offset)| (offset, key)).collect();
+    const DATA_SYMBOL: &str = "__nyar_extension_data";
+    let mut relocations = Vec::new();
+    let mut symbols = BTreeMap::new();
+    let symbol = |name, section_index, value, storage_class| CoffSymbol { name, section_index, value, storage_class };
+    for (name, offset) in image.symbols {
+        if is_runtime_symbol(&name) || name == DATA_SYMBOL || name.starts_with("__imp_") {
+            return Err(format!("guest definition collides with a reserved link symbol: {name}"));
+        }
+        symbols.insert(name.clone(), symbol(name, 1, offset, 2));
+    }
+    symbols.insert(DATA_SYMBOL.into(), symbol(DATA_SYMBOL.into(), 2, 0, 3));
+    for (offset, target) in image.data_references {
+        let field = image.text.get(offset as usize..offset as usize + 4).ok_or("COFF data reference is outside text")?;
+        if field != [0; 4] || target as usize >= image.data.len() {
+            return Err("invalid COFF data reference".into());
+        }
+        relocations.push((offset, DATA_SYMBOL.to_string(), target));
+    }
+    let mut providers = BTreeMap::new();
+    for (offset, id) in image.text_rel32_fixups {
+        let (module, field) = slots.get(&id).ok_or("COFF import slot has no named binding")?;
+        if let Some(previous) = providers.insert(field, module) && !previous.eq_ignore_ascii_case(module) {
+            return Err(format!("COFF import {field} has ambiguous DLLs: {previous} and {module}"));
+        }
+        let name = format!("__imp_{field}");
+        symbols.entry(name.clone()).or_insert_with(|| symbol(name.clone(), 0, 0, 2));
+        relocations.push((offset, name, 0));
+    }
+    for (offset, name) in archive_relocations {
+        symbols.entry(name.clone()).or_insert_with(|| symbol(name.clone(), 0, 0, 2));
+        relocations.push((offset, name, 0));
+    }
+    if !image.data_relocations.is_empty() {
+        return Err("Win64 managed extension does not accept absolute data relocations".into());
+    }
+    let mut text = image.text;
+    let relocations = relocations.into_iter().map(|(offset, symbol_name, addend)| {
+        let field = text.get_mut(offset as usize..offset as usize + 4).ok_or("COFF relocation is outside text")?;
+        field.copy_from_slice(&i32::try_from(addend).map_err(|_| "COFF relative addend exceeds i32")?.to_le_bytes());
+        Ok(CoffRelocation { offset, symbol_name, kind: CoffRelocationKind::Rel32 })
+    }).collect::<Result<_>>()?;
+    let sections = vec![
+        CoffSection { name: ".text".into(), data: text, relocations, characteristics: 0x6050_0020 },
+        CoffSection { name: ".rdata".into(), data: image.data, relocations: Vec::new(), characteristics: 0x4050_0040 },
+    ];
+    let object = coff_object_from_sections(CoffMachine::Amd64, sections, symbols.into_values().collect());
+    let object = CoffObjectWriter::write(&object).map_err(|error| error.to_string())?;
+    Ok(Win64ManagedExtensionObject { object, entry_symbol, imports })
+}
+
+const RUNTIME_SYMBOLS: &[&str] = &[
+    "nyar_gc_v0_create", "nyar_gc_v0_destroy", "nyar_gc_v0_push_frame", "nyar_gc_v0_pop_frame",
+    "nyar_gc_v0_safepoint", "nyar_gc_v0_allocate", "nyar_gc_v0_allocate_guarded", "nyar_gc_v0_set_initialized",
+    "nyar_gc_v0_collect", "nyar_gc_v0_stats",
+];
+
+fn is_runtime_symbol(name: &str) -> bool { RUNTIME_SYMBOLS.contains(&name) }
+
+fn encode_extension(input: &X64ExtensionProgramInput, link_archive: bool) -> Result<(X64ProgramImage, String, Vec<(u32, String)>)> {
     let platform = input.platform;
     let abi = platform.abi();
     let properties: &[HostProperty] = &[];
@@ -161,7 +270,7 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
     }
     let int64_array = input.int64_array;
 
-    let (mut image, entry_symbol) = match input.host {
+    let (image, entry_symbol) = match input.host {
         HostModule::Node => {
             let (node_data, property_name_offsets, method_name_offsets, error_message_offset, range_error_offset, allocation_error_offset) =
                 node_module_data(properties, &input.methods);
@@ -221,6 +330,10 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
                     imports.push((input.host_library.clone(), symbol.to_string()));
                 }
             }
+            if link_archive {
+                let (image, relocations) = super::x64_program::encode_win64_object_parts(&functions, &imports, &data, RUNTIME_SYMBOLS)?;
+                return Ok((image, "napi_register_module_v1".into(), relocations));
+            }
             let image = encode_x64_program_with_dependencies(&functions, &imports, abi, &data, &[], &input.host_dependencies)?;
             (image, "napi_register_module_v1".to_string())
         }
@@ -244,21 +357,7 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
         }
     };
 
-    if input.managed {
-        // Guest code and runtime entry points cannot be called as DLL exports:
-        // only the registration entry establishes the hidden invocation ABI.
-        image.symbols.retain(|(name, _)| name == &entry_symbol);
-    }
-    let executable = compile_shared_container(platform, &image)?;
-    verify_shared_image(&executable, platform)?;
-
-    Ok(X64LoweredExtension {
-        executable,
-        entry_symbol,
-        host_exports: input.host_exports.clone(),
-        artifact_extension: input.artifact_extension.clone(),
-        module_name: input.module_name.clone(),
-    })
+    Ok((image, entry_symbol, Vec::new()))
 }
 
 /// Node-API 导入面：注册与方法回调实际引用的符号。
