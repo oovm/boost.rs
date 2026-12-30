@@ -8,7 +8,7 @@ use common::*;
 use sparkle_harness::Dx12Scene3dRenderer;
 use sparkle_harness::{
     Capabilities, FramePlan, HarnessError, OffscreenError, OffscreenQuad, OffscreenScene, OffscreenStatus, Scenario, ScenarioSpec, Scene3d,
-    Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRenderer, Scene3dTexture, Scene3dView, TestMode,
+    Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dBlend, Scene3dMaterial, Scene3dRenderer, Scene3dTexture, Scene3dView, TestMode,
     run_scene3d_scenario,
 };
 use sparkle_runtime::Runtime;
@@ -30,9 +30,9 @@ fn scene_for_frame(frame: u64) -> Scene3d {
     let view = Scene3dView { width: 64, height: 48, clear_color: [0.0, 0.0, 0.0, 0.0], view_projection: identity() };
     let geometries = vec![Scene3dGeometry { id: 1, positions: triangle_positions(), uvs: Vec::new(), colors: Vec::new(), lightmap_uvs: Vec::new(), indices: vec![0, 1, 2] }];
     let materials = vec![
-        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
-        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
-        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
+        Scene3dMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: Scene3dBlend::Alpha },
+        Scene3dMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: Scene3dBlend::Alpha },
+        Scene3dMaterial { id: 3, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: Scene3dBlend::Alpha },
     ];
     let instances = vec![
         Scene3dInstance { object_id: near_object, geometry: 1, material: near_material, transform: translated_z(near_z), visible: true },
@@ -497,7 +497,7 @@ fn dx12_scene3d_textured_material_and_alpha_cutoff_reach_harness_readback() {
         rgba: [1.0, 1.0, 1.0, 1.0],
         texture: Some(Scene3dTexture { width: 4, height: 4, rgba }),
         lightmap: None,
-        alpha_cutoff: Some(0.5),
+        alpha_cutoff: Some(0.5), blend: Scene3dBlend::Alpha,
     }];
     let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
     let scene = Scene3d::new(view, geometries, materials, instances).expect("textured scene");
@@ -531,7 +531,7 @@ fn dx12_scene3d_per_vertex_colors_interpolate_across_triangle() {
         lightmap_uvs: Vec::new(),
         indices: vec![0, 1, 2],
     }];
-    let materials = vec![Scene3dMaterial { id: 1, rgba: [1.0, 1.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }];
+    let materials = vec![Scene3dMaterial { id: 1, rgba: [1.0, 1.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: Scene3dBlend::Alpha }];
     let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
     let scene = Scene3d::new(view, geometries, materials, instances).expect("vertex color scene");
     let frame = renderer.render(&scene).expect("vertex color render");
@@ -569,7 +569,7 @@ fn dx12_scene3d_lightmap_texture_modulates_rgb_per_pixel() {
         rgba: [1.0, 1.0, 1.0, 1.0],
         texture: None,
         lightmap: Some(Scene3dTexture { width: 2, height: 1, rgba: vec![64, 64, 64, 255, 255, 255, 255, 255] }),
-        alpha_cutoff: None,
+        alpha_cutoff: None, blend: Scene3dBlend::Alpha,
     }];
     let instances = vec![Scene3dInstance { object_id: 1, geometry: 1, material: 1, transform: identity(), visible: true }];
     let scene = Scene3d::new(view, geometries, materials, instances).expect("lightmap scene");

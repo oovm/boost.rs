@@ -194,6 +194,16 @@ pub struct SceneTexture {
     pub rgba: Vec<u8>,
 }
 
+/// 片元颜色与目标颜色的混合语义。遮罩裁切是独立轴，不能代替混合模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneBlendMode {
+    /// 标准源 alpha 混合；alpha=1 时等价不透明。
+    #[default]
+    Alpha,
+    /// 加法混合：`src.rgb * src.a + dst.rgb`，不写深度。
+    Additive,
+}
+
 /// One material of a resident scene: a straight RGBA tint multiplied by an
 /// optional RGBA texture, with optional alpha-cutoff rejection.
 #[derive(Clone, Debug, PartialEq)]
@@ -208,6 +218,8 @@ pub struct SceneMaterial {
     pub lightmap: Option<SceneTexture>,
     /// When set, fragments with alpha below this cutoff are discarded.
     pub alpha_cutoff: Option<f32>,
+    /// Color blend semantics for this material.
+    pub blend: SceneBlendMode,
 }
 
 /// Initial resident resources of a scene.

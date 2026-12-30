@@ -66,7 +66,8 @@ use windows::{
 
 use crate::{
     AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentEvidence, ResidentInstance,
-    ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneStats, SceneTexture, SharedBufferId, Vertex, ViewFrameStats,
+    ResidentSceneDesc, ResidentViewDesc, SceneBlendMode, SceneGeometry, SceneMaterial, SceneStats, SceneTexture, SharedBufferId, Vertex,
+    ViewFrameStats,
     ViewVisibility, classify_software,
     params::{BackendError, f32_param, resource_param, str_param, u32_param},
 };
@@ -2487,6 +2488,7 @@ struct SceneGpuTargets {
 struct SceneGpu {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
+    pso_additive: ID3D12PipelineState,
     geometries: BTreeMap<u64, SceneGpuGeometry>,
     views: BTreeMap<String, SceneGpuTargets>,
     /// One instance upload buffer per (view, batch group).
@@ -2772,9 +2774,10 @@ unsafe fn scene_upload_texture(
 /// PSO of the resident scene: vertex slot 0 holds `POSITION` + `TEXCOORD0`;
 /// instance slot 1 holds four matrix columns, the RGBA tint and the object id;
 /// materials sample an SRV table with a static wrapping linear sampler.
-unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+unsafe fn scene_pso(device: &ID3D12Device, additive: bool) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_BLEND_DESC, D3D12_COMPARISON_FUNC_LESS, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
+        D3D12_BLEND_DESC, D3D12_COMPARISON_FUNC_LESS, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_DEPTH_WRITE_MASK_ZERO,
+        D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
     };
     unsafe {
         let vs = include_bytes!(concat!(env!("OUT_DIR"), "/scene.vs"));
@@ -2920,7 +2923,7 @@ unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D1
             },
             DepthStencilState: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
-                DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
+                DepthWriteMask: if additive { D3D12_DEPTH_WRITE_MASK_ZERO } else { D3D12_DEPTH_WRITE_MASK_ALL },
                 DepthFunc: D3D12_COMPARISON_FUNC_LESS,
                 ..Default::default()
             },
@@ -2940,10 +2943,11 @@ unsafe fn scene_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D1
             if target == 0 {
                 rt.BlendEnable = true.into();
                 rt.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-                rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+                // Additive uses destination = ONE; standard path keeps one-minus-source-alpha.
+                rt.DestBlend = if additive { D3D12_BLEND_ONE } else { D3D12_BLEND_INV_SRC_ALPHA };
                 rt.BlendOp = D3D12_BLEND_OP_ADD;
                 rt.SrcBlendAlpha = D3D12_BLEND_ONE;
-                rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                rt.DestBlendAlpha = if additive { D3D12_BLEND_ONE } else { D3D12_BLEND_INV_SRC_ALPHA };
                 rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
             }
             else {
@@ -3329,16 +3333,30 @@ impl ResidentScene {
             list.RSSetViewports(&[viewport]);
             list.RSSetScissorRects(&[scissor]);
             list.SetGraphicsRootSignature(&gpu.root);
-            list.SetPipelineState(&gpu.pso);
             list.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             let vp = scene_projection_constants(view.desc.view_projection);
             list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
 
-            for (key, batch) in &view.groups {
+            // Opaque and alpha-masked batches first, then additive batches over the resolved frame.
+            let mut ordered: Vec<_> = view.groups.iter().collect();
+            ordered.sort_by_key(|(key, _)| {
+                materials.get(&key.material).is_some_and(|material| material.blend == SceneBlendMode::Additive)
+            });
+            for (key_ref, batch_ref) in ordered {
+                let key = *key_ref;
+                let batch = batch_ref;
                 if batch.objects.is_empty() {
                     continue;
                 }
+                let additive_material = materials
+                    .get(&key.material)
+                    .ok_or_else(|| map_backend_err(BackendError(format!("scene material {} is not resident", key.material))))?;
+                list.SetPipelineState(if additive_material.blend == SceneBlendMode::Additive {
+                    &gpu.pso_additive
+                } else {
+                    &gpu.pso
+                });
                 let (vertices, vertex_bytes, indices, index_bytes, index_count) = gpu
                     .geometries
                     .get(&key.geometry)
@@ -3352,7 +3370,7 @@ impl ResidentScene {
                 let rgba = material.rgba;
                 let cutoff = material.alpha_cutoff.map_or(-1.0, f32::from);
                 let needed = batch.objects.len() * SCENE_INSTANCE_STRIDE as usize;
-                let buffer_key = (view_id.to_string(), *key);
+                let buffer_key = (view_id.to_string(), key);
                 let reallocated = match gpu.buffers.get(&buffer_key) {
                     Some((_, capacity)) if *capacity >= needed => false,
                     _ => {
@@ -3757,6 +3775,73 @@ impl ResidentScene {
         }
     }
 
+    /// Updates a material's tint/textures in place without rebuilding geometry,
+/// pipelines or view targets. Only valid for an already-declared material id.
+    pub fn update_material(&mut self, material: &SceneMaterial) -> Result<()> {
+        if !self.materials.contains_key(&material.id) {
+            return Err(map_backend_err(BackendError(format!("scene material {} is not declared", material.id))));
+        }
+        if material.rgba.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+            return Err(map_backend_err(BackendError(format!("scene material {} rgba must be finite in 0..=1", material.id))));
+        }
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let allocator = self.allocator.clone();
+        let fence = self.fence.clone();
+        let fence_event = self.fence_event;
+        let mut fence_value = self.fence_value;
+        let albedo = match &material.texture {
+            Some(texture) => Some(unsafe {
+                scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
+            }),
+            None => None,
+        };
+        let lightmap = match &material.lightmap {
+            Some(texture) => Some(unsafe {
+                scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
+            }),
+            None => None,
+        };
+        self.fence_value = fence_value;
+        self.materials.insert(material.id, material.clone());
+        if let Some(gpu) = self.gpu.as_mut() {
+            let slot = *gpu
+                .material_slots
+                .get(&material.id)
+                .ok_or_else(|| dx_err_msg("scene material slot missing"))?;
+            let srv_cpu_start = unsafe { gpu.srv_heap.GetCPUDescriptorHandleForHeapStart() };
+            let srv_step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+            let view_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+                },
+            };
+            let mut bind = |kind: u8, slot_index: usize, resource: Option<ID3D12Resource>| {
+                let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: srv_cpu_start.ptr + srv_step as usize * slot_index };
+                match resource {
+                    Some(resource) => {
+                        unsafe {
+                            device.CreateShaderResourceView(&resource, Some(&view_desc), handle);
+                        }
+                        gpu.textures.insert((material.id, kind), resource);
+                    }
+                    None => {
+                        unsafe {
+                            device.CreateShaderResourceView(&gpu.default_texture, Some(&view_desc), handle);
+                        }
+                        gpu.textures.remove(&(material.id, kind));
+                    }
+                }
+            };
+            bind(0, slot, albedo);
+            bind(1, slot + 1, lightmap);
+        }
+        Ok(())
+    }
+
     fn ensure_gpu(&mut self) -> Result<()> {
         if self.gpu.is_some() {
             return Ok(());
@@ -3884,7 +3969,8 @@ impl ResidentScene {
             }
             material_slots.insert(*id, slot);
         }
-        let (root, pso) = unsafe { scene_pso(&self.device)? };
+        let (root, pso) = unsafe { scene_pso(&self.device, false)? };
+        let (_, pso_additive) = unsafe { scene_pso(&self.device, true)? };
         let mut targets = BTreeMap::new();
         for (id, view) in &self.views {
             targets.insert(id.clone(), unsafe { scene_gpu_view(&self.device, &view.desc)? });
@@ -3903,6 +3989,7 @@ impl ResidentScene {
         self.gpu = Some(SceneGpu {
             root,
             pso,
+            pso_additive,
             geometries: geometry_gpu,
             views: targets,
             buffers: BTreeMap::new(),

@@ -2,7 +2,7 @@
 //! the device; batches follow groups rather than cell counts; edits upload only
 //! their dirty slices; two views share geometry; readback is off the hot path.
 
-use hardware_backend_dx12::{
+use hardware_backend_dx12::{SceneBlendMode, 
     Dx12Backend, ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneTexture, ViewVisibility,
     scene_software_steps,
 };
@@ -66,13 +66,13 @@ fn invalid_scene_inputs_are_refused() {
     };
     let bad_geometry = ResidentSceneDesc {
         geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], colors: vec![], lightmap_uvs: vec![], indices: vec![0, 1, 2] }],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
         shadow_size: 64,
     };
     assert!(backend.resident_scene(&bad_geometry).is_err(), "out-of-range index must be refused");
     let bad_triangles = ResidentSceneDesc {
         geometries: vec![SceneGeometry { id: 1, positions: vec![[0.0; 3]], uvs: vec![], colors: vec![], lightmap_uvs: vec![], indices: vec![0, 0] }],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
         shadow_size: 64,
     };
     assert!(backend.resident_scene(&bad_triangles).is_err(), "non-triangle indices must be refused");
@@ -80,7 +80,7 @@ fn invalid_scene_inputs_are_refused() {
     let mut scene = backend
         .resident_scene(&ResidentSceneDesc {
             geometries: vec![quad_geometry(1)],
-            materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None }],
+            materials: vec![SceneMaterial { id: 1, rgba: [1.0; 4], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
             shadow_size: 64,
         })
         .expect("scene");
@@ -112,7 +112,7 @@ fn batches_follow_groups_not_cell_counts_and_hot_frames_upload_nothing() {
     for cells in [32u32, 128] {
         let desc = ResidentSceneDesc {
             geometries: vec![quad_geometry(1)],
-            materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }],
+            materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
             shadow_size: 256,
         };
         let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -160,8 +160,8 @@ fn batch_groups_split_by_material_and_lod_and_single_edits_upload_one_slice() {
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
         materials: vec![
-            SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
-            SceneMaterial { id: 2, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
+            SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
+            SceneMaterial { id: 2, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
         ],
         shadow_size: 256,
     };
@@ -203,8 +203,8 @@ fn material_colour_depth_and_object_ids_reach_the_targets() {
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
         materials: vec![
-            SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
-            SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None },
+            SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
+            SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
         ],
         shadow_size: 256,
     };
@@ -247,7 +247,7 @@ fn two_views_share_geometry_and_rotating_the_closeup_leaves_the_main_view_alone(
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.0, 0.0, 1.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
         shadow_size: 256,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -295,7 +295,7 @@ fn device_loss_rebuilds_from_cpu_descriptions_and_matches_the_previous_frame() {
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [0.2, 0.4, 0.6, 1.0], texture: None, lightmap: None, alpha_cutoff: None }],
+        materials: vec![SceneMaterial { id: 1, rgba: [0.2, 0.4, 0.6, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
         shadow_size: 128,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");
@@ -358,7 +358,7 @@ fn textured_material_samples_rgba_and_alpha_cutoff_discards_fragments() {
             rgba: [1.0, 1.0, 1.0, 1.0],
             texture: Some(SceneTexture { width: 4, height: 4, rgba }),
             lightmap: None,
-            alpha_cutoff: Some(0.5),
+            alpha_cutoff: Some(0.5), blend: SceneBlendMode::Alpha,
         }],
         shadow_size: 64,
     };
@@ -387,7 +387,7 @@ fn textured_material_samples_rgba_and_alpha_cutoff_discards_fragments() {
             rgba: [1.0; 4],
             texture: Some(SceneTexture { width: 2, height: 2, rgba: vec![0; 8] }),
             lightmap: None,
-            alpha_cutoff: None,
+            alpha_cutoff: None, blend: SceneBlendMode::Alpha,
         }],
         shadow_size: 64,
     };
@@ -399,7 +399,7 @@ fn textured_material_samples_rgba_and_alpha_cutoff_discards_fragments() {
             rgba: [1.0; 4],
             texture: Some(SceneTexture { width: 0, height: 2, rgba: vec![] }),
             lightmap: None,
-            alpha_cutoff: None,
+            alpha_cutoff: None, blend: SceneBlendMode::Alpha,
         }],
         shadow_size: 64,
     };
@@ -431,7 +431,7 @@ fn resident_scene_presents_twice_through_native_flip_swapchain() {
     };
     let desc = ResidentSceneDesc {
         geometries: vec![quad_geometry(1)],
-        materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None }],
+        materials: vec![SceneMaterial { id: 1, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha }],
         shadow_size: 64,
     };
     let mut scene = backend.resident_scene(&desc).expect("scene");

@@ -45,6 +45,18 @@ pub struct Scene3dMaterial {
     pub lightmap: Option<Scene3dTexture>,
     /// 可选 alpha cutoff（`0..=1`）：小于该值的片元被丢弃。
     pub alpha_cutoff: Option<f32>,
+    /// 颜色混合模式；标准 alpha 混合或加法混合。
+    pub blend: Scene3dBlend,
+}
+
+/// 三维材质混合语义。alpha cutoff 只决定裁切，不是混合模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scene3dBlend {
+    /// 标准源 alpha 混合；不透明材质使用 alpha=1。
+    #[default]
+    Alpha,
+    /// 加法混合：源 RGB 乘源 alpha 后加到目标，不写深度。
+    Additive,
 }
 
 /// 正式三维场景中的一个实例。
@@ -180,6 +192,12 @@ impl Scene3d {
         }
         let mut material_ids = std::collections::BTreeSet::new();
         for material in &self.materials {
+            if material.blend == Scene3dBlend::Additive && material.alpha_cutoff.is_some() {
+                return Err(OffscreenError::InvalidScene(format!(
+                    "material {} additive blend cannot also use alpha cutoff",
+                    material.id
+                )));
+            }
             if !material_ids.insert(material.id) {
                 return Err(OffscreenError::InvalidScene(format!("material {} defined twice", material.id)));
             }
@@ -478,6 +496,15 @@ pub struct Dx12Scene3dRenderer {
     device: String,
     submits: u64,
     readbacks: u64,
+    resident: Option<hardware_backend_dx12::ResidentScene>,
+    resident_geometries: Vec<(u64, u64)>,
+    resident_materials: std::collections::BTreeMap<u64, hardware_backend_dx12::SceneMaterial>,
+    resident_instances: std::collections::BTreeMap<u32, hardware_backend_dx12::ResidentInstance>,
+    resident_builds: u64,
+    material_updates: u64,
+    instance_adds: u64,
+    instance_updates: u64,
+    instance_removals: u64,
     #[cfg(windows)]
     swapchain: Option<hardware_backend_dx12::Dx12Swapchain>,
 }
@@ -490,7 +517,23 @@ impl Dx12Scene3dRenderer {
             Ok(backend) => {
                 let device = backend.adapter_info().name.clone();
                 let device = if device.is_empty() { "dx12-adapter".to_string() } else { device };
-                Ok(Self { backend, device, submits: 0, readbacks: 0, #[cfg(windows)] swapchain: None })
+                Ok(Self {
+                    backend,
+                    device,
+                    submits: 0,
+                    readbacks: 0,
+                    resident: None,
+                    resident_geometries: Vec::new(),
+                    resident_materials: std::collections::BTreeMap::new(),
+                    resident_instances: std::collections::BTreeMap::new(),
+                    resident_builds: 0,
+                    material_updates: 0,
+                    instance_adds: 0,
+                    instance_updates: 0,
+                    instance_removals: 0,
+                    #[cfg(windows)]
+                    swapchain: None,
+                })
             }
             Err(error) => Err(OffscreenError::NoAdapter(error.to_string())),
         }
@@ -521,14 +564,24 @@ impl Dx12Scene3dRenderer {
         self.readbacks
     }
 
+    /// 已建立的常驻场景构建次数、材质增量更新次数与实例增量操作计数。
+    pub fn residency_stats(&self) -> (u64, u64, u64, u64, u64) {
+        (
+            self.resident_builds,
+            self.material_updates,
+            self.instance_adds,
+            self.instance_updates,
+            self.instance_removals,
+        )
+    }
+
     /// 构建常驻场景、渲染一帧并在已挂接交换链上呈现；不执行整帧 CPU 读回。
     #[cfg(windows)]
     pub fn present_scene(&mut self, scene: &Scene3d) -> Result<Scene3dPresented, OffscreenError> {
         if self.swapchain.is_none() {
             return Err(OffscreenError::Device("present_scene requires attach_swapchain".into()));
         }
-        let (resident, submit_seq, stats) = self.render_resident(scene)?;
-        drop(resident);
+        let (submit_seq, stats) = self.render_resident(scene)?;
         Ok(Scene3dPresented {
             width: scene.view.width,
             height: scene.view.height,
@@ -540,21 +593,22 @@ impl Dx12Scene3dRenderer {
         })
     }
 
-    /// Converts the public scene contract into a resident GPU scene, renders it
-    /// once and presents it when a swap chain is attached.
+    /// 常驻场景的增量更新或材质 id 集合变化才重建；相机、变换、
+    /// 可见性与材质内容变化走原地更新，不丢弃 `ResidentScene`。
     fn render_resident(
         &mut self,
         scene: &Scene3d,
-    ) -> Result<(hardware_backend_dx12::ResidentScene, u64, hardware_backend_dx12::ViewFrameStats), OffscreenError> {
+    ) -> Result<(u64, hardware_backend_dx12::ViewFrameStats), OffscreenError> {
         use hardware_backend_dx12::{
-            ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneGeometry, SceneMaterial, SceneTexture, ViewVisibility,
+            ResidentInstance, ResidentSceneDesc, ResidentViewDesc, SceneBlendMode, SceneGeometry, SceneMaterial, SceneTexture,
+            ViewVisibility,
         };
 
         scene.validate()?;
         self.submits += 1;
         let submit_seq = self.submits;
         let view_id = "scene3d";
-        let geometries = scene
+        let geometries: Vec<SceneGeometry> = scene
             .geometries
             .iter()
             .map(|geometry| SceneGeometry {
@@ -566,61 +620,209 @@ impl Dx12Scene3dRenderer {
                 indices: geometry.indices.clone(),
             })
             .collect();
-        let materials = scene
+        let geometry_signatures: Vec<(u64, u64)> =
+            geometries.iter().map(|geometry| (geometry.id, scene_geometry_fingerprint(geometry))).collect();
+        let materials: std::collections::BTreeMap<u64, SceneMaterial> = scene
             .materials
             .iter()
-            .map(|material| SceneMaterial {
-                id: material.id,
-                rgba: material.rgba,
-                texture: material.texture.as_ref().map(|texture| SceneTexture {
-                    width: texture.width,
-                    height: texture.height,
-                    rgba: texture.rgba.clone(),
-                }),
-                lightmap: material.lightmap.as_ref().map(|texture| SceneTexture {
-                    width: texture.width,
-                    height: texture.height,
-                    rgba: texture.rgba.clone(),
-                }),
-                alpha_cutoff: material.alpha_cutoff,
+            .map(|material| {
+                (
+                    material.id,
+                    SceneMaterial {
+                        id: material.id,
+                        rgba: material.rgba,
+                        texture: material.texture.as_ref().map(|texture| SceneTexture {
+                            width: texture.width,
+                            height: texture.height,
+                            rgba: texture.rgba.clone(),
+                        }),
+                        lightmap: material.lightmap.as_ref().map(|texture| SceneTexture {
+                            width: texture.width,
+                            height: texture.height,
+                            rgba: texture.rgba.clone(),
+                        }),
+                        alpha_cutoff: material.alpha_cutoff,
+                        blend: match material.blend {
+                            Scene3dBlend::Alpha => SceneBlendMode::Alpha,
+                            Scene3dBlend::Additive => SceneBlendMode::Additive,
+                        },
+                    },
+                )
             })
             .collect();
-        let desc = ResidentSceneDesc { geometries, materials, shadow_size: 64 };
+        let desired_instances: std::collections::BTreeMap<u32, ResidentInstance> = scene
+            .instances
+            .iter()
+            .map(|instance| {
+                (
+                    instance.object_id,
+                    ResidentInstance {
+                        object: instance.object_id,
+                        geometry: instance.geometry,
+                        material: instance.material,
+                        transform: instance.transform,
+                    },
+                )
+            })
+            .collect();
         let view = ResidentViewDesc {
             id: view_id.to_string(),
             width: scene.view.width,
             height: scene.view.height,
             view_projection: scene.view.view_projection,
         };
-        let mut resident = self.backend.resident_scene(&desc).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        for instance in &scene.instances {
-            resident
-                .add_instance(&ResidentInstance {
-                    object: instance.object_id,
-                    geometry: instance.geometry,
-                    material: instance.material,
-                    transform: instance.transform,
-                })
-                .map_err(|error| OffscreenError::Device(error.to_string()))?;
-        }
-        resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        if scene.view.clear_color != [0.0, 0.0, 0.0, 0.0] {
-            resident.set_view_clear_color(view_id, scene.view.clear_color).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        }
         let visible: Vec<ViewVisibility> = scene
             .instances
             .iter()
             .filter(|instance| instance.visible)
             .map(|instance| ViewVisibility { object: instance.object_id, lod: 0 })
             .collect();
-        resident.set_visibility(view_id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        let stats = resident.render(view_id).map_err(|error| OffscreenError::Device(error.to_string()))?;
+
+        let same_material_ids = self.resident_materials.len() == materials.len()
+            && self.resident_materials.keys().eq(materials.keys());
+        let rebuild =
+            self.resident.is_none() || self.resident_geometries != geometry_signatures || !same_material_ids;
+        if rebuild {
+            let desc = ResidentSceneDesc {
+                geometries,
+                materials: materials.values().cloned().collect(),
+                shadow_size: 64,
+            };
+            let mut resident = self.backend.resident_scene(&desc).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            for instance in desired_instances.values() {
+                resident
+                    .add_instance(instance)
+                    .map_err(|error| OffscreenError::Device(error.to_string()))?;
+            }
+            resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            if scene.view.clear_color != [0.0, 0.0, 0.0, 0.0] {
+                resident
+                    .set_view_clear_color(view_id, scene.view.clear_color)
+                    .map_err(|error| OffscreenError::Device(error.to_string()))?;
+            }
+            resident
+                .set_visibility(view_id, &visible)
+                .map_err(|error| OffscreenError::Device(error.to_string()))?;
+            self.resident = Some(resident);
+            self.resident_geometries = geometry_signatures;
+            self.resident_materials = materials;
+            self.resident_instances = desired_instances;
+            self.resident_builds += 1;
+        } else {
+            let resident = self.resident.as_mut().expect("resident exists when not rebuilding");
+            for (id, material) in &materials {
+                if self.resident_materials.get(id) != Some(material) {
+                    resident
+                        .update_material(material)
+                        .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                    self.material_updates += 1;
+                }
+            }
+            self.resident_materials = materials;
+            let stale_objects: Vec<u32> = self
+                .resident_instances
+                .keys()
+                .filter(|object| !desired_instances.contains_key(object))
+                .copied()
+                .collect();
+            for object in stale_objects {
+                resident
+                    .remove_instance(object)
+                    .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                self.instance_removals += 1;
+            }
+            for (object, instance) in &desired_instances {
+                match self.resident_instances.get(object) {
+                    None => {
+                        resident
+                            .add_instance(instance)
+                            .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                        self.instance_adds += 1;
+                    }
+                    Some(previous)
+                        if previous.geometry != instance.geometry || previous.material != instance.material =>
+                    {
+                        resident
+                            .remove_instance(*object)
+                            .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                        resident
+                            .add_instance(instance)
+                            .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                        self.instance_removals += 1;
+                        self.instance_adds += 1;
+                    }
+                    Some(previous) if previous.transform != instance.transform => {
+                        resident
+                            .update_instance(*object, instance.transform)
+                            .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                        self.instance_updates += 1;
+                    }
+                    Some(_) => {}
+                }
+            }
+            self.resident_instances = desired_instances;
+            resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            resident
+                .set_view_clear_color(view_id, scene.view.clear_color)
+                .map_err(|error| OffscreenError::Device(error.to_string()))?;
+            resident
+                .set_visibility(view_id, &visible)
+                .map_err(|error| OffscreenError::Device(error.to_string()))?;
+        }
+        let stats = self
+            .resident
+            .as_mut()
+            .expect("resident scene exists after update")
+            .render(view_id)
+            .map_err(|error| OffscreenError::Device(error.to_string()))?;
         #[cfg(windows)]
         if let Some(swapchain) = self.swapchain.as_mut() {
-            resident.present(view_id, swapchain).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            self.resident
+                .as_mut()
+                .expect("resident scene exists for present")
+                .present(view_id, swapchain)
+                .map_err(|error| OffscreenError::Device(error.to_string()))?;
         }
-        Ok((resident, submit_seq, stats))
+        Ok((submit_seq, stats))
     }
+
+    }
+
+fn scene_geometry_fingerprint(geometry: &hardware_backend_dx12::SceneGeometry) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(&geometry.id.to_le_bytes());
+    feed(&(geometry.positions.len() as u64).to_le_bytes());
+    for p in &geometry.positions {
+        for c in p {
+            feed(&c.to_bits().to_le_bytes());
+        }
+    }
+    for uv in &geometry.uvs {
+        for c in uv {
+            feed(&c.to_bits().to_le_bytes());
+        }
+    }
+    for color in &geometry.colors {
+        for c in color {
+            feed(&c.to_bits().to_le_bytes());
+        }
+    }
+    for uv in &geometry.lightmap_uvs {
+        for c in uv {
+            feed(&c.to_bits().to_le_bytes());
+        }
+    }
+    feed(&(geometry.indices.len() as u64).to_le_bytes());
+    for index in &geometry.indices {
+        feed(&index.to_le_bytes());
+    }
+    hash
 }
 /// 原生交换链呈现一帧的统计；不包含任何整帧 CPU 读回像素。
 #[derive(Debug, Clone, PartialEq)]
@@ -651,8 +853,13 @@ impl Scene3dRenderer for Dx12Scene3dRenderer {
     }
 
     fn render(&mut self, scene: &Scene3d) -> Result<Scene3dFrame, OffscreenError> {
-        let (mut resident, submit_seq, stats) = self.render_resident(scene)?;
-        let evidence = resident.read_evidence("scene3d").map_err(|error| OffscreenError::Readback(error.to_string()))?;
+        let (submit_seq, stats) = self.render_resident(scene)?;
+        let evidence = self
+            .resident
+            .as_mut()
+            .expect("resident exists after render")
+            .read_evidence("scene3d")
+            .map_err(|error| OffscreenError::Readback(error.to_string()))?;
         if evidence.width != scene.view.width || evidence.height != scene.view.height {
             let expected = scene.view.width as usize * scene.view.height as usize * 4;
             return Err(OffscreenError::SizeMismatch { expected, actual: evidence.color.len() });
