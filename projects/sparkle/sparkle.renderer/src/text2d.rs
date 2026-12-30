@@ -326,7 +326,7 @@ fn next_power_of_two(value: u32) -> u32 {
     if value <= 1 { 1 } else { value.next_power_of_two() }
 }
 
-fn rasterize_run(text: &str, pixel_height: i32, wide: bool) -> Result<(u32, u32, Vec<u8>), String> {
+pub(crate) fn rasterize_run(text: &str, pixel_height: i32, wide: bool) -> Result<(u32, u32, Vec<u8>), String> {
     let normalized: String = text
         .chars()
         .map(|ch| if ch == '\n' || ch == '\r' || ch == '\t' { ' ' } else { ch })

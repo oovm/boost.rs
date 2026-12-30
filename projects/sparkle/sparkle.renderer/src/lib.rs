@@ -11,7 +11,10 @@ mod draw3d;
 mod error;
 mod frustum;
 mod hud_canvas;
+#[cfg(windows)]
+mod offscreen2d;
 mod particles;
+#[cfg(windows)]
 mod text2d;
 mod texture;
 mod texture_cache;
@@ -27,6 +30,8 @@ pub use draw3d::{
     SkinnedMeshCmd, SkinnedVertex, TexMeshCmd, TexMeshVertex,
 };
 pub use error::OffscreenError;
+#[cfg(windows)]
+pub use offscreen2d::{OffscreenImage2d, render_2d_offscreen, render_2d_offscreen_summary};
 pub use frustum::{CullParams, Frustum};
 pub use hud_canvas::HudCanvas;
 pub use particles::{Particle2d, ParticlePool2d};
