@@ -6,7 +6,11 @@ cbuffer Sky : register(b0) {
     float4 face_negative_y;
     float4 face_positive_z;
     float4 face_negative_z;
+    float4 atlas_enabled;
 };
+
+Texture2D sky_atlas : register(t0);
+SamplerState sky_sampler : register(s0);
 
 struct SkyOut {
     float4 position : SV_Position;
@@ -36,6 +40,43 @@ float4 ps_sky(SkyOut input) : SV_Target {
     float4 near_point = unproject(ndc, 0.0);
     float4 far_point = unproject(ndc, 1.0);
     float3 direction = normalize(far_point.xyz / far_point.w - near_point.xyz / near_point.w);
+    if (atlas_enabled.x > 0.5) {
+        float3 a = abs(direction);
+        float face = 0.0;
+        float2 uv = float2(0.0, 0.0);
+        float major = 1.0;
+        if (a.x >= a.y && a.x >= a.z) {
+            major = a.x;
+            if (direction.x > 0.0) {
+                face = 0.0;
+                uv = float2(-direction.z, -direction.y);
+            } else {
+                face = 1.0;
+                uv = float2(direction.z, -direction.y);
+            }
+        } else if (a.y >= a.z) {
+            major = a.y;
+            if (direction.y > 0.0) {
+                face = 2.0;
+                uv = float2(direction.x, direction.z);
+            } else {
+                face = 3.0;
+                uv = float2(direction.x, -direction.z);
+            }
+        } else {
+            major = a.z;
+            if (direction.z > 0.0) {
+                face = 4.0;
+                uv = float2(direction.x, -direction.y);
+            } else {
+                face = 5.0;
+                uv = float2(-direction.x, -direction.y);
+            }
+        }
+        uv = uv / max(major, 1e-6) * 0.5 + 0.5;
+        float2 atlas_uv = float2((face + uv.x) / 6.0, 1.0 - uv.y);
+        return float4(sky_atlas.Sample(sky_sampler, atlas_uv).rgb, 1.0);
+    }
     float3 p = max(direction, 0.0);
     float3 n = max(-direction, 0.0);
     float3 color = p.x * face_positive_x.rgb + n.x * face_negative_x.rgb

@@ -88,9 +88,9 @@ pub struct Scene3dView {
 }
 
 /// 六方向天空环境颜色（线性 RGB，alpha 忽略）；方向轴为 +X/-X/+Y/-Y/+Z/-Z。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scene3dSky {
-    /// 朝 +X 方向。
+    /// 朝 +X 方向。若提供 `atlas`，六色仅作回退。
     pub positive_x: [f32; 4],
     /// 朝 -X 方向。
     pub negative_x: [f32; 4],
@@ -102,6 +102,8 @@ pub struct Scene3dSky {
     pub positive_z: [f32; 4],
     /// 朝 -Z 方向。
     pub negative_z: [f32; 4],
+    /// 可选六面天空图集：宽度为高度的 6 倍，从左到右按 +X,-X,+Y,-Y,+Z,-Z 排列。
+    pub atlas: Option<Scene3dTexture>,
 }
 
 impl Scene3dSky {
@@ -170,6 +172,18 @@ impl Scene3d {
                     return Err(OffscreenError::InvalidScene(format!(
                         "sky direction {index} must have finite RGB in 0..=1"
                     )));
+                }
+            }
+            if let Some(atlas) = &sky.atlas {
+                if atlas.width == 0 || atlas.height == 0 || atlas.width != atlas.height * 6 {
+                    return Err(OffscreenError::InvalidScene(
+                        "sky atlas must be six square faces laid out horizontally".to_string(),
+                    ));
+                }
+                if atlas.rgba.len() != atlas.width as usize * atlas.height as usize * 4 {
+                    return Err(OffscreenError::InvalidScene(
+                        "sky atlas pixel byte length does not match width*height*4".to_string(),
+                    ));
                 }
             }
         }
@@ -829,13 +843,18 @@ impl Dx12Scene3dRenderer {
         resident
             .set_view_sky(
                 view_id,
-                scene.sky.map(|sky| hardware_backend_dx12::SceneSky {
+                scene.sky.as_ref().map(|sky| hardware_backend_dx12::SceneSky {
                     positive_x: sky.positive_x,
                     negative_x: sky.negative_x,
                     positive_y: sky.positive_y,
                     negative_y: sky.negative_y,
                     positive_z: sky.positive_z,
                     negative_z: sky.negative_z,
+                    atlas: sky.atlas.clone().map(|atlas| hardware_backend_dx12::SceneTexture {
+                        width: atlas.width,
+                        height: atlas.height,
+                        rgba: atlas.rgba,
+                    }),
                 }),
             )
             .map_err(|error| OffscreenError::Device(error.to_string()))?;

@@ -43,7 +43,7 @@ use windows::{
                 D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
                 D3D12_ROOT_SIGNATURE_FLAG_NONE, D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_VISIBILITY_ALL,
                 D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
-                D3D12_STATIC_SAMPLER_DESC, D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                D3D12_STATIC_SAMPLER_DESC, D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                 D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VERTEX_BUFFER_VIEW,
                 D3D12_VIEWPORT, D3D12CreateDevice, D3D12GetDebugInterface, D3D12SerializeRootSignature, ID3D12CommandAllocator,
@@ -2492,6 +2492,8 @@ struct SceneGpu {
     pso_additive: ID3D12PipelineState,
     sky_root: ID3D12RootSignature,
     sky_pso: ID3D12PipelineState,
+    sky_slot: usize,
+    sky_atlas: Option<ID3D12Resource>,
     geometries: BTreeMap<u64, SceneGpuGeometry>,
     views: BTreeMap<String, SceneGpuTargets>,
     /// One instance upload buffer per (view, batch group).
@@ -2534,6 +2536,7 @@ pub struct ResidentScene {
     shadow_size: u32,
     ever_built: bool,
     stats: SceneStats,
+    sky_atlas_cache: Option<SceneTexture>,
 }
 
 unsafe fn scene_upload(device: &ID3D12Device, bytes: &[u8]) -> Result<ID3D12Resource> {
@@ -2789,14 +2792,44 @@ unsafe fn scene_sky_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, I
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 40 },
+                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 44 },
             },
         };
+        let sky_range = D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let sky_table = D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &sky_range },
+            },
+        };
+        let sky_params = [sky_root, sky_table];
+        let sky_sampler = D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+            BorderColor: D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+            ShaderRegister: 0,
+            RegisterSpace: 0,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        };
         let root_desc = D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: 1,
-            pParameters: &sky_root,
-            NumStaticSamplers: 0,
-            pStaticSamplers: std::ptr::null(),
+            NumParameters: 2,
+            pParameters: sky_params.as_ptr(),
+            NumStaticSamplers: 1,
+            pStaticSamplers: &sky_sampler,
             Flags: windows::Win32::Graphics::Direct3D12::D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
         };
         let mut blob = None;
@@ -3246,6 +3279,7 @@ impl ResidentScene {
                 shadow_size: if desc.shadow_size == 0 { 2048 } else { desc.shadow_size },
                 ever_built: false,
                 stats: SceneStats::default(),
+                sky_atlas_cache: None,
             })
         }
     }
@@ -3325,6 +3359,44 @@ impl ResidentScene {
     /// Colours are linear RGB; the sky pass is drawn behind opaque geometry and
     /// does not depend on camera translation because directions come from inverse view-projection rays.
     pub fn set_view_sky(&mut self, view_id: &str, sky: Option<SceneSky>) -> Result<()> {
+        let atlas = sky.as_ref().and_then(|sky| sky.atlas.clone());
+        if atlas != self.sky_atlas_cache {
+            if let Some(atlas) = &atlas {
+                self.ensure_gpu()?;
+                let resource = unsafe {
+                    scene_upload_texture(
+                        &self.device,
+                        &self.queue,
+                        &self.allocator,
+                        &self.fence,
+                        &mut self.fence_value,
+                        self.fence_event,
+                        atlas,
+                    )?
+                };
+                if let Some(gpu) = self.gpu.as_mut() {
+                    let srv_cpu_start = unsafe { gpu.srv_heap.GetCPUDescriptorHandleForHeapStart() };
+                    let srv_step = unsafe { self.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+                    let view_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+                        },
+                    };
+                    let handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: srv_cpu_start.ptr + srv_step as usize * gpu.sky_slot };
+                    unsafe { self.device.CreateShaderResourceView(&resource, Some(&view_desc), handle) };
+                    gpu.sky_atlas = Some(resource);
+                    self.stats.texture_uploads += 1;
+                    self.stats.texture_upload_bytes += atlas.rgba.len() as u64;
+                    self.stats.resident_texture_bytes += atlas.rgba.len() as u64;
+                }
+            } else if let Some(gpu) = self.gpu.as_mut() {
+                gpu.sky_atlas = None;
+            }
+            self.sky_atlas_cache = atlas;
+        }
         let view = self
             .views
             .get_mut(view_id)
@@ -3471,10 +3543,10 @@ impl ResidentScene {
             let vp = scene_projection_constants(view.desc.view_projection);
             list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
 
-            if let Some(sky) = view.sky {
+            if let Some(sky) = view.sky.clone() {
                 let inverse = invert_view_projection(view.desc.view_projection)
                     .ok_or_else(|| dx_err_msg("sky view-projection is singular"))?;
-                let mut constants = [0f32; 40];
+                let mut constants = [0f32; 44];
                 constants[..16].copy_from_slice(&scene_projection_constants(inverse));
                 for (slot, colour) in [
                     sky.positive_x,
@@ -3489,9 +3561,16 @@ impl ResidentScene {
                 {
                     constants[16 + slot * 4..16 + slot * 4 + 4].copy_from_slice(&colour);
                 }
+                constants[40] = if sky.atlas.is_some() { 1.0 } else { 0.0 };
                 list.SetPipelineState(&gpu.sky_pso);
                 list.SetGraphicsRootSignature(&gpu.sky_root);
-                list.SetGraphicsRoot32BitConstants(0, 40, constants.as_ptr().cast(), 0);
+                list.SetGraphicsRoot32BitConstants(0, 44, constants.as_ptr().cast(), 0);
+                let srv_gpu_start = unsafe { gpu.srv_heap.GetGPUDescriptorHandleForHeapStart() };
+                let srv_step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+                list.SetGraphicsRootDescriptorTable(
+                    1,
+                    D3D12_GPU_DESCRIPTOR_HANDLE { ptr: srv_gpu_start.ptr + srv_step as u64 * gpu.sky_slot as u64 },
+                );
                 list.DrawInstanced(3, 1, 0, 0);
                 list.SetGraphicsRootSignature(&gpu.root);
                 list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
@@ -4072,7 +4151,7 @@ impl ResidentScene {
         }
         let srv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: 1 + self.materials.len() as u32 * 2,
+            NumDescriptors: 1 + self.materials.len() as u32 * 2 + 1,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -4106,6 +4185,9 @@ impl ResidentScene {
         };
         unsafe {
             self.device.CreateShaderResourceView(&default_texture, Some(&view_desc), srv_cpu_start);
+            let sky_slot = 1 + self.materials.len() * 2;
+            let sky_handle = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: srv_cpu_start.ptr + srv_step as usize * sky_slot };
+            self.device.CreateShaderResourceView(&default_texture, Some(&view_desc), sky_handle);
         }
         let mut material_slots = BTreeMap::new();
         let mut textures = BTreeMap::new();
@@ -4185,6 +4267,8 @@ impl ResidentScene {
             pso_additive,
             sky_root,
             sky_pso,
+            sky_slot: 1 + self.materials.len() * 2,
+            sky_atlas: None,
             geometries: geometry_gpu,
             views: targets,
             buffers: BTreeMap::new(),

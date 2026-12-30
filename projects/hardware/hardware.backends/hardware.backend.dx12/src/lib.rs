@@ -265,7 +265,7 @@ pub struct ResidentEvidence {
 
 /// Six-direction sky environment colours, in linear RGB (alpha ignored).
 /// Axes follow the view-projection world convention: +X/-X/+Y/-Y/+Z/-Z.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneSky {
     /// Direction towards +X.
     pub positive_x: [f32; 4],
@@ -279,6 +279,9 @@ pub struct SceneSky {
     pub positive_z: [f32; 4],
     /// Direction towards -Z.
     pub negative_z: [f32; 4],
+    /// Optional six-face sky atlas, six square tiles laid out horizontally in
+    /// +X, -X, +Y, -Y, +Z, -Z order. When present it replaces the fallback colours.
+    pub atlas: Option<SceneTexture>,
 }
 
 /// One observation target of a resident scene.
