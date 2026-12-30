@@ -641,16 +641,33 @@ pub fn run_schedule(
 }
 
 fn extract_windows(result: &TaskResult) -> u32 {
+    extract_report_windows(&result.report_json)
+}
+
+fn extract_report_windows(report_json: &str) -> u32 {
     let needle = "\"windows_created\":";
-    result
-        .report_json
+    report_json
         .find(needle)
         .and_then(|start| {
-            let rest = &result.report_json[start + needle.len()..];
+            let rest = &report_json[start + needle.len()..];
             let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
             rest[..end].parse::<u32>().ok()
         })
         .unwrap_or(0)
+}
+
+fn extract_report_assertion_count(report_json: &str) -> Option<usize> {
+    let needle = "\"assertions\":";
+    let start = report_json.find(needle)? + needle.len();
+    let rest = report_json[start..].trim_start();
+    let rest = rest.strip_prefix('[')?;
+    let rest = rest.trim_start();
+    if rest.starts_with(']') {
+        Some(0)
+    }
+    else {
+        Some(1)
+    }
 }
 
 fn classify_exit(
@@ -666,9 +683,44 @@ fn classify_exit(
     let raw = fs::read_to_string(report_path).ok();
     let parsed = raw.as_deref().and_then(parse_report_status);
     let (status, synthetic, report_json, detail) = match (raw, parsed) {
-        (Some(text), Some(status)) => {
-            let detail = if status == RunStatus::Passed { None } else { Some(format!("worker reported {}", status.as_str())) };
-            (status, false, text, detail)
+        (Some(text), Some(parsed_status)) => {
+            let exit_code = exit.code();
+            let windows_created = extract_report_windows(&text);
+            let assertions = extract_report_assertion_count(&text);
+            let violation: Option<(RunStatus, String)> = if parsed_status == RunStatus::Passed && exit_code != Some(0) {
+                Some((
+                    RunStatus::Crashed,
+                    format!(
+                        "worker reported passed but exited with code {}",
+                        exit_code.map(|c| c.to_string()).unwrap_or_else(|| "none".to_string())
+                    ),
+                ))
+            }
+            else if parsed_status == RunStatus::Passed && assertions == Some(0) {
+                Some((RunStatus::AssertionFailed, "worker reported passed without any assertions".to_string()))
+            }
+            else if parsed_status == RunStatus::Passed && !task.mode.needs_window() && windows_created > 0 {
+                Some((
+                    RunStatus::AssertionFailed,
+                    format!("headless worker created {windows_created} window(s)"),
+                ))
+            }
+            else {
+                None
+            };
+            if let Some((forced_status, message)) = violation {
+                let synthetic_report = synthetic_report_json(task, forced_status, &message, windows_created);
+                (forced_status, true, synthetic_report, Some(message))
+            }
+            else {
+                let detail = if parsed_status == RunStatus::Passed {
+                    None
+                }
+                else {
+                    Some(format!("worker reported {}", parsed_status.as_str()))
+                };
+                (parsed_status, false, text, detail)
+            }
         }
         (Some(_text), None) => {
             *missing_worker_reports += 1;
@@ -826,4 +878,90 @@ pub fn select_affected<'a>(
         .iter()
         .filter(|entry| entry.components.iter().any(|component| changed_components.iter().any(|changed| changed == component)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exit_with(code: &str) -> ExitStatus {
+        if cfg!(windows) {
+            Command::new("cmd").args(["/C", "exit", code]).status().unwrap()
+        }
+        else {
+            Command::new("sh").args(["-c", &format!("exit {code}")]).status().unwrap()
+        }
+    }
+
+    fn temp_case_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sparkle-schedule-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("failures")).unwrap();
+        dir
+    }
+
+    fn run_case(name: &str, report: Option<&str>, exit_code: &str, mode: TestMode) -> TaskResult {
+        let dir = temp_case_dir(name);
+        let report_path = dir.join("worker-report.json");
+        if let Some(text) = report {
+            fs::write(&report_path, text).unwrap();
+        }
+        let failures = dir.join("failures");
+        let task = TaskSpec::new("case", "cs", name, mode);
+        let mut failure_artifacts = 0;
+        let mut missing = 0;
+        let result = classify_exit(
+            &task,
+            &report_path,
+            exit_with(exit_code),
+            &failures,
+            &mut failure_artifacts,
+            &mut missing,
+            0,
+            1,
+        );
+        let _ = fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn passed_report_with_zero_exit_is_accepted() {
+        let report = r#"{"status":"passed","assertions":[{"field":"x"}],"windows_created":0}"#;
+        let result = run_case("ok", Some(report), "0", TestMode::Sim);
+        assert_eq!(result.status, RunStatus::Passed);
+        assert!(!result.synthetic);
+    }
+
+    #[test]
+    fn passed_report_with_nonzero_exit_is_crashed() {
+        let report = r#"{"status":"passed","assertions":[{"field":"x"}],"windows_created":0}"#;
+        let result = run_case("nonzero", Some(report), "7", TestMode::Sim);
+        assert_eq!(result.status, RunStatus::Crashed);
+        assert!(result.synthetic);
+        assert!(result.detail.unwrap_or_default().contains("exited with code 7"));
+    }
+
+    #[test]
+    fn passed_report_without_assertions_is_rejected() {
+        let report = r#"{"status":"passed","assertions":[],"windows_created":0}"#;
+        let result = run_case("empty-assertions", Some(report), "0", TestMode::Sim);
+        assert_eq!(result.status, RunStatus::AssertionFailed);
+        assert!(result.synthetic);
+    }
+
+    #[test]
+    fn headless_report_that_created_windows_is_rejected() {
+        let report = r#"{"status":"passed","assertions":[{"field":"x"}],"windows_created":2}"#;
+        let result = run_case("window-leak", Some(report), "0", TestMode::Sim);
+        assert_eq!(result.status, RunStatus::AssertionFailed);
+        assert!(result.synthetic);
+        assert!(result.detail.unwrap_or_default().contains("2 window"));
+    }
+
+    #[test]
+    fn missing_report_is_crashed() {
+        let result = run_case("missing", None, "0", TestMode::Sim);
+        assert_eq!(result.status, RunStatus::Crashed);
+        assert!(result.synthetic);
+    }
 }

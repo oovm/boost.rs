@@ -8,6 +8,7 @@ mod camera2d;
 mod camera3d;
 mod draw;
 mod draw3d;
+mod error;
 mod frustum;
 mod hud_canvas;
 mod particles;
@@ -15,6 +16,7 @@ mod text2d;
 mod texture;
 mod texture_cache;
 mod ui_batch;
+#[cfg(feature = "dx12")]
 mod window2d;
 
 pub use camera2d::Camera2d;
@@ -24,9 +26,11 @@ pub use draw3d::{
     DrawList3d, FrameLights3d, MAX_SHADOW_CASCADES, MAX_SKIN_JOINTS, MeshCmd, MeshId, MeshResidentKey, MeshVertex, ShadowParams3d,
     SkinnedMeshCmd, SkinnedVertex, TexMeshCmd, TexMeshVertex,
 };
+pub use error::OffscreenError;
 pub use frustum::{CullParams, Frustum};
 pub use hud_canvas::HudCanvas;
 pub use particles::{Particle2d, ParticlePool2d};
+pub mod scene3d;
 pub use sparkle_geometry::{Aabb3, Mat4, Vec3};
 pub use sparkle_input::{ButtonState, Input, Key, MouseBtn};
 pub use sparkle_texture::{
@@ -37,6 +41,7 @@ pub use sparkle_texture::{
 pub use texture::{TextureId, alloc_texture_id};
 pub use texture_cache::TextureCache;
 pub use ui_batch::UiRenderBatch;
+#[cfg(feature = "dx12")]
 pub use window2d::WindowRenderer2d;
 
 /// 启动窗口配置（后端无关字段）。

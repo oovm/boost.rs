@@ -68,6 +68,8 @@ pub struct Probe3dFrame {
     pub color: Vec<u8>,
     /// `R32_UINT` id target, `width * height` values; `0` = cleared, `n` = use `n - 1`.
     pub ids: Vec<u32>,
+    /// `D32_FLOAT` depth target, `width * height` values in `0..=1`; `1.0` = cleared/far.
+    pub depth: Vec<f32>,
     /// Small colour region read back on its own (async small readback path).
     pub region_color: Vec<u8>,
     /// Region rectangle `(x, y, width, height)` of `region_color`.
@@ -164,24 +166,48 @@ pub struct ComputeAdapterInfo {
     pub d3d12_graphics: bool,
 }
 
-/// One geometry (positions + triangle indices) of a resident scene.
+/// One geometry (positions, optional UVs + triangle indices) of a resident scene.
 #[derive(Clone, Debug)]
 pub struct SceneGeometry {
     /// Geometry identity shared by every instance and every view.
     pub id: u64,
     /// Vertex positions in local space.
     pub positions: Vec<[f32; 3]>,
+    /// Optional texture coordinates per vertex; empty selects `(0, 0)` for every vertex.
+    pub uvs: Vec<[f32; 2]>,
+    /// Optional linear RGBA colour per vertex; empty selects opaque white.
+    pub colors: Vec<[f32; 4]>,
+    /// Optional lightmap texture coordinates per vertex; empty selects `(0, 0)`.
+    pub lightmap_uvs: Vec<[f32; 2]>,
     /// Triangle-list indices into `positions`.
     pub indices: Vec<u32>,
 }
 
-/// One material of a resident scene: a straight RGBA tint.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// RGBA8 texture bound to one resident-scene material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTexture {
+    /// Texture width in texels, must be non-zero.
+    pub width: u32,
+    /// Texture height in texels, must be non-zero.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixels from the top-left, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// One material of a resident scene: a straight RGBA tint multiplied by an
+/// optional RGBA texture, with optional alpha-cutoff rejection.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneMaterial {
     /// Material identity.
     pub id: u64,
     /// Straight RGBA colour in `0..=1`.
     pub rgba: [f32; 4],
+    /// Optional RGBA texture sampled with repeated linear addressing.
+    pub texture: Option<SceneTexture>,
+    /// Optional linear lightmap multiplied into the shaded RGB; white when absent.
+    pub lightmap: Option<SceneTexture>,
+    /// When set, fragments with alpha below this cutoff are discarded.
+    pub alpha_cutoff: Option<f32>,
 }
 
 /// Initial resident resources of a scene.
@@ -206,6 +232,23 @@ pub struct ResidentInstance {
     pub material: u64,
     /// World matrix, row-vector convention (translation in row 3), like the probe.
     pub transform: [[f32; 4]; 4],
+}
+
+/// One coherent full-target readback of a resident scene view: colour, object
+/// id and depth are copied in a single command list before the fence wait, so
+/// all three targets describe the same rendered frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResidentEvidence {
+    /// View width in pixels.
+    pub width: u32,
+    /// View height in pixels.
+    pub height: u32,
+    /// RGBA8 colour target, row-major from the top-left, `width * height * 4` bytes.
+    pub color: Vec<u8>,
+    /// `R32_UINT` object id target, `width * height` values; `0` = cleared.
+    pub object_ids: Vec<u32>,
+    /// `D32_FLOAT` depth target, `width * height` values in `0..=1`; `1.0` = far.
+    pub depth: Vec<f32>,
 }
 
 /// One observation target of a resident scene.
@@ -330,7 +373,7 @@ pub fn scene_software_steps() -> Vec<SceneSoftwareStep> {
 }
 
 #[cfg(windows)]
-pub use win::{Dx12Backend, ResidentScene};
+pub use win::{Dx12Backend, Dx12Swapchain, PreviewBatch, PreviewFrame, PreviewRegion, PreviewRequest, PreviewVertex, ResidentScene};
 
 #[cfg(not(windows))]
 pub use stub::{Dx12Backend, ResidentScene};

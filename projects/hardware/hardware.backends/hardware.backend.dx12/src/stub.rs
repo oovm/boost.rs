@@ -33,6 +33,12 @@ impl Dx12Backend {
         Err(unsupported())
     }
 
+    /// No adapter exists off Windows; report an empty software placeholder.
+    pub fn adapter_info(&self) -> &AdapterInfo {
+        static INFO: std::sync::OnceLock<AdapterInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(|| AdapterInfo { name: String::new(), vendor_id: 0, device_id: 0, dedicated_memory: 0, software: true })
+    }
+
     /// No device exists off Windows, so there is no removed-device verdict.
     pub fn device_removed_reason(&self) -> Option<i32> {
         None
@@ -189,6 +195,10 @@ impl ResidentScene {
     pub fn define_view(&mut self, _desc: &ResidentViewDesc) -> Result<()> {
         Err(unsupported())
     }
+    /// Setting a clear colour fails without a device.
+    pub fn set_view_clear_color(&mut self, _view_id: &str, _color: [f32; 4]) -> Result<()> {
+        Err(unsupported())
+    }
     /// Setting visibility fails without a device.
     pub fn set_visibility(&mut self, _view_id: &str, _visible: &[ViewVisibility]) -> Result<()> {
         Err(unsupported())
@@ -199,6 +209,10 @@ impl ResidentScene {
     }
     /// Colour readback fails without a device.
     pub fn read_color(&mut self, _view_id: &str) -> Result<(u32, u32, Vec<u8>)> {
+        Err(unsupported())
+    }
+    /// Combined colour/id/depth readback fails without a device.
+    pub fn read_evidence(&mut self, _view_id: &str) -> Result<crate::ResidentEvidence> {
         Err(unsupported())
     }
     /// Region colour readback fails without a device.

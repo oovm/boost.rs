@@ -13,7 +13,9 @@
 - 调试：在安全点（相位边界）暂停，支持步、相位、脚本事件、字段变化与脚本错误断点，单步推进一个逻辑步，恢复不重复交付输入。
 - 报告：`passed`、`assertion_failed`、`crashed`、`timed_out`、`blocked`、`unsupported`、`skipped`、`cancelled` 互斥，输出紧凑 JSON。失败现场包内嵌完整用例规格、实际交付输入与逐相位观测，可直接用于复跑、首差比较与调试现场恢复。
 - 失败恢复：`recording_from_report_json` 从失败报告恢复会话录制，`replay_from_report_json` 重放并定位首次差异，`debug_session_from_report` 用恢复的输入建立断点与单步会话；身份不一致时拒绝调试或报告 `blocked`。
-- 能力边界：当前支持的执行模式为 `sim` 与 `frame`。`audio`、`offscreen`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。
+- 能力边界：`run_scenario` 支持 `sim` 与 `frame`；`audio`、`desktop`、`device`、`install` 明确返回 `unsupported`，不伪造成功。`TestMode::Offscreen` 通过 `run_offscreen_scenario`（二维）或 `run_scene3d_scenario`（正式三维 `ResidentScene`）执行真实 GPU 读回；无可用 GPU 时显式失败，不得当作通过。
+- 离屏证据：二维与三维捕获记录都绑定设备身份、连续 `submit_seq`/`readback_seq`、渲染前后一致的 `AuthoritativeSnapshot` 与可选 PNG；三维还同时读回颜色、对象 ID 与深度三目标摘要，缺探针、空画面、陈旧提交、未知对象 ID 或深度/ID 不一致均判失败。旧 `Offscreen3dScene` 设备探针不作为正式三维场景渲染合同。
+- 三维材质：`Scene3dGeometry` 可带每顶点 UV，`Scene3dMaterial` 可带 RGBA8 纹理（重复线性采样，与 `rgba` 相乘）与 `0..=1` 的 alpha cutoff；校验拒绝 UV 数量不匹配、非法 cutoff、空纹理或字节数不符，DX12 后端上传纹理、建 SRV 堆与静态采样器并逐材质绑定。
 - 清单：`Catalog` 读取 `sparkle.harness.catalog/v1` 产品清单，只导入清单不导入产品库；校验重复身份、空套件、未声明模式与未知依赖，默认只规划无设备批处理模式。
 - 协议：调度器为每个任务写 `sparkle.harness.protocol/v1` 请求文件，worker 以 `--request <path>` 接收并先校验协议版本。版本不兼容的任务在启动子进程前直接报告 `unsupported`。用例可声明 `env:` 或 `file:` 前置输入，缺失时报告 `blocked`。
 - 零窗口外部观测：Windows 上 `WindowObserver` 在独立线程安装进程外 WinEvent 钩子，按进程树过滤并记录创建、显示、隐藏与销毁事件，覆盖隐藏、瞬时与子进程窗口；其他平台明确返回 `unsupported`，不把进程自报计数当作零窗口证明。
@@ -23,7 +25,9 @@
 
 - `scenario`：产品与用例身份、测试模式、能力声明、帧计划、输入通道与期望。
 - `driver`：无头驱动、相位推进、观测采集、场景报告入口。
-- `observe`：类型化探针值、探针集合与相位观测记录。
+- `observe`：类型化探针值、探针集合、相位观测记录与帧级权威状态快照。
+- `offscreen` / `scene3d`：二维与正式三维无窗口离屏场景、GPU 提交身份、权威快照绑定与三目标证据。
+- `offscreen3d`：旧三维设备探针（深度/对象 ID 合同测试）；不替代 `scene3d` 正式场景。
 - `replay`：录制、回放与首次差异。
 - `debug`：断点、单步与只读检查。
 - `report`：结论状态、断言结果、失败现场包与 JSON 输出。
@@ -51,3 +55,4 @@ cargo test -p sparkle-runtime -p sparkle-harness --locked
 - `sparkle-harness`：通过/断言失败/阻塞/不支持报告、观测相位与容量、失败包内嵌可复跑规格、输入与观测并支持重放和断点调试恢复、录制回放首次差异、各类断点与单步、依赖与槽位、清单校验与协议版本拒绝、百任务容量验收（96 通过 + 1 断言失败 + 1 崩溃 + 1 超时 + 1 阻塞，窗口 0，遗留子进程 0，丢失报告 0，峰值并发不超过 4）。
 - 窗口外部观测（Windows）：隐藏、可见、短时窗口与 PowerShell 子进程窗口均由进程外观察器记录；非 Windows 返回不支持。
 - 命令层：四类子命令参数解析与非法参数拒绝；直接场景测试通过/断言失败与报告落盘；失败报告恢复调试断点/单步/字段检查、回放、截断重放与同版本/漂移版本首差；`test --catalog` 经真实 worker 执行并按失败返回非零退出码。
+- 离屏与三维统一：真实 DX12 下二维 127×73 非对齐读回与 PNG 连续提交；正式三维 `ResidentScene` 以 64×48 三角形夹具验证近实例颜色/对象 ID/深度胜出、PNG 与权威快照绑定；负例覆盖空白画面、深度/ID 不一致、未知对象 ID、设备身份不符、陈旧/未配对序号、缺探针与旧二维场景冒充三维。

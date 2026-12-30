@@ -4,7 +4,11 @@ use std::fmt;
 
 use sparkle_runtime::{InputEventKind, InputSource, Runtime};
 
-use crate::observe::{Inspectors, ProbeValue};
+use crate::{
+    observe::{Inspectors, ProbeValue},
+    offscreen::OffscreenScene,
+    scene3d::Scene3d,
+};
 
 /// 产品标识（产品登记 ID）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -495,6 +499,18 @@ pub trait Scenario {
     /// 声明能力；默认支持步进、观测、回放。
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
+    }
+
+    /// 返回该视觉帧（1 起始，等于已完成帧数）的二维离屏场景；二维 Offscreen 运行必须提供。
+    fn offscreen_scene(&self, _frame: u64) -> Result<Option<OffscreenScene>, HarnessError> {
+        Ok(None)
+    }
+
+    /// 返回该视觉帧（1 起始，等于已完成帧数）的正式三维场景（几何/材质/实例/视图）；
+    /// 三维 Offscreen 运行必须提供，且由 `hardware-backend-dx12` 的 `ResidentScene` 渲染。
+    /// 仅提供旧 `Offscreen3dScene` 设备探针或二维场景不被视为三维场景。
+    fn offscreen_scene_3d(&self, _frame: u64) -> Result<Option<Scene3d>, HarnessError> {
+        Ok(None)
     }
 }
 

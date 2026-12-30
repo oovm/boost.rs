@@ -8,8 +8,14 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+dx12 = ["dep:hardware-backend-dx12"]
+png = ["dep:data-binary-png"]
+
 [dependencies]
-hardware-backend-dx12 = { workspace = true }
+data-binary-png = { workspace = true, optional = true }
+hardware-backend-dx12 = { workspace = true, optional = true }
 sparkle-geometry = { workspace = true }
 sparkle-input = { workspace = true }
 sparkle-texture = { workspace = true }

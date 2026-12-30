@@ -192,6 +192,54 @@ impl Inspectors {
     }
 }
 
+/// 帧级权威状态快照：把视觉帧号、已提交逻辑步数与探针字段绑定在一起。
+///
+/// 离屏二维与三维捕获都在渲染前后各取一次快照；前后摘要不一致说明渲染期间
+/// 权威世界发生了变化，该帧不能作为该帧状态的可信截图。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthoritativeSnapshot {
+    /// 视觉帧号（1 起始）。
+    pub frame: u64,
+    /// 该帧完成时的已提交逻辑步数。
+    pub committed_step: u64,
+    /// 探针字段快照（按字段名有序）。
+    pub fields: BTreeMap<String, ProbeValue>,
+    /// 与帧号、步数和全部字段绑定的 64 位 FNV-1a 摘要。
+    pub digest: u64,
+}
+
+impl AuthoritativeSnapshot {
+    /// 从帧号、已提交步数与探针字段构造稳定快照。
+    pub fn capture(frame: u64, committed_step: u64, fields: BTreeMap<String, ProbeValue>) -> Self {
+        let mut hash = 0xcbf29ce484222325u64;
+        let mut feed = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        feed(&frame.to_le_bytes());
+        feed(&committed_step.to_le_bytes());
+        for (name, value) in &fields {
+            feed(name.as_bytes());
+            feed(&[0xff]);
+            feed(value.to_json().as_bytes());
+            feed(&[0xfe]);
+        }
+        Self { frame, committed_step, fields, digest: hash }
+    }
+
+    /// 导出为紧凑 JSON；字段快照按字段名有序。
+    pub fn to_json(&self) -> String {
+        let fields =
+            self.fields.iter().map(|(name, value)| format!("{}:{}", json::escape(name), value.to_json())).collect::<Vec<_>>().join(",");
+        format!(
+            "{{\"frame\":{},\"committed_step\":{},\"digest\":\"{:016x}\",\"fields\":{{{fields}}}}}",
+            self.frame, self.committed_step, self.digest
+        )
+    }
+}
+
 /// 单个相位的只读观测记录。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {

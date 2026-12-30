@@ -80,6 +80,8 @@ pub struct TestCommand {
     pub include_special_modes: bool,
     /// 报告输出路径。
     pub report: Option<PathBuf>,
+    /// `--mode offscreen` 时把逐帧读回 PNG 写入该目录。
+    pub offscreen_png: Option<PathBuf>,
     /// 是否输出 JSON。
     pub json: bool,
 }
@@ -211,6 +213,7 @@ fn parse_test(args: &[String]) -> Result<TestCommand, HarnessError> {
             }
             "--include-special-modes" => command.include_special_modes = true,
             "--report" => command.report = Some(PathBuf::from(flag_value(args, &mut index, inline, flag)?)),
+            "--offscreen-png" => command.offscreen_png = Some(PathBuf::from(flag_value(args, &mut index, inline, flag)?)),
             "--json" => command.json = true,
             other => return Err(HarnessError::InvalidSpec(format!("unknown flag `{other}` for `spark test`"))),
         }
@@ -371,11 +374,86 @@ fn execute_test(command: TestCommand, context: &CliContext<'_>) -> Result<CliOut
         spec.seed = seed;
     }
     let scenario = resolver.resolve(&spec)?;
+    if spec.mode == TestMode::Offscreen {
+        #[cfg(feature = "dx12")]
+        let mut renderer = match crate::offscreen::default_offscreen_renderer() {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                let text = format!("unsupported: {error}");
+                write_report(command.report.as_deref(), &format!("{{\"schema\":\"sparkle.harness.offscreen/v1\",\"status\":\"unsupported\",\"detail\":{}}}", json::escape(&text)))?;
+                return Ok(CliOutcome { exit_code: 1, output: text });
+            }
+        };
+        #[cfg(not(feature = "dx12"))]
+        {
+            let text = "unsupported: offscreen gpu backend feature is disabled".to_string();
+            write_report(command.report.as_deref(), &format!("{{\"schema\":\"sparkle.harness.offscreen/v1\",\"status\":\"unsupported\",\"detail\":{}}}", json::escape(&text)))?;
+            return Ok(CliOutcome { exit_code: 1, output: text });
+        }
+        #[cfg(feature = "dx12")]
+        {
+            let run = crate::offscreen::run_offscreen_scenario(scenario.as_ref(), renderer.as_mut(), command.offscreen_png.as_deref())?;
+            let json_text = offscreen_run_json(&run);
+            write_report(command.report.as_deref(), &json_text)?;
+            let exit_code = if run.is_success() { 0 } else { 1 };
+            let output = if command.json { json_text } else { offscreen_run_summary(&run) };
+            return Ok(CliOutcome { exit_code, output });
+        }
+    }
     let report = run_scenario(scenario.as_ref());
     let json_text = report.to_json();
     write_report(command.report.as_deref(), &json_text)?;
     let output = if command.json { json_text } else { report.summary() };
     Ok(CliOutcome { exit_code: if report.status.is_success() { 0 } else { 1 }, output })
+}
+
+fn offscreen_run_json(run: &crate::offscreen::OffscreenRun) -> String {
+    let status = match &run.status {
+        crate::offscreen::OffscreenStatus::Passed => "passed".to_string(),
+        crate::offscreen::OffscreenStatus::Failed(message) => format!("failed: {message}"),
+        crate::offscreen::OffscreenStatus::Unsupported(message) => format!("unsupported: {message}"),
+    };
+    let frames = run
+        .frames
+        .iter()
+        .map(|frame| {
+            format!(
+                "{{\"frame\":{},\"committed_step\":{},\"device\":{},\"submit_seq\":{},\"readback_seq\":{},\"width\":{},\"height\":{},\"digest\":{},\"visible_pixels\":{},\"opaque_black_pixels\":{}}}",
+                frame.frame,
+                frame.committed_step,
+                json::escape(&frame.device),
+                frame.submit_seq,
+                frame.readback_seq,
+                frame.width,
+                frame.height,
+                frame.digest,
+                frame.visible_pixels,
+                frame.opaque_black_pixels
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"schema\":\"sparkle.harness.offscreen/v1\",\"status\":{},\"backend\":{},\"device\":{},\"frames_run\":{},\"committed_steps\":{},\"frames\":[{}]}}",
+        json::escape(&status),
+        json::escape(run.backend),
+        json::escape(&run.device),
+        run.frames_run,
+        run.committed_steps,
+        frames
+    )
+}
+
+fn offscreen_run_summary(run: &crate::offscreen::OffscreenRun) -> String {
+    let status = match &run.status {
+        crate::offscreen::OffscreenStatus::Passed => "passed".to_string(),
+        crate::offscreen::OffscreenStatus::Failed(message) => format!("failed: {message}"),
+        crate::offscreen::OffscreenStatus::Unsupported(message) => format!("unsupported: {message}"),
+    };
+    format!(
+        "offscreen {status} backend={} device={} frames={} committed_steps={}",
+        run.backend, run.device, run.frames_run, run.committed_steps
+    )
 }
 
 fn finish_test_outcome(command: &TestCommand, outcome: &ScheduleOutcome) -> Result<CliOutcome, HarnessError> {
