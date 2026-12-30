@@ -2,7 +2,7 @@
 //! Layouts and published roots come from the native ABI, never from interpreter values.
 
 use crate::mark;
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{cell::Cell, mem::size_of, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
 
 const WORD: usize = size_of::<usize>();
@@ -52,11 +52,11 @@ struct PublishedFrame {
 }
 
 /// The physical extent and pointer positions of a fixed region.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct TraceRegion {
     bytes: usize,
-    reference_offsets: Arc<[usize]>,
-    conditional: Arc<[ConditionalReference]>,
+    reference_offsets: Box<[usize]>,
+    conditional: Box<[ConditionalReference]>,
 }
 
 /// An aligned reference word that exists only under the given discriminants.
@@ -88,18 +88,17 @@ pub enum Discriminant {
 
 impl TraceRegion {
     /// Validates byte offsets relative to the start of the region.
-    pub fn new(bytes: usize, reference_offsets: impl Into<Arc<[usize]>>) -> Result<Self, NativeHeapError> {
-        Self::with_conditions(bytes, reference_offsets, [])
+    pub fn new(bytes: usize, reference_offsets: impl AsRef<[usize]>) -> Result<Self, NativeHeapError> {
+        Self::with_conditions(bytes, reference_offsets, Vec::new())
     }
 
     /// Validates unconditional references and ordered conditional paths.
     pub fn with_conditions(
         bytes: usize,
-        reference_offsets: impl Into<Arc<[usize]>>,
-        conditional: impl Into<Arc<[ConditionalReference]>>,
+        reference_offsets: impl AsRef<[usize]>,
+        conditional: Vec<ConditionalReference>,
     ) -> Result<Self, NativeHeapError> {
-        let reference_offsets = reference_offsets.into();
-        let conditional = conditional.into();
+        let reference_offsets = reference_offsets.as_ref();
         let valid = |offset: usize, width| offset % width == 0 && offset.checked_add(width).is_some_and(|end| end <= bytes);
         if reference_offsets.iter().any(|&offset| !valid(offset, WORD)) || conditional.iter().any(|reference| {
             !valid(reference.offset, WORD) || reference.guards.is_empty() || reference.guards.iter().any(|test| {
@@ -109,7 +108,12 @@ impl TraceRegion {
         }) {
             return Err(NativeHeapError::InvalidReferenceOffset);
         }
-        Ok(Self { bytes, reference_offsets, conditional })
+        // Descriptors are owned by one allocation. Zero-length boxes need
+        // no backing, and the validated conditional paths already have storage.
+        let mut owned_offsets = Vec::new();
+        owned_offsets.try_reserve_exact(reference_offsets.len()).map_err(|_| NativeHeapError::AllocationTooLarge)?;
+        owned_offsets.extend_from_slice(reference_offsets);
+        Ok(Self { bytes, reference_offsets: owned_offsets.into_boxed_slice(), conditional: conditional.into_boxed_slice() })
     }
 
     fn has_references(&self) -> bool {
