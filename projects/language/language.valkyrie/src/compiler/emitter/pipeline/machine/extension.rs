@@ -495,7 +495,60 @@ private micro convert(input: Window) -> Utf8Text {
 }
 [export] micro count(input: Utf8Text) -> i64 { return input.count as i64 }
 [export] micro first(input: Utf8Text) -> i64 { return input.byte as i64 }
+structure TextRecord { text: Utf8Text, marker: i64 }
+unite TextChoice {
+    [constructor]
+    Present { value: TextRecord }
+    [constructor]
+    Text { value: Utf8Text }
+    [constructor]
+    Marker { value: i64 }
+}
+private micro wrap_text(input: Utf8Text) -> TextChoice {
+    let owned: Utf8Text = Utf8Text { count: input.count, byte: input.byte }
+    return TextChoice::Present { value: TextRecord { text: owned, marker: 73_i64 } }
+}
+private micro other_text(input: Utf8Text) -> TextChoice {
+    let owned: Utf8Text = Utf8Text { count: input.count, byte: 41_u64 }
+    return TextChoice::Text { value: owned }
+}
+private micro pair_text(input: TextChoice, marker: Utf8Text) -> (TextChoice, Utf8Text) {
+    let owned: Utf8Text = Utf8Text { count: marker.count, byte: 59_u64 }
+    return (input, owned)
+}
+private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) }
+[export] micro after_collection(input: Utf8Text, stress: bool) -> i64 {
+    let pair: (TextChoice, Utf8Text) = pair_text(wrap_text(input), input)
+    let other: TextChoice = other_text(input)
+    if stress { churn_15(29_i64) }
+    let extra: i64 = match other {
+        case Present(_): 333_i64
+        case Text(text): text.byte as i64
+        case Marker(marker): marker
+    }
+    match pair.0 {
+        case Present(record):
+            let mut copy: TextRecord = record
+            copy.marker = 97_i64
+            if is_zero_count(record.marker, 73_i64) {
+                if is_zero_count(extra, 41_i64) {
+                    if is_zero_count(pair.1.byte as i64, 59_i64) { return copy.text.byte as i64 }
+                }
+            }
+            return 111_i64
+        case Text(text): return text.count as i64
+        case Marker(marker): return marker
+    }
+}
 "#;
+        let mut source = String::from(source);
+        // At least 32,768 tuple allocations before reading the nested text:
+        // the host heap crosses its collection threshold inside the call.
+        source.push_str("private micro churn_0(marker: i64) { let unused = make_garbage(marker) }\n");
+        for depth in 1..=15 {
+            let child = depth - 1;
+            source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
+        }
         let build = |source: &str| {
             let group = CompilerSourceGroup::from_source_files("app", "app", vec![
                 CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
@@ -516,7 +569,7 @@ private micro convert(input: Window) -> Utf8Text {
             build_extension_input(&ctx, &target, true, Some(instances[0]))
         };
 
-        let input = build(source).expect("verified text constructor");
+        let input = build(&source).expect("verified text constructor");
         for (changed, expected) in [
             (source.replace("length(input)", "length(Window {})"), "constructor's rooted input"),
             (source.replace("let n: u64 = length(input)", "let escaped: Escape = Escape { captured: input }\n    let n: u64 = length(input)"), "cannot be stored"),
@@ -539,7 +592,7 @@ private micro convert(input: Window) -> Utf8Text {
         let output = std::process::Command::new("node.exe").args(["-e", r#"
 const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
-assert.deepEqual(Object.keys(addon).sort(), ['count', 'first']);
+assert.deepEqual(Object.keys(addon).sort(), ['afterCollection', 'count', 'first']);
 for (let turn = 0; turn < 256; turn++) {
     assert.throws(() => addon.first('x'), /native runtime .* failed/);
     for (const text of ['', 'ab', '中🌱', '\0x']) {
@@ -548,7 +601,11 @@ for (let turn = 0; turn < 256; turn++) {
         assert.equal(addon.first(text), BigInt(oracle[0] ?? 0));
     }
 }
-console.log('Managed source byte window: 2048 successful calls and 256 checked failures in one Node process');
+for (const text of ['', 'ab', '中🌱', '\0x']) {
+    const oracle = Buffer.from(text);
+    assert.equal(addon.afterCollection(text, true), BigInt(oracle[0] ?? 0));
+}
+console.log('Managed source byte window: 2048 successful calls, 256 checked failures, and four nested text reads after collection');
 "#]).arg(addon).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         eprint!("{}", String::from_utf8_lossy(&output.stdout));

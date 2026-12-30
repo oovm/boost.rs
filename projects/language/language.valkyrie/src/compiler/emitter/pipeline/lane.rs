@@ -180,6 +180,8 @@ pub(crate) struct LaneContext<'a> {
     aggregate_layout_by_nominal: BTreeMap<NominalInstanceId, compiler_types::LayoutId>,
     /// 字段 → (布局身份, 槽位)。
     aggregate_layout_by_field: BTreeMap<compiler_types::FieldId, (compiler_types::LayoutId, u32)>,
+    /// Nominal layout slot → frozen declaration type, including text identity.
+    field_types_by_layout_slot: BTreeMap<(LayoutId, u32), TypeId>,
     /// 字段声明值类型 → 冻结布局身份。
     field_type_layouts: BTreeMap<compiler_types::FieldId, compiler_types::LayoutId>,
     /// 完整类型身份 → 布局身份。
@@ -303,6 +305,10 @@ impl LaneContext<'_> {
     /// 字段 → (布局身份, 槽位)。
     pub(crate) fn aggregate_layout_by_field(&self) -> &BTreeMap<compiler_types::FieldId, (compiler_types::LayoutId, u32)> {
         &self.aggregate_layout_by_field
+    }
+
+    pub(crate) fn field_type_for_layout_slot(&self, layout: LayoutId, slot: u32) -> Option<TypeId> {
+        self.field_types_by_layout_slot.get(&(layout, slot)).copied()
     }
 
     /// 字段声明值类型 → 冻结布局身份。
@@ -525,9 +531,20 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // 字段声明侧的身份：布局计划只记构造器拼写，SSA 记结算布局；字段合同
     // 必须以 canonical 为两侧冻结的同一布局身份比对，而不是比较拼写形态。
     let mut field_type_layouts = BTreeMap::new();
+    let mut field_types_by_layout_slot = BTreeMap::new();
     for (field_id, record) in &canonical.linked.fields {
         if let Some(layout_id) = canonical.linked.aggregate_layout_by_type.get(&record.ty) {
             field_type_layouts.insert(*field_id, *layout_id);
+        }
+        if let Some(&slot) = canonical.linked.aggregate_layout_by_field.get(field_id) {
+            match field_types_by_layout_slot.entry(slot) {
+                std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(record.ty); }
+                std::collections::btree_map::Entry::Occupied(entry) if *entry.get() == record.ty => {}
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    return Err(unsound(AdapterStage::Representation, None, None,
+                        format!("physical field slot {slot:?} has conflicting frozen type identities")));
+                }
+            }
         }
     }
     // 语义类型 → 布局身份折叠表：与旧 build_plan 相同的键归一规则。
@@ -698,6 +715,7 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
         aggregate_layouts,
         aggregate_layout_by_nominal: canonical.linked.aggregate_layout_by_nominal.clone(),
         aggregate_layout_by_field: canonical.linked.aggregate_layout_by_field.clone(),
+        field_types_by_layout_slot,
         field_type_layouts,
         aggregate_layout_by_type: canonical.linked.aggregate_layout_by_type.clone(),
         array_layout_by_element,

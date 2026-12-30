@@ -546,10 +546,21 @@ impl FunctionLowerer<'_> {
         Ok(())
     }
 
-    fn traced_fields(&self, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
+    fn managed_operand_reference(&self, value: MirValueId) -> Result<bool, String> {
+        managed_value_reference(self.ctx, self.function.value_types[&value], &self.view.value_types[&value])
+    }
+
+    fn traced_fields(&self, layout: LayoutId, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
         let mut offsets = Vec::new();
-        for (offset, width, ty) in layout_fields {
-            if managed_reference(self.ctx, ty).map_err(|error| {
+        for (slot, (offset, width, ty)) in layout_fields.iter().enumerate() {
+            let trace = match ty {
+                SemanticType::Utf8 => match self.ctx.field_type_for_layout_slot(layout, slot as u32) {
+                    Some(id) => managed_value_reference(self.ctx, id, ty),
+                    None => Err("managed UTF-8 field has no frozen declaration identity".into()),
+                },
+                _ => managed_reference(self.ctx, ty),
+            };
+            if trace.map_err(|error| {
                 format!("{error}: function={} field byte offset={offset}", self.view.symbol)
             })? {
                 if *width != 8 { return Err(format!("reference field {ty} is not a word at offset {offset}")); }
@@ -1054,7 +1065,7 @@ impl FunctionLowerer<'_> {
                 let env_slot = self.temp_slot(base, 4)?;
                 self.emit_object_allocation(CLOSURE_OBJECT_BYTES, |this| {
                     if let Some(value) = environment_value {
-                        if !managed_reference(this.ctx, &this.view.value_types[&value])? {
+                        if !this.managed_operand_reference(value)? {
                             return Err("managed closure environment is not an object base".into());
                         }
                         return Ok(vec![CLOSURE_ENV_OFFSET as u32]);
@@ -2876,7 +2887,7 @@ impl FunctionLowerer<'_> {
         let size_slot = self.temp_slot(base, 1)?;
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
-        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(&layout_fields), size_slot, auxiliary, condition)?;
+        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(layout_id, &layout_fields), size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (index, value) in slot_values.iter().enumerate() {
             let value = value.expect("字段完整性已校验");
@@ -3060,7 +3071,7 @@ impl FunctionLowerer<'_> {
         self.emit_object_allocation(object_bytes as i64, |this| {
             let mut refs = Vec::new();
             for (&value, &offset) in fields.iter().zip(&offsets) {
-                if managed_reference(this.ctx, &this.view.value_types[&value])? { refs.push(offset); }
+                if this.managed_operand_reference(value)? { refs.push(offset); }
             }
             Ok(refs)
         }, size_slot, auxiliary, condition)?;
@@ -3116,7 +3127,7 @@ impl FunctionLowerer<'_> {
         let field_slot = self.temp_slot(base, 5)?;
         self.emit_operand_to_rax(source)?;
         self.push(X64TextInstruction::StoreSlot(source_slot));
-        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(&layout_fields), size_slot, auxiliary, condition)?;
+        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(layout_id, &layout_fields), size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (offset, width, _) in &layout_fields {
             let offset = *offset;
@@ -3171,8 +3182,8 @@ impl FunctionLowerer<'_> {
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
         self.emit_object_allocation(SUM_CARRIER_BYTES, |this| {
-            if let Some(value) = payload
-                && managed_reference(this.ctx, &this.view.value_types[value])?
+            if let Some(&value) = payload
+                && this.managed_operand_reference(value)?
             { return Ok(vec![SUM_PAYLOAD_OFFSET as u32]); }
             Ok(Vec::new())
         }, size_slot, auxiliary, condition)?;
