@@ -538,6 +538,31 @@ impl NativeHeap {
         Ok(())
     }
 
+    fn byte_window(&self, holder: usize) -> Result<(&Allocation, &Range<usize>), NativeHeapError> {
+        let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        let window = self.windows.get(&slot).ok_or(NativeHeapError::InvalidElementExtent)?;
+        let backing = self.objects[window.storage].as_ref().expect("live window must refer to live storage");
+        if !backing.elements.as_ref().is_some_and(|(element, _)| element.bytes == 1 && !element.has_references()) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        Ok((backing, &window.elements))
+    }
+
+    /// Reports the byte extent published by this receiver, independent of backing capacity.
+    pub fn byte_window_len(&self, holder: usize) -> Result<usize, NativeHeapError> {
+        self.byte_window(holder).map(|(_, range)| range.len())
+    }
+
+    /// Reads one byte relative to a receiver's published window without exporting an address.
+    pub fn read_window_byte(&self, holder: usize, index: usize) -> Result<u8, NativeHeapError> {
+        let (backing, range) = self.byte_window(holder)?;
+        if index >= range.len() {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let offset = backing.prefix.bytes + range.start + index;
+        Ok(backing.storage[backing.start + offset / WORD].get().to_ne_bytes()[offset % WORD])
+    }
+
     /// Reads the current counters without collecting or walking the object graph.
     pub fn stats(&self) -> NativeHeapStats {
         NativeHeapStats { live_objects: self.live_count(), ..self.stats }

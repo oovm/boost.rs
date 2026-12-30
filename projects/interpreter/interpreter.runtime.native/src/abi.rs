@@ -432,6 +432,36 @@ pub unsafe extern "C" fn nyar_gc_v0_clear_trace_window(heap: *mut Heap, holder: 
     heap.0.clear_trace_window(holder.addr()).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Returns the receiver's published byte length without collecting or borrowing a pointer.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The output must be valid
+/// for a disjoint, aligned write. The caller must keep the receiver alive.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_byte_window_len(heap: *mut Heap, holder: *const u8, out: *mut usize) -> Status {
+    if out.is_null() { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    match heap.0.byte_window_len(holder.addr()) {
+        Ok(length) => { unsafe { out.write(length) }; Status::Ok }
+        Err(error) => error.into(),
+    }
+}
+
+/// Reads one scalar byte relative to the receiver's published byte window.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The output must be valid
+/// for a disjoint byte write. The caller must keep the receiver alive.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_read_window_byte(heap: *mut Heap, holder: *const u8, index: usize, out: *mut u8) -> Status {
+    if out.is_null() { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    match heap.0.read_window_byte(holder.addr(), index) {
+        Ok(byte) => { unsafe { out.write(byte) }; Status::Ok }
+        Err(error) => error.into(),
+    }
+}
+
 /// Collects after all live roots have been published; reports the number of swept objects.
 ///
 /// # Safety

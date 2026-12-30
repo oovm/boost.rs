@@ -176,6 +176,56 @@ mod tests {
     }
 
     #[test]
+    fn byte_window_access_survives_handoff_and_checks_the_visible_range() {
+        let heap = Domain(nyar_gc_v0_create());
+        let other = Domain(nyar_gc_v0_create());
+        let scalar = |bytes| GuardedRegionV0 {
+            fixed: RegionV0 { bytes, reference_offsets: ptr::null(), reference_count: 0 },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        unsafe {
+            let (mut holder, mut backing, mut wrong_shape, mut swept) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), 0);
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 2), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(1).fixed, ptr::null(), 0, &mut holder), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, 1, &scalar(3), &scalar(1), 6, &mut backing), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, 1, &scalar(0), &scalar(2), 5, &mut wrong_shape), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, backing), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 1, holder), Status::Ok);
+            for (index, value) in b"HDRx\xc3\xa9\0!z".iter().copied().enumerate() {
+                backing.add(index).write(value);
+            }
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, wrong_shape, 1, 4), Status::Ok);
+            let (mut length, mut byte) = (71, 87);
+            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::InvalidArgument);
+            assert_eq!((length, byte), (71, 87));
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, backing, 1, 4), Status::Ok);
+
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, ptr::null()), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1, "only the displaced backing should be reclaimed");
+            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::Ok);
+            assert_eq!(length, 3);
+            for (offset, expected) in [0xc3, 0xa9, 0].into_iter().enumerate() {
+                assert_eq!(nyar_gc_v0_read_window_byte(heap.0, holder, offset, &mut byte), Status::Ok);
+                assert_eq!(byte, expected);
+            }
+            byte = 87;
+            for offset in [3, usize::MAX] {
+                assert_eq!(nyar_gc_v0_read_window_byte(heap.0, holder, offset, &mut byte), Status::InvalidArgument);
+            }
+            assert_eq!(nyar_gc_v0_read_window_byte(other.0, holder, 0, &mut byte), Status::UnknownReference);
+            assert_eq!(byte, 87);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, backing, 6, 6), Status::Ok);
+            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::Ok);
+            assert_eq!(length, 0);
+            assert_eq!(nyar_gc_v0_read_window_byte(heap.0, holder, 0, &mut byte), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 2);
+        }
+    }
+
+    #[test]
     fn reachable_holders_keep_only_their_visible_storage_ranges() {
         let heap = Domain(nyar_gc_v0_create());
         let word = size_of::<usize>();

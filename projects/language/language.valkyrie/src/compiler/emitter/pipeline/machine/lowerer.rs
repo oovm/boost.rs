@@ -4529,9 +4529,8 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 }
             }
             use compiler_emitter::emitter_backend_machine::{allocate_traced_object_win64, publish_trace_window_win64};
-            // This adapter owns a deliberately different representation: the byte
-            // address is stored at offset 16 and the length is at offset 8. The
-            // range edge is the only thing keeping the backing alive after return.
+            // The guest fixture exposes bytes only through its published window.
+            // Its holder has no byte address or length fields to inspect.
             // Collect on every conversion to test both the current buffer and all
             // already converted arguments through the same shadow stack.
             let runtime = NativeRuntimeLink::InImage;
@@ -4550,10 +4549,9 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 Lir::LoadI64(1), Lir::StoreSlot(4), Lir::LoadSlot(0), Lir::LoadSlotToRcx(4), Lir::StoreRcxToRaxDisplacement(8),
                 Lir::LoadI64(0), Lir::Return, Lir::Label(1),
             ]);
-            construct.extend(allocate_traced_object_win64(runtime, 3, 24, 8, &[], 6, 2, 3).unwrap());
+            construct.extend(allocate_traced_object_win64(runtime, 3, 8, 8, &[], 6, 2, 3).unwrap());
             construct.extend([
-                Lir::LoadSlotToRcx(2), Lir::StoreRcxToRaxDisplacement(8),
-                Lir::LoadSlotToRcx(1), Lir::StoreRcxToRaxDisplacement(16), Lir::StoreSlot(4),
+                Lir::StoreSlot(4),
                 Lir::LoadI64(0), Lir::StoreSlot(5),
             ]);
             construct.extend(publish_trace_window_win64(runtime, 3, 4, 1, 5, 2));
@@ -4571,11 +4569,20 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             use compiler_emitter::emitter_backend_machine::X86_64OperatorCode as Op;
             inspect.extend([Lir::LoadI64(0), Lir::StoreSlot(7)]);
             for slot in 1..=4 {
-                let empty = u32::from(slot) + 10;
+                let ready = u32::from(slot) * 3 + 10;
+                let empty = ready + 2;
                 inspect.extend([
-                    Lir::LoadSlot(slot), Lir::LoadFromRaxDisplacement(8), Lir::StoreSlot(8),
+                    Lir::LoadSlotToArg { slot: 5, index: 0 }, Lir::LoadSlotToArg { slot, index: 1 },
+                    Lir::LoadSlotAddress(8), Lir::StoreSlot(9), Lir::LoadSlotToArg { slot: 9, index: 2 },
+                    runtime.call("nyar_gc_v0_byte_window_len"), Lir::ZeroExtend32,
+                    Lir::JumpIfZero(ready), Lir::Trap, Lir::Label(ready), Lir::LoadSlot(8),
                     Lir::JumpIfZero(empty),
-                    Lir::LoadSlot(slot), Lir::LoadFromRaxDisplacement(16), Lir::LoadMemoryAtRax { width: 1, signed: false },
+                    Lir::LoadI64(0), Lir::StoreSlot(10),
+                    Lir::LoadSlotToArg { slot: 5, index: 0 }, Lir::LoadSlotToArg { slot, index: 1 },
+                    Lir::LoadSlotToArg { slot: 10, index: 2 },
+                    Lir::LoadSlotAddress(10), Lir::StoreSlot(9), Lir::LoadSlotToArg { slot: 9, index: 3 },
+                    runtime.call("nyar_gc_v0_read_window_byte"), Lir::ZeroExtend32,
+                    Lir::JumpIfZero(ready + 1), Lir::Trap, Lir::Label(ready + 1), Lir::LoadSlot(10),
                     Lir::LoadSlotToRcx(8), Lir::Operator(Op::I64Add), Lir::StoreSlot(8),
                     Lir::Label(empty),
                     Lir::LoadI64(257), Lir::LoadSlotToRcx(7), Lir::Operator(Op::I64Multiply),
@@ -4583,7 +4590,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 ]);
             }
             inspect.extend([Lir::LoadSlot(7), Lir::Return]);
-            guest.push(X64ProgramFunction { name: "fixture_inspect_text".into(), slot_count: 9, instructions: inspect });
+            guest.push(X64ProgramFunction { name: "fixture_inspect_text".into(), slot_count: 11, instructions: inspect });
             let inspect_text = HostMethod {
                 name: "inspectText".into(), symbol: "fixture_inspect_text".into(), parameters: vec![Param::Utf8; 4], returns: HostValueKind::Int64,
             };
