@@ -31,7 +31,7 @@ use crate::compiler::valkyrie_mir::{
     ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator, MirLivePoint, visit_live_values,
 };
 use super::super::lane::{FunctionView, LaneContext};
-use compiler_emitter::emitter_backend_machine::NativeRuntimeLink;
+use compiler_emitter::emitter_backend_machine::{NativeRuntimeLink, object_runtime};
 
 /// 函数值统一表示为堆上两槽闭包对象：`{i64 code_ptr, i64 env_ptr}`。
 ///
@@ -1185,12 +1185,16 @@ impl FunctionLowerer<'_> {
             }
         };
         if let Some(import) = self.ctx.imports().get(&instance) {
-            if self.managed.is_some() && (self.names.contains_key(&instance)
-                || import.links.iter().any(|link| link.matches_host_platform("c") || x86_64_operator_target(link).is_some_and(is_typed_bridge_operator))) {
-                return Err(format!("managed Win64 import lacks a heap-domain contract: {instance:?}"));
-            }
-            // Statically resolved imports have an ordinary function in this image.
+            // The runtime linker admits only the stable-reference identity leaf
+            // here: it reads two borrowed bases, does not retain them or collect,
+            // and uses the physical ABI without a hidden invocation argument.
             if let Some(name) = self.names.get(&instance) {
+                if self.managed.is_some() && !import.links.iter().any(|link|
+                    link.matches_host_platform("runtime") && matches!(link.locator_segments(), [abi, symbol]
+                        if abi == object_runtime::ABI && symbol == object_runtime::SAME_OBJECT))
+                {
+                    return Err(format!("managed Win64 local import lacks a leaf contract: {instance:?}"));
+                }
                 let signature = &self.ctx.linked().imports[&import.index];
                 if arguments.len() != signature.parameter_types.len()
                     || arguments.iter().zip(&signature.parameter_types).any(|(value, ty)| self.function.value_types.get(value) != Some(ty))
@@ -1201,6 +1205,11 @@ impl FunctionLowerer<'_> {
                 self.emit_call_arguments(name, &import.parameter_types, arguments)?;
                 self.push(X64TextInstruction::Call(name.clone()));
                 return self.store_call_result(instruction, name, &import.return_type);
+            }
+            if self.managed.is_some() && import.links.iter().any(|link|
+                link.matches_host_platform("c") || x86_64_operator_target(link).is_some_and(is_typed_bridge_operator))
+            {
+                return Err(format!("managed Win64 import lacks a heap-domain contract: {instance:?}"));
             }
             return self.emit_import_call(instruction, instance, arguments);
         }
@@ -4127,6 +4136,16 @@ micro run(address: ◇i64) -> ◇i64 { return address }
         lower_source_for_platform(source, platform).expect("unmanaged pointer identity");
         let error = lower_source_with_runtime(source, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
         assert!(error.contains("managed Win64 representation is not established"), "unexpected refusal: {error}");
+
+        let unknown_effects = r#"namespace std.primitive;
+[primitive(std::primitive::u32)] structure u32 {}
+[c("kernel32", "GetCurrentProcessId")] micro external_id() -> u32
+[export(name: "run")]
+micro run() -> u32 { return external_id() }
+"#;
+        lower_source_for_platform(unknown_effects, platform).expect("ordinary scalar C call");
+        let error = lower_source_with_runtime(unknown_effects, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
+        assert!(error.contains("import lacks a heap-domain contract"), "unexpected refusal: {error}");
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -4182,6 +4201,8 @@ using std.primitive;
 
 class Cell { value: i64 }
 structure Pair { cell: Cell, number: i64 }
+[runtime("object/v0", "same_object")]
+micro compares_aliases(left: Cell, right: Cell) -> bool
 unite Reading {
     [constructor]
     Present { value: Pair }
@@ -4223,6 +4244,9 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let mut alias: Cell = copy.cell
             alias.value = temporary.0
             let cell: Cell = record.cell
+            let distinct: Cell = Cell { value: temporary.0 }
+            if compares_aliases(distinct, cell) { return 999923_i64 }
+            if compares_aliases(alias, cell) {} else { return 999924_i64 }
             let callback: micro(i64) -> i64 = micro(x: i64) -> i64 {
                 if use_cell {
                     let returned: (i64, i64) = churn(cell.value)
