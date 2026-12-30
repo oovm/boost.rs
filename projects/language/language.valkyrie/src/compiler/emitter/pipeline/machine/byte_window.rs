@@ -18,6 +18,12 @@ pub(super) enum WindowOperation {
     CopyToFreshStorage(LayoutId),
 }
 
+impl WindowOperation {
+    pub(super) fn allocates(self) -> bool {
+        matches!(self, Self::CopyToFreshStorage(_))
+    }
+}
+
 pub(super) type VerifiedWindowOperations = BTreeMap<ItemInstanceId, WindowOperation>;
 
 /// The constructor's first SSA parameter is the grant. The same nominal type

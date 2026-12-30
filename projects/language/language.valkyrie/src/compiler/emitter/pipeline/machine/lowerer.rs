@@ -334,6 +334,7 @@ impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
         runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
+        window_operations: &super::byte_window::VerifiedWindowOperations,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| {
@@ -374,7 +375,9 @@ impl<'a> ManagedFrame<'a> {
                     _ => {}
                 }
                 let can_collect = match &instruction.operation {
-                    Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => ctx.function(instance).is_some(),
+                    Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => {
+                        ctx.function(instance).is_some() || window_operations.get(instance).is_some_and(|operation| operation.allocates())
+                    }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
                     | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
                     _ => false,
@@ -1399,8 +1402,9 @@ impl FunctionLowerer<'_> {
                 let runtime = self.managed.as_ref().ok_or("copying a host window requires the selected tracing heap")?.runtime;
                 let scratch = self.reserve_temps(7);
                 let ready = self.fresh_label();
-                // Neither runtime operation can collect. The source has a host root,
-                // and the result cannot reach guest SSA until both operations succeed.
+                // The frame publishes roots and allows collection before this operation.
+                // Neither of the following ABI calls can collect. The source has a
+                // host root and the result becomes visible only after the copy succeeds.
                 self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
                     runtime, self.heap_slot(), size, alignment, &[], scratch, ready, self.failure_label,
                 )?);
@@ -4036,7 +4040,7 @@ pub(super) fn lower_function_for_extension(
         entry_failure
     };
     let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
-    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame)).transpose()?;
+    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,

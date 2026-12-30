@@ -525,7 +525,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let child = depth - 1;
             source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
         }
-        let build = |source: &str, expected_codegen: Option<(usize, usize, usize)>| {
+        let build = |source: &str, expected_codegen: Option<(usize, usize, usize, usize)>| {
             let group = CompilerSourceGroup::from_source_files("app", "app", vec![
                 CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
                 CompilerSourceFile { path: "text.v".into(), source: source.into() },
@@ -542,7 +542,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let roots = canonical.linked.fragments[fragment].export_names.keys().copied().collect::<Vec<_>>();
             let ctx = build_lane_context_with_private_callables(&program, fragment, &roots, &instances).map_err(|err| err.to_string())?;
             let target = ResolvedTarget { request: TargetRequest::Node, platform: "x86_64-pc-windows-msvc".parse().unwrap(), contract: ArtifactContract::NodeApi };
-            if let Some((borrows, scalar_loads, copies)) = expected_codegen {
+            if let Some((borrows, scalar_loads, copies, safepoints)) = expected_codegen {
                 let product = X64ProductTarget::from_resolved(&target).map_err(|error| error.to_string())?;
                 let X64ProductTarget::Extension { platform, .. } = product else { unreachable!() };
                 let exports = frozen_host_methods(&ctx, &product, target.contract.export_naming().unwrap(), ctx.reachable())?;
@@ -557,12 +557,18 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
                 assert_eq!(count_call("nyar_gc_v0_byte_window_len"), 0);
                 assert_eq!(count_call("nyar_gc_v0_copy_byte_window_to_storage"), copies);
+                assert_eq!(count_call("nyar_gc_v0_safepoint"), safepoints);
+                if copies == 1 {
+                    let position = |symbol: &str| body.instructions.iter().position(|op| *op == NativeRuntimeLink::InImage.call(symbol)).unwrap();
+                    assert!(position("nyar_gc_v0_safepoint") < position("nyar_gc_v0_copy_byte_window_to_storage"));
+                }
                 assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), scalar_loads);
             }
             build_extension_input(&ctx, &target, true, Some(instances[0]))
         };
 
-        let input = build(&source, Some((1, 2, 0))).expect("verified text constructor");
+        // Two record constructions; the scalar window reads add no safepoints.
+        let input = build(&source, Some((1, 2, 0, 2))).expect("verified text constructor");
         for (changed, expected) in [
             (source.replace("length(input)", "length(Window {})"), "constructor's rooted input"),
             (source.replace("let n: u64 = length(input)", "let escaped: Escape = Escape { captured: input }\n    let n: u64 = length(input)"), "cannot be stored"),
@@ -619,7 +625,8 @@ private micro convert(input: Window) -> Utf8Text {
 }
 [export] micro accept(input: Utf8Text) -> i64 { return 83_i64 }
 "#;
-        let bulk = build(bulk_source, Some((0, 0, 1))).expect("verified bulk copy to fresh storage");
+        // One for the allocating copy and one for the resulting record.
+        let bulk = build(bulk_source, Some((0, 0, 1, 2))).expect("verified bulk copy to fresh storage");
         for rejected in [
             bulk_source.replace("copy_window(input,", "copy_window(Window {},"),
             bulk_source.replace("class OwnedBytes {}", "class OwnedBytes { value: i64 }"),
