@@ -226,6 +226,105 @@ fn generic_contract_closed_instance_binds_across_packages() {
     assert_eq!(stdout, "42", "泛型闭合合同实例未绑定到 provider（stdout={stdout}）");
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn closed_layout_import_uses_callee_type_arguments() {
+    layout_import_fixture(None);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
+fn traced_layout_import_uses_callee_type_arguments() {
+    layout_import_fixture(Some(selected_test_heap()));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn layout_import_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>) {
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    let folder = boost_fs::temp::create_folder().unwrap();
+    let root = folder.path().to_owned();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let contract = r#"namespace core;
+[host_contract] micro query<T>() -> usize
+[host_contract] micro measure<T>() -> usize
+"#;
+    let provider = r#"namespace adapter;
+[host_provider(core::query)]
+[c("fixture.lib", "layout_size")]
+micro query<U>() -> usize
+[host_provider(core::measure)]
+[c("fixture.lib", "layout_alignment")]
+micro measure<U>() -> usize
+"#;
+    let source = r#"namespace app;
+using std.primitive;
+[export] micro small_first(first: bool) -> i64 {
+    let small = core::query::<u8>() as i64
+    let large = core::query::<i64>() as i64
+    if first { return small }
+    return large
+}
+[export] micro large_first(first: bool) -> i64 {
+    let large = core::measure::<i64>() as i64
+    let small = core::measure::<u8>() as i64
+    if first { return large }
+    return small
+}
+"#;
+    let assembly = r#"# target x86_64-pc-windows-msvc
+# library fixture.lib
+# prototype uint64_t
+# relocate layout_size 0
+.globl layout_size
+layout_size:
+    mov rax, 0
+    ret
+
+# prototype uint64_t
+# relocate layout_alignment 0
+.globl layout_alignment
+layout_alignment:
+    mov rax, 0
+    ret
+"#;
+    let target = "x86_64-pc-windows-msvc";
+    write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
+    write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider), ("layout.s", assembly)], target, Some("library"));
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
+    let mut request = plan(PlanRequest {
+        project_dir: root.join("app"),
+        output_dir: Some(root.join("dist")),
+        resolved: resolve_platform_target("node").unwrap(),
+    }).unwrap();
+    request.win64_managed_extension = delivery.clone();
+    let outcome = compile(&request, CompileOptions::default()).unwrap();
+    assert!(outcome.success, "{:?}", outcome.diagnostics);
+    let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node").args(["-e", r#"
+        const assert = require('node:assert/strict');
+        const addon = require(process.argv[1]);
+        assert.equal(addon.smallFirst(true), 1n);
+        assert.equal(addon.smallFirst(false), 8n);
+        assert.equal(addon.largeFirst(true), 8n);
+        assert.equal(addon.largeFirst(false), 1n);
+    "#, artifact.as_str()]).output().unwrap();
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+
+    fs::write(root.join("adapter/source/layout.s"), assembly.replace("mov rax, 0", "mov rax, [rcx]")).unwrap();
+    let mut request = plan(PlanRequest {
+        project_dir: root.join("app"),
+        output_dir: Some(root.join("wrong-relocation-body")),
+        resolved: resolve_platform_target("node").unwrap(),
+    }).unwrap();
+    request.win64_managed_extension = delivery;
+    let rejected = compile(&request, CompileOptions::default()).unwrap();
+    assert!(!rejected.success && rejected.artifacts.is_empty(), "invalid relocation published an artifact");
+    assert!(rejected.diagnostics.iter().any(|d| {
+        d.message().contains("placeholder leaf") || d.message().contains("is not a scalar leaf")
+    }), "{:?}", rejected.diagnostics);
+}
+
 /// A provider can introduce demand for another contract through an ordinary helper.
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]

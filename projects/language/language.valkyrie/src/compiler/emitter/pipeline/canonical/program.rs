@@ -74,16 +74,13 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         .iter()
         .map(|source| crate::compiler::valkyrie_mir::linked::LinkedLinkSource { path: source.path.clone(), source: source.source.clone() })
         .collect();
-    for function in &module.functions {
-        if function.instantiation_arguments.is_empty() {
-            continue;
-        }
-        let Some(instance) = function.instance else {
+    let instance_arguments = module.functions.iter().map(|function| (function.instance, &function.instantiation_arguments))
+        .chain(module.external_calls.iter().map(|import| (import.instance, &import.instantiation_arguments)));
+    for (instance, arguments) in instance_arguments {
+        let Some(instance) = instance.filter(|_| !arguments.is_empty()) else {
             continue;
         };
-        let arguments = function
-            .instantiation_arguments
-            .iter()
+        let arguments = arguments.iter()
             .map(|ty| type_id(&type_values, ty))
             .collect::<Result<Vec<_>, _>>()?;
         linked.instance_type_arguments.insert(instance, arguments);

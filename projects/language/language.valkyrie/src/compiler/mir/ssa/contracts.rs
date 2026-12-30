@@ -62,6 +62,7 @@ pub fn collect_host_runtime_callables(declaration_base: u32, instance_base: u32)
             symbol: NamePath::new(vec![Identifier::new(name)]),
             links: vec![ExternalImportLink::host(None, vec![name.to_string()])],
             parameter_types: vec![ValkyrieType::Utf8],
+            instantiation_arguments: Vec::new(),
             return_type: ValkyrieType::Unit,
         });
     }
@@ -95,6 +96,7 @@ pub(super) fn collect_external_call_contracts(
             symbol: crate::compiler::hir::symbols::stable_hir_function_name_path(&module.name, function),
             links,
             parameter_types: function.params.iter().map(|parameter| parameter.ty.clone()).collect(),
+            instantiation_arguments: Vec::new(),
             return_type: function.return_type.clone(),
         })
     }
@@ -135,7 +137,7 @@ pub(super) fn collect_external_call_contracts(
                     let param_types: Vec<_> = callable.function.params.iter().map(|p| p.ty.clone()).collect();
                     let return_type = callable.function.return_type.clone();
                     // substitution 未闭合（还有 open generic binder）→ 跳过，避免 canonical 化时 CAN014
-                    if param_types.iter().any(contains_open_generic) || contains_open_generic(&return_type) {
+                    if param_types.iter().chain(&callable.instantiation_arguments).any(contains_open_generic) || contains_open_generic(&return_type) {
                         return None;
                     }
                     Some(MirExternalCallContract {
@@ -144,6 +146,7 @@ pub(super) fn collect_external_call_contracts(
                         symbol: crate::compiler::hir::symbols::stable_hir_function_name_path(&module.name, &callable.function),
                         links,
                         parameter_types: param_types,
+                        instantiation_arguments: callable.instantiation_arguments.clone(),
                         return_type,
                     })
                 }),
@@ -171,6 +174,7 @@ pub(super) fn collect_external_call_contracts(
                         symbol,
                         links,
                         parameter_types: function.params.iter().map(|parameter| parameter.ty.clone()).collect(),
+                        instantiation_arguments: Vec::new(),
                         return_type: function.return_type.clone(),
                     })
                 })

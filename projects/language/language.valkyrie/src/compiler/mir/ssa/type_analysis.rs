@@ -184,6 +184,9 @@ pub fn type_identity_table<'program>(
     for function in functions {
         // 函数签名允许泛型形参 binder（声明身份），用宽松模式收集。
         collect(&mut types, &function.return_type, false);
+        for ty in &function.instantiation_arguments {
+            collect(&mut types, ty, true);
+        }
         for ty in &function.param_types {
             collect(&mut types, ty, false);
         }
@@ -200,7 +203,7 @@ pub fn type_identity_table<'program>(
         }
     }
     for contract in external_calls {
-        for ty in &contract.parameter_types {
+        for ty in contract.parameter_types.iter().chain(&contract.instantiation_arguments) {
             collect(&mut types, ty, true);
         }
         collect(&mut types, &contract.return_type, true);

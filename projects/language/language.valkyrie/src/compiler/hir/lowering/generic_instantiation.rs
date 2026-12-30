@@ -419,7 +419,9 @@ pub fn instantiate_generic_callables(
                 // 非泛型 callable 的身份在声明期已冻结成唯一实例，固定点不得再铸造重复
                 // 实例；泛型声明的声明期种子只是占位，调用点的具体代入仍必须铸造真实例，
                 // 并在回填时覆盖它。witness 调用的 `instance` 恒为空，不受影响。
-                if call.instance.is_some() && declarations.get(&index).is_some_and(declaration_has_no_generic_binders) {
+                let frozen_monomorphic = call.instance.is_some() && declarations.get(&index).is_some_and(declaration_has_no_generic_binders);
+                // A frozen monomorphic contract may still need a generic provider instance.
+                if frozen_monomorphic && !provider_seeds.contains_key(&index) {
                     return;
                 }
                 // witness 的 declaration 是 trait 方法槽，不在 impl 成员表里；
@@ -446,7 +448,7 @@ pub fn instantiate_generic_callables(
                 else {
                     return;
                 };
-                if let Some(substitution) = derive_substitution(declaration, call) {
+                if !frozen_monomorphic && let Some(substitution) = derive_substitution(declaration, call) {
                     // 有泛型参数的函数：空 substitution 说明调用侧 binder 和声明侧是同一个
                     // （比如 imply 方法内部自调用），没有替换就不需要铸造实例。
                     // 无泛型函数：空 substitution 是合法的（所有类型本就具体），照常铸造。
@@ -464,10 +466,8 @@ pub fn instantiate_generic_callables(
                 // 不播种，留给后续具体调用点。
                 if let Some(&provider_index) = provider_seeds.get(&index)
                     && let Some(provider_declaration) = declarations.get(&provider_index)
-                    && !provider_declaration.function.generics.is_empty()
-                    && let Some(substitution) = derive_substitution(provider_declaration, call)
-                    && !substitution.is_empty()
-                    && !substitution.values().any(has_unresolved_generic_arguments)
+                    && !declaration_has_no_generic_binders(provider_declaration)
+                    && let Some(substitution) = derive_provider_substitution(declaration, provider_declaration, call)
                 {
                     requests.insert(InstanceRequest { declaration: provider_index, substitution, self_type: None });
                 }
@@ -515,6 +515,13 @@ pub fn instantiate_generic_callables(
             // 铸造前再守一次闭合：开放代入说明调用方仍是泛型上下文，克隆体签名会
             // 残留开放 binder，既不能发射也不能登记为合同；留给具体调用点收口。
             if substitution.values().any(has_unresolved_generic_arguments) || self_type.as_ref().is_some_and(has_unresolved_generic_arguments) {
+                continue;
+            }
+            // A positional relocation cannot use a compacted list that silently
+            // skips an unbound generic argument, even if the signature is closed.
+            if declaration.function.is_abstract && !declaration.function.generics.iter().all(|parameter| {
+                parameter.binder.is_some_and(|binder| substitution.contains_key(&binder))
+            }) {
                 continue;
             }
             let Some(instance) = compiler_types::ItemInstanceId::from_index(*next_instance)
@@ -734,10 +741,45 @@ fn declared_type(ty: &ValkyrieType, owner: Option<&ValkyrieType>) -> ValkyrieTyp
     }
 }
 
-/// 用开放签名与调用点已特化合同反推 binder→具体类型。
-///
-/// 只有代入后签名完全闭合（不含未代入 binder）才返回；否则调用点保持开放，
-/// 由后续固定点轮次（或 `UnresolvedCallableIdentity`）处理。
+/// Transport method-level type arguments by declaration position. Owner binders
+/// are solved from the instantiated signature, never paired by their positions.
+fn derive_provider_substitution(
+    contract: &CallableDeclaration, provider: &CallableDeclaration, call: &HirResolvedCall,
+) -> Option<Substitution> {
+    let mut provider_substitution = derive_substitution(provider, call)?;
+    let required = &contract.function.generics;
+    let offered = &provider.function.generics;
+    if !required.is_empty() {
+        if required.len() != offered.len() {
+            return None;
+        }
+        let contract_substitution = derive_substitution(contract, call)?;
+        for (parameter, implementation) in required.iter().zip(offered) {
+            if parameter.kind != implementation.kind {
+                return None;
+            }
+            let argument = contract_substitution.get(&parameter.binder?)?;
+            let binder = implementation.binder?;
+            if let Some(previous) = provider_substitution.insert(binder, argument.clone())
+                && previous != *argument
+            {
+                return None;
+            }
+        }
+    }
+    let mut binders = provider.owner_type.as_ref().map(owner_type_generic_binders).unwrap_or_default();
+    for parameter in offered {
+        binders.insert(parameter.binder?);
+    }
+    // Do not intern a partial instance or include unrelated contract binders in
+    // the provider identity (which would mint duplicate provider bodies).
+    provider_substitution.retain(|binder, _| binders.contains(binder));
+    binders.iter().all(|binder| {
+        provider_substitution.get(binder).is_some_and(|ty| !has_unresolved_generic_arguments(ty))
+    }).then_some(provider_substitution)
+}
+
+/// Unify the declaration signature against the resolved call and retain its binder solutions.
 fn derive_substitution(declaration: &CallableDeclaration, call: &HirResolvedCall) -> Option<Substitution> {
     let owner = declaration.owner_type.as_ref();
     let declared_params =

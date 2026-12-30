@@ -282,6 +282,12 @@ pub fn resolve_host_provider_bindings(
                 if provider_signature != signature {
                     continue;
                 }
+                // Keep semantic type arguments distinct even when their ABI representations agree.
+                if let (Some(contract_args), Some(provider_args)) = (
+                    contract_family.type_arguments.get(contract_instance), provider_family.type_arguments.get(provider_instance),
+                ) && contract_args != provider_args {
+                    continue;
+                }
                 let required = &provider_family.mutable_parameters[provider_instance];
                 let granted = &contract_family.mutable_parameters[contract_instance];
                 if required.iter().zip(granted).any(|(required, granted)| *required && !granted) {
@@ -289,10 +295,10 @@ pub fn resolve_host_provider_bindings(
                     continue;
                 }
                 if matched.is_some() {
-                    // 泛型 provider 的泛型参数若只出现在类型实参而不出现在形参/返回类型
-                    // （例如 `storage_alignment<T>() -> usize`），不同具体代入会铸造出
-                    // 同签名的闭合副本；它们来自同一声明且闭合签名一致，取最小实例确定配对。
-                    continue;
+                    return Err(ParseError::Invalid {
+                        message: format!("ambiguous closed provider instance for {}: {contract_instance}", binding.contract.encoded()),
+                        span: None,
+                    });
                 }
                 matched = Some(*provider_instance);
             }
@@ -464,6 +470,9 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
                 if let Some(family) = instances.get_mut(key) {
                     family.instances.insert(instance);
                     family.signatures.insert(instance, host_callable_signature(&callable.function, callable.owner_type.as_ref()));
+                    if !callable.instantiation_arguments.is_empty() {
+                        family.type_arguments.insert(instance, callable.instantiation_arguments.clone());
+                    }
                     family.mutable_parameters.insert(instance, callable.function.params.iter().map(|parameter| parameter.is_mutable).collect());
                 }
             }
@@ -494,6 +503,7 @@ struct CallableFamily {
     /// 实例冻结签名（形参表 + 返回类型），provider 按具体签名配对合同实例。
     signatures: BTreeMap<ItemInstanceId, (Vec<ValkyrieType>, ValkyrieType)>,
     mutable_parameters: BTreeMap<ItemInstanceId, Vec<bool>>,
+    type_arguments: BTreeMap<ItemInstanceId, Vec<ValkyrieType>>,
     open_instances: BTreeSet<ItemInstanceId>,
 }
 

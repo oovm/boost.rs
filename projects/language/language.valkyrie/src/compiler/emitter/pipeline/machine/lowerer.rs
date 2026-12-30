@@ -1515,6 +1515,7 @@ impl FunctionLowerer<'_> {
     fn emit_c_import(
         &mut self,
         instruction: &ValkyrieMirInstruction,
+        instance: ItemInstanceId,
         symbol: &str,
         locator: &[String],
         parameter_types: &[SemanticType],
@@ -1570,6 +1571,7 @@ impl FunctionLowerer<'_> {
                 instruction,
                 symbol,
                 definition,
+                instance,
                 parameter_types,
                 return_type,
                 arguments,
@@ -1602,6 +1604,7 @@ impl FunctionLowerer<'_> {
         instruction: &ValkyrieMirInstruction,
         symbol: &str,
         definition: &StaticDefinition,
+        instance: ItemInstanceId,
         parameter_types: &[SemanticType],
         return_type: &SemanticType,
         arguments: &[MirValueId],
@@ -1616,13 +1619,12 @@ impl FunctionLowerer<'_> {
             return self.store_call_result(instruction, symbol, return_type);
         }
         if let Some((property, position)) = &definition.relocation {
-            if definition.prototype.len() != 1 {
+            if !arguments.is_empty() || !definition.is_layout_relocation(parameter_types, return_type) {
                 return Err(format!(
-                    "静态布局重定位 `{}` 的原型必须无参数：function={}",
+                    "static layout relocation '{}' requires the uint64_t zero-argument placeholder leaf in {}",
                     definition.symbol, self.view.symbol
                 ));
             }
-            let instance = self.function.instance;
             let type_ids = self
                 .ctx
                 .linked()
@@ -2075,7 +2077,7 @@ impl FunctionLowerer<'_> {
             })?;
             let binding = match selected {
                 Some((link, _)) if is_c(link) => {
-                    return self.emit_c_import(instruction, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
+                    return self.emit_c_import(instruction, instance, &symbol, link.locator_segments(), &import.parameter_types, &import.return_type, arguments);
                 }
                 Some((link, _)) => {
                     if let Some(mnemonic) = x86_64_operator_target(link)
@@ -3839,6 +3841,14 @@ struct StaticDefinition {
 }
 
 impl StaticDefinition {
+    fn is_layout_relocation(&self, params: &[SemanticType], result: &SemanticType) -> bool {
+        self.relocation.as_ref().is_some_and(|(property, _)| matches!(property.as_str(), "layout_size" | "layout_alignment"))
+            && params.is_empty()
+            && *result == (SemanticType::Integer64 { signed: false })
+            && self.prototype == ["uint64_t"]
+            && self.lines == ["mov rax, 0", "ret"]
+    }
+
     // Static member bodies are translated to virtual registers and local
     // scalar instructions. The instruction decoder below rejects calls and
     // memory operands. Check the interface before entering that path, rather
@@ -3860,11 +3870,17 @@ impl StaticDefinition {
             })
         }
         let Some((result_decl, param_decls)) = self.prototype.split_first() else { return false };
+        if params.len() > 2 || params.len() != param_decls.len() || prototype(result) != Some(result_decl.as_str())
+            || !params.iter().zip(param_decls).all(|(ty, declared)| prototype(ty) == Some(declared.as_str()))
+        {
+            return false;
+        }
+        // The compiler evaluates this relocation without emitting foreign code or memory access.
+        if self.relocation.is_some() {
+            return self.is_layout_relocation(params, result);
+        }
         let Some((last, body)) = self.lines.split_last() else { return false };
-        self.relocation.is_none() && params.len() <= 2 && params.len() == param_decls.len()
-            && prototype(result) == Some(result_decl.as_str())
-            && params.iter().zip(param_decls).all(|(ty, declared)| prototype(ty) == Some(declared.as_str()))
-            && last == "ret" && body.iter().all(|line| line != "ret")
+        last == "ret" && body.iter().all(|line| line != "ret")
     }
 }
 
