@@ -4,11 +4,12 @@
 //! `hardware.*`/UCF 上另行提供 `WindowPump2d` 后端。
 
 use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
+use boost_collection::MemoryGraph;
+use boost_math::graph_theory::topological_partition;
 use sparkle_ecs::{Component, Entity, World};
 use sparkle_input::{ButtonState, Input, Key, MouseBtn};
 use sparkle_renderer::{Camera2d, DrawList, FrameCtx, UiRenderBatch, WindowPump2d};
@@ -39,8 +40,7 @@ pub enum RustPhase {
 
 impl RustPhase {
     /// 每个逻辑步的 Rust 相位顺序。
-    pub const SIM_ORDER: &'static [RustPhase] =
-        &[Self::PreUpdate, Self::FixedUpdate, Self::Update, Self::LateUpdate];
+    pub const SIM_ORDER: &'static [RustPhase] = &[Self::PreUpdate, Self::FixedUpdate, Self::Update, Self::LateUpdate];
 
     /// 每视觉帧的渲染相位顺序。
     pub const RENDER_ORDER: &'static [RustPhase] = &[Self::RenderPrepare, Self::UiPrepare];
@@ -162,15 +162,7 @@ pub struct FrameSnapshot {
 impl FrameSnapshot {
     /// 构造空输入、零尺寸与零步长的默认快照。
     pub fn empty() -> Self {
-        Self {
-            dt: 0.0,
-            dt_ns: 0,
-            screen_w: 0.0,
-            screen_h: 0.0,
-            dpi_scale: 1.0,
-            input_from_host: false,
-            input: Input::default(),
-        }
+        Self { dt: 0.0, dt_ns: 0, screen_w: 0.0, screen_h: 0.0, dpi_scale: 1.0, input_from_host: false, input: Input::default() }
     }
 }
 
@@ -184,7 +176,8 @@ fn mouse_button(code: u8) -> Option<MouseBtn> {
 }
 
 /// 把运行时按步输入快照转换为产品框架使用的帧输入对象。
-fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {    let pressed_keys: Vec<Key> = snapshot.pressed.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
+fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {
+    let pressed_keys: Vec<Key> = snapshot.pressed.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let released_keys: Vec<Key> = snapshot.released.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let held_keys: Vec<Key> = snapshot.held.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let mut input = Input::default();
@@ -229,7 +222,8 @@ fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {    let pressed_keys
 /// 合并窗口输入：零步视觉帧的边沿、滚轮、鼠标增量与文本保留到下一个有效逻辑步，
 /// 同一视觉帧的多个逻辑子步只让第一个子步看到瞬时沿。
 fn merge_host_input(pending: &mut Option<Input>, frame_input: &Input) -> Input {
-    let Some(acc) = pending.as_mut() else {
+    let Some(acc) = pending.as_mut()
+    else {
         return frame_input.clone();
     };
     for key in frame_input.keys_pressed() {
@@ -376,11 +370,7 @@ impl RenderSchedule2d {
     }
 
     /// 以命名闭包追加绘制系统。
-    pub fn add_fn(
-        &mut self,
-        name: &'static str,
-        f: impl FnMut(&mut World, &RenderFrame2d, &mut DrawList) + Send + 'static,
-    ) -> &mut Self {
+    pub fn add_fn(&mut self, name: &'static str, f: impl FnMut(&mut World, &RenderFrame2d, &mut DrawList) + Send + 'static) -> &mut Self {
         self.add_system(FnRender2d { name, f })
     }
 
@@ -414,12 +404,7 @@ struct PhaseSchedule {
 }
 
 impl PhaseSchedule {
-    fn add(
-        &mut self,
-        name: &'static str,
-        order: SystemOrder,
-        func: impl FnMut(&mut SystemContext<'_>) + Send + 'static,
-    ) {
+    fn add(&mut self, name: &'static str, order: SystemOrder, func: impl FnMut(&mut SystemContext<'_>) + Send + 'static) {
         self.entries.push(SystemEntry { name, order, func: Box::new(func) });
     }
 
@@ -430,10 +415,7 @@ impl PhaseSchedule {
             by_name.insert(entry.name, index);
         }
         let resolve = |target: &str| -> Option<usize> {
-            by_name
-                .get(target)
-                .copied()
-                .or_else(|| target.strip_prefix("native/").and_then(|name| by_name.get(name).copied()))
+            by_name.get(target).copied().or_else(|| target.strip_prefix("native/").and_then(|name| by_name.get(name).copied()))
         };
         let mut edges: HashSet<(usize, usize)> = HashSet::new();
         for (index, entry) in self.entries.iter().enumerate() {
@@ -452,35 +434,18 @@ impl PhaseSchedule {
                 }
             }
         }
-        let mut indegree = vec![0usize; count];
-        let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); count];
-        for &(from, to) in &edges {
-            indegree[to] += 1;
-            outgoing[from].push(to);
+        let mut graph = MemoryGraph::<usize, ()>::new(true);
+        for index in 0..count {
+            graph.add_vertex(index).expect("fresh topological vertex");
         }
-        for list in &mut outgoing {
-            list.sort_unstable();
+        let mut edges: Vec<(usize, usize)> = edges.into_iter().collect();
+        edges.sort_unstable();
+        for (from, to) in edges {
+            graph.add_edge(from, to, ()).expect("topological endpoints exist");
         }
-        let mut ready: BinaryHeap<Reverse<usize>> =
-            (0..count).filter(|&index| indegree[index] == 0).map(Reverse).collect();
-        let mut order = Vec::with_capacity(count);
-        while let Some(Reverse(index)) = ready.pop() {
-            order.push(index);
-            for &next in &outgoing[index] {
-                indegree[next] -= 1;
-                if indegree[next] == 0 {
-                    ready.push(Reverse(next));
-                }
-            }
-        }
-        if order.len() != count {
-            // 环依赖不阻塞运行时：未排出的系统按登记顺序追加，保持确定性。
-            for index in 0..count {
-                if !order.contains(&index) {
-                    order.push(index);
-                }
-            }
-        }
+        let (mut order, remaining) = topological_partition(&graph).expect("directed system graph");
+        // 环依赖不阻塞运行时：未排出的系统按登记顺序追加，保持确定性。
+        order.extend(remaining);
         order
     }
 
@@ -636,12 +601,7 @@ impl SparkRuntime {
     }
 
     /// 向 Rust 相位追加 `&mut World` 闭包系统。
-    pub fn add_system(
-        &mut self,
-        phase: RustPhase,
-        name: &'static str,
-        mut f: impl FnMut(&mut World) + Send + 'static,
-    ) -> &mut Self {
+    pub fn add_system(&mut self, phase: RustPhase, name: &'static str, mut f: impl FnMut(&mut World) + Send + 'static) -> &mut Self {
         self.add_system_ctx(phase, name, move |ctx| f(ctx.world))
     }
 
@@ -663,11 +623,7 @@ impl SparkRuntime {
         order: SystemOrder,
         f: impl FnMut(&mut SystemContext<'_>) + Send + 'static,
     ) -> &mut Self {
-        self.schedules
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .phase_mut(phase)
-            .add(name, order, f);
+        self.schedules.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).phase_mut(phase).add(name, order, f);
         self
     }
 
@@ -765,13 +721,7 @@ impl SparkRuntime {
 
     /// 渲染 2D 世界层：运行渲染相位，取出 `DrawBuffer2d` 或执行 `RenderSchedule2d`。
     pub fn render_world(&mut self, draw: &mut DrawList) {
-        let snapshot = self
-            .core
-            .world()
-            .resources
-            .get::<FrameSnapshot>()
-            .cloned()
-            .unwrap_or_else(FrameSnapshot::empty);
+        let snapshot = self.core.world().resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty);
         {
             let mut schedules = self.schedules.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let world = self.core.world_mut();
@@ -911,5 +861,3 @@ impl WindowPump2d for RuntimeHost2d {
         self.runtime.cursor_grab()
     }
 }
-
-

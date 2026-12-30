@@ -6817,6 +6817,8 @@ dependencies = [
 name = "sparkle-runtime"
 version = "0.1.0"
 dependencies = [
+ "boost-collection",
+ "boost-math",
  "sparkle-ecs",
  "sparkle-input",
  "sparkle-renderer",

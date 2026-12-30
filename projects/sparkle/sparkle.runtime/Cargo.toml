@@ -13,6 +13,8 @@ default = []
 dx12 = ["sparkle-renderer/dx12"]
 
 [dependencies]
+boost-collection = { workspace = true }
+boost-math = { workspace = true }
 sparkle-ecs = { workspace = true }
 sparkle-input = { workspace = true }
 sparkle-renderer = { workspace = true, default-features = false }
