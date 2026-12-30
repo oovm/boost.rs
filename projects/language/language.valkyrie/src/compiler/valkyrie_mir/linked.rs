@@ -62,6 +62,8 @@ pub struct LinkedSemanticProgram {
     pub array_owner_declaration: Option<TypeId>,
     /// `[host_provider(Contract)] structure Repr` 中 `Repr` 声明 TypeId 到合同声明 TypeId 的显式等价表。
     pub host_provider_type_aliases: BTreeMap<TypeId, TypeId>,
+    /// Each closed contract type keeps its own identity and chooses this closed implementation type.
+    pub closed_host_representations: BTreeMap<TypeId, TypeId>,
     /// 文本载体名义声明到语言文本编码基元的显式映射。
     ///
     /// 字符串常量在 MIR 中只携带编码基元（`Utf8` / `Utf16`），而 `utf8` / `utf16`

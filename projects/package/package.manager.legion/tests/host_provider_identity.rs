@@ -83,6 +83,10 @@ fn write_workspace(root: &PathBuf, provider_file: &str) {
 
 /// 写一个成员工程：`legion.von` + `source/` 下若干文件。
 fn write_member(root: &PathBuf, dir: &str, name: &str, depends_on: &[&str], sources: &[(&str, &str)]) {
+    write_member_for_target(root, dir, name, depends_on, sources, "wasm-node", None);
+}
+
+fn write_member_for_target(root: &PathBuf, dir: &str, name: &str, depends_on: &[&str], sources: &[(&str, &str)], target: &str, artifact: Option<&str>) {
     let project_dir = root.join(dir);
     fs::create_dir_all(project_dir.join("source")).unwrap();
     let dependencies = if depends_on.is_empty() {
@@ -91,13 +95,14 @@ fn write_member(root: &PathBuf, dir: &str, name: &str, depends_on: &[&str], sour
         let entries = depends_on.iter().map(|dep| format!("\"{dep}\": \"workspace\"")).collect::<Vec<_>>().join(", ");
         format!(",\n    dependencies: {{ {entries} }}")
     };
+    let artifact = artifact.map_or_else(String::new, |kind| format!(",\n    artifact: \"{kind}\""));
     fs::write(
         project_dir.join("legion.von"),
         format!(
             r#"{{
-    name: "{name}"{dependencies},
+    name: "{name}"{dependencies}{artifact},
     build: [
-        {{ target: "wasm-node" }}
+        {{ target: "{target}" }}
     ]
 }}
 "#
@@ -386,27 +391,96 @@ using core.{Payload};
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn class_provider_preserves_reference_identity_on_win64() {
-    class_provider_fixture(None);
+    class_provider_fixture(None, false);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn generic_class_provider_keeps_closed_representations_distinct() {
+    let root = boost_fs::temp::create_folder().unwrap();
+    let root = root.path().to_path_buf();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let target = "x86_64-pc-windows-msvc";
+    write_member_for_target(&root, "core", "core", &[], &[("contract.v", r#"namespace core;
+[host_contract] class Cell<T> { fallback: i64 }
+[host_contract] micro make_word(value: i64) -> Cell<i64>
+[host_contract] micro make_byte(value: u8) -> Cell<u8>
+[host_contract] micro read_word(cell: Cell<i64>) -> i64
+[host_contract] micro read_byte(cell: Cell<u8>) -> u8
+"#)], target, Some("library"));
+    let provider = r#"namespace adapter;
+[host_provider(core::Cell)] class Representation<U> { guard: u8, value: U }
+[host_provider(core::make_word)] micro make_word(value: i64) -> Representation<i64> {
+    return Representation::<i64> { guard: 7_u8, value: value }
+}
+[host_provider(core::make_byte)] micro make_byte(value: u8) -> Representation<u8> {
+    return Representation::<u8> { guard: 9_u8, value: value }
+}
+[host_provider(core::read_word)] micro read_word(cell: Representation<i64>) -> i64 { return cell.value }
+[host_provider(core::read_byte)] micro read_byte(cell: Representation<u8>) -> u8 { return cell.value }
+"#;
+    write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider)], target, Some("library"));
+    let app = r#"namespace app;
+using core.{Cell};
+[export] micro run_word(value: i64) -> i64 {
+    let word: Cell<i64> = core::make_word(value)
+    return core::read_word(word)
+}
+[export] micro run_byte(value: i64) -> i64 {
+    let narrow: Cell<u8> = core::make_byte(value as u8)
+    return core::read_byte(narrow) as i64
+}
+"#;
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("app.v", app)], target, Some("library"));
+    let build = |output| build_project(&BuildOptions {
+        project_dir: root.join("app"), target: Some("node".into()), output_dir: Some(root.join(output)),
+    });
+    let outcome = build("dist");
+    assert!(outcome.ok, "build failed: {:?}", outcome.error);
+    let addon = outcome.artifacts.iter().find(|path| path.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node")
+        .args(["-e", "const a=require('node:assert/strict'), m=require(process.argv[1]); a.equal(m.runWord(65537n), 65537n); a.equal(m.runByte(211n), 211n)", addon])
+        .output().expect("run Node");
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+
+    fs::write(root.join("app/source/app.v"), app.replace("core::read_word(word)", "word.fallback")).unwrap();
+    let rejected = build("fallback");
+    assert!(!rejected.ok && rejected.artifacts.is_empty(), "fallback field access published an artifact");
+
+    fs::write(root.join("app/source/app.v"), app).unwrap();
+    fs::write(root.join("adapter/source/provider.v"), provider.replace(
+        "read_byte(cell: Representation<u8>) -> u8 { return cell.value }",
+        "read_byte(cell: Representation<i64>) -> u8 { return cell.value as u8 }",
+    )).unwrap();
+    let rejected = build("different-arguments");
+    assert!(!rejected.ok && rejected.artifacts.is_empty(), "a different closed representation was bound");
+    assert!(rejected.error.as_deref().is_some_and(|message| message.contains("no same-signature closed instance")), "{:?}", rejected.error);
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
 fn class_provider_preserves_reference_identity_across_collection() {
+    let delivery = selected_test_heap();
+    class_provider_fixture(Some(delivery.clone()), false);
+    class_provider_fixture(Some(delivery), true);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn selected_test_heap() -> compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery {
     use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
     use data_checksum::sha2::Sha256;
     let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
     let bytes = fs::read(path("NYAR_GC_STATIC_ARCHIVE")).unwrap();
     let digest = Sha256::digest(&bytes).into();
     let archive = Win64ManagedRuntimeArchive::verify(bytes, digest).unwrap();
-    let delivery = Win64ManagedExtensionDelivery::new(archive, Win64ManagedExtensionTools {
+    Win64ManagedExtensionDelivery::new(archive, Win64ManagedExtensionTools {
         linker: &path("NYAR_WIN64_LINK"), librarian: &path("NYAR_WIN64_LIB"), kernel32: &path("NYAR_WIN64_KERNEL32"),
-    }).unwrap();
-    class_provider_fixture(Some(delivery));
+    }).unwrap()
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn class_provider_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>) {
+fn class_provider_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>, generic: bool) {
     use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
     let root = boost_fs::temp::create_folder().unwrap();
     let root = root.path();
@@ -446,6 +520,21 @@ private micro churn_batch_0(value: i64) { let temporary = core::make(value) }
         let child = depth - 1;
         app.push_str(&format!("private micro churn_batch_{depth}(value: i64) {{ churn_batch_{child}(value); churn_batch_{child}(value) }}\n"));
     }
+    let generic_contracts;
+    let generic_providers;
+    let (contracts, providers) = if generic {
+        generic_contracts = contracts.replace("class Cell {", "class Cell<T> {")
+            .replace("-> Cell", "-> Cell<i64>").replace("cell: Cell", "cell: Cell<i64>");
+        generic_providers = providers.replace("class Entry { value: i64 }", "class Entry<T> { value: T }")
+            .replace("class Representation { padding: i64, entry: Entry }", "class Representation<U> { padding: i64, entry: Entry<U> }")
+            .replace("-> Representation", "-> Representation<i64>").replace("cell: Representation", "cell: Representation<i64>")
+            .replace("Entry { value: value }", "Entry::<i64> { value: value }")
+            .replace("return Representation {", "return Representation::<i64> {");
+        app = app.replace(": Cell =", ": Cell<i64> =");
+        (generic_contracts.as_str(), generic_providers.as_str())
+    } else {
+        (contracts, providers)
+    };
     for (name, dependencies, source) in [
         ("core", "{}", contracts),
         ("adapter", r#"{ "core": "workspace" }"#, providers),

@@ -22,7 +22,7 @@ use super::{
     errors::{canonical_error, ensure_instantiated_signature, error, error_without_module, type_id},
     fragments::canonical_fragments,
     identities::{
-        AggregateDeclarations, canonical_type_kind, collect_aggregate_identities, collect_types, ensure_declaration_aggregate_types,
+        AggregateDeclarations, canonical_type_kind, closed_host_representations, collect_aggregate_identities, collect_types, ensure_declaration_aggregate_types,
         intern_instance_field_types, intern_variant_record_types, is_array_index_valkyrie_type, register_aggregate_nominal_instances,
         register_sum_nominal_instances, validate_callable_identities,
     },
@@ -89,6 +89,7 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         linked.instance_type_arguments.insert(instance, arguments);
     }
     linked.host_provider_type_aliases = host_provider_type_aliases;
+    linked.closed_host_representations = closed_host_representations(module, &type_values)?;
     linked.array_owner_declaration = module.array_owner_declaration.and_then(|owner| {
         type_values.iter().find_map(|(ty, id)| match ty {
             ValkyrieType::Nominal { declaration, arguments, .. } if *declaration == owner && arguments.is_empty() => Some(*id),
@@ -198,6 +199,11 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         &mut nominals,
         &mut field_records,
     )?;
+    for (&contract, &provider) in &linked.closed_host_representations {
+        if !linked.aggregate_layout_by_type.contains_key(&provider) {
+            return Err(error(module, "CAN060", format!("selected representation {provider:?} for {contract:?} has no closed layout")));
+        }
+    }
     let mut field_by_owner = aggregate_bindings.field_by_owner.clone();
     let mut variant_records = BTreeMap::new();
     let sum_instance_by_type = register_sum_nominal_instances(

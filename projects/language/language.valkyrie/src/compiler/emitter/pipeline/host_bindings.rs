@@ -63,8 +63,19 @@ pub(crate) fn resolve_host_type_bindings(
         if !has_role(contract, "host_contract") || !has_role(provider, "host_provider") || has_role(provider, "host_contract") {
             return Err(reject("missing or conflicting declaration roles"));
         }
-        if !contract.generics.is_empty() || !provider.generics.is_empty() {
-            return Err(reject("closed layout and lifetime evidence for generic representations is not implemented"));
+        if contract.generics.len() != provider.generics.len() {
+            return Err(reject("generic parameter counts differ"));
+        }
+        for (ordinal, (required, offered)) in contract.generics.iter().zip(&provider.generics).enumerate() {
+            use crate::compiler::types::hir::{GenericBinderId, HirKind};
+            let binder = |owner: Option<ItemId>| owner.map(|owner| GenericBinderId { owner, ordinal: ordinal as u32 });
+            if required.kind != HirKind::Type || offered.kind != required.kind
+                || required.binder != binder(contract.constructor_declaration)
+                || offered.binder != binder(provider.constructor_declaration)
+                || !offered.bounds.is_empty()
+            {
+                return Err(reject("provider requires unconstrained positional type parameters with frozen binder identities"));
+            }
         }
         if contract.is_value_type != provider.is_value_type {
             return Err(reject("value and reference semantics differ"));
@@ -72,8 +83,8 @@ pub(crate) fn resolve_host_type_bindings(
         if !provider.is_value_type && (provider.is_abstract || !contract.parents.is_empty() || !provider.parents.is_empty()) {
             return Err(reject("class representation requires a concrete provider and verified inheritance"));
         }
-        if has_role(provider, "opaque") {
-            return Err(reject("provider has no concrete representation"));
+        if has_role(provider, "opaque") || provider.primitive_identity.is_some() || contract.primitive_identity.is_some() {
+            return Err(reject("provider requires a concrete aggregate representation"));
         }
         let Some(contract) = contract.constructor_declaration else { return Err(reject("missing contract identity")); };
         let Some(provider) = provider.constructor_declaration else { return Err(reject("missing provider identity")); };

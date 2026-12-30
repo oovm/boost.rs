@@ -68,18 +68,19 @@ pub fn plan_artifacts_from_compiled_program(
     // Only the Win64 adapter currently consumes the selected representation
     // for class allocation, field access and roots. Do not let another lane
     // build with the fallback layout when a provider has already been selected.
-    if !matches!((target.arch, target.specification, target.abi),
+    let supports_selected_aggregates = matches!((target.arch, target.specification, target.abi),
         (compiler_target::CanonicalArch::X86_64, compiler_target::CanonicalSpecification::Windows,
-         Some(compiler_target::CanonicalAbi::Msvc | compiler_target::CanonicalAbi::Gnu)))
-        && !linked.host_provider_type_aliases.is_empty()
+         Some(compiler_target::CanonicalAbi::Msvc | compiler_target::CanonicalAbi::Gnu)));
+    if !supports_selected_aggregates && !linked.host_provider_type_aliases.is_empty()
         && linked.nominal_instances.values().any(|item| {
-            item.semantics == crate::compiler::valkyrie_mir::linked::NominalValueSemantics::Reference
-                && linked.host_provider_type_aliases.contains_key(&item.ty)
+            linked.host_provider_type_aliases.contains_key(&item.declaration)
+                && (item.ty != item.declaration
+                    || item.semantics == crate::compiler::valkyrie_mir::linked::NominalValueSemantics::Reference)
         })
     {
         return Err(PlanningError::SemanticContract {
             module: linked.module_name.clone(),
-            detail: "selected class representations are not supported on this target".into(),
+            detail: "selected class or generic representations are not supported on this target".into(),
         });
     }
     // Whether a frozen callable has a linked name is a Valkyrie invariant.

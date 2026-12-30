@@ -261,6 +261,9 @@ impl LaneContext<'_> {
         let CanonicalTypeKind::Array { length: None, .. } = &self.linked().types.get(&ty)?.kind else {
             return None;
         };
+        // This lookup is used by the legacy array carrier. A selected type
+        // has no access to the fallback, even when its operation is unbound.
+        if self.linked().closed_host_representations.contains_key(&ty) { return None; }
         self.aggregate_layout_by_type.get(&ty).copied()
     }
 
@@ -277,9 +280,7 @@ impl LaneContext<'_> {
     /// `AggregateCopy` 中丢掉 `NativeFileHandle.pointer` 字段）。
     pub(crate) fn layout_for_type(&self, ty: TypeId) -> Option<LayoutId> {
         let linked = &self.canonical.linked;
-        let representation = linked.host_provider_type_aliases.iter()
-            .find_map(|(provider, contract)| (*contract == ty).then_some(*provider))
-            .unwrap_or(ty);
+        let representation = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
         linked.aggregate_layout_by_type.get(&representation).copied()
     }
 }
@@ -520,6 +521,13 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // 语义类型 → 布局身份折叠表：与旧 build_plan 相同的键归一规则。
     let mut aggregate_layout_by_semantic_type = BTreeMap::new();
     for (type_id, layout_id) in &canonical.linked.aggregate_layout_by_type {
+        let layout_id = match canonical.linked.closed_host_representations.get(type_id) {
+            Some(provider) => canonical.linked.aggregate_layout_by_type.get(provider).ok_or_else(|| {
+                unsound(AdapterStage::Representation, None, None,
+                    format!("selected representation {provider:?} has no layout for {type_id:?}"))
+            })?,
+            None => layout_id,
+        };
         // lower_type 只对“可执行类型”有结果；函数签名等非值类型跳过即可，
         // 它们不会成为容器元素或导出位置。
         if let Ok(ty) = lower_type(canonical, *type_id) {
@@ -593,11 +601,12 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     for (type_id, &layout) in &canonical.linked.aggregate_layout_by_type {
         if let Some(CanonicalTypeKind::Array { element, length: None }) = canonical.linked.types.get(type_id).map(|record| &record.kind) {
             if let Ok(element) = lower_type(canonical, *element) {
+                let fallback = (!canonical.linked.closed_host_representations.contains_key(type_id)).then_some(layout);
                 array_layout_by_element.entry(element).and_modify(|previous| {
-                    if *previous != Some(layout) {
+                    if *previous != fallback {
                         *previous = None;
                     }
-                }).or_insert(Some(layout));
+                }).or_insert(fallback);
             }
         }
     }
@@ -951,6 +960,14 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
         }),
         CanonicalTypeKind::Any => Ok(SemanticType::Any),
         CanonicalTypeKind::Nominal { declaration, arguments } => {
+            if let Some(provider) = program.linked.closed_host_representations.get(&id) {
+                let layout = program.linked.aggregate_layout_by_type.get(provider).copied()
+                    .ok_or_else(|| format!("selected representation {provider:?} has no physical layout"))?;
+                let spelling = program.linked.type_surface_spellings.get(&id)
+                    .or_else(|| program.linked.type_surface_spellings.get(declaration)).cloned()
+                    .unwrap_or_else(|| compiler_types::Identifier::new(""));
+                return Ok(SemanticType::Nominal { layout, spelling });
+            }
             if !arguments.is_empty() {
                 // 实例级布局已由 canonical 冻结时，泛型实例必须在计划边界结算为携带
                 // 布局身份的 `Nominal`：存储类、字段与载体由实例布局解析，后端不得把

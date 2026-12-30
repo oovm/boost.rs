@@ -263,8 +263,12 @@ pub fn intern_instance_field_types(
     type_values: &mut BTreeMap<ValkyrieType, TypeId>,
 ) -> Result<(), StructuredDiagnosticSet> {
     let mut next = type_values.values().map(|id| id.index()).max().map(|index| index + 1).unwrap_or(0);
+    let providers = selected_representation_declarations(module);
     loop {
         let before = type_values.len();
+        for (_, provider) in selected_representation_types(module, type_values, &providers) {
+            intern_type(type_values, &provider, &mut next)?;
+        }
         let snapshot: Vec<ValkyrieType> = type_values.keys().cloned().collect();
         for structure in &module.structs {
             let Some(declaration) = structure.declaration
@@ -320,6 +324,38 @@ pub fn intern_instance_field_types(
         }
     }
     Ok(())
+}
+
+fn selected_representation_declarations(module: &MirModule) -> BTreeMap<compiler_types::ItemId, &crate::compiler::mir::MirStruct> {
+    module.structs.iter().filter_map(|item| item.host_provider_contract.map(|contract| (contract, item))).collect()
+}
+
+/// Transport the actual arguments across the checked positional binder mapping.
+/// A selected generic declaration itself never supplies a physical layout.
+fn selected_representation_types(
+    module: &MirModule, types: &BTreeMap<ValkyrieType, TypeId>,
+    providers: &BTreeMap<compiler_types::ItemId, &crate::compiler::mir::MirStruct>,
+) -> Vec<(TypeId, ValkyrieType)> {
+    if providers.is_empty() { return Vec::new(); }
+    types.iter().filter_map(|(ty, id)| {
+        let (provider, arguments) = match ty {
+            ValkyrieType::Nominal { declaration, arguments, .. } => (providers.get(declaration)?, arguments.as_slice()),
+            ValkyrieType::Array(element) => (providers.get(&module.array_owner_declaration?)?, std::slice::from_ref(element.as_ref())),
+            _ => return None,
+        };
+        if arguments.len() != provider.generics.len() || arguments.iter().any(contains_open_generic) { return None; }
+        Some((*id, ValkyrieType::Nominal {
+            declaration: provider.declaration?, arguments: arguments.to_vec(), primitive_identity: provider.primitive_identity.clone(),
+        }))
+    }).collect()
+}
+
+pub(super) fn closed_host_representations(
+    module: &MirModule, types: &BTreeMap<ValkyrieType, TypeId>,
+) -> Result<BTreeMap<TypeId, TypeId>, StructuredDiagnosticSet> {
+    selected_representation_types(module, types, &selected_representation_declarations(module)).into_iter()
+        .map(|(contract, provider)| Ok((contract, type_id(types, &provider)?)))
+        .collect()
 }
 
 /// 为多字段变体记录补齐 canonical 类型身份。
@@ -997,6 +1033,7 @@ fn contains_open_generic(ty: &ValkyrieType) -> bool {
         }
         ValkyrieType::FixedArray { element, .. } => contains_open_generic(element),
         ValkyrieType::Tuple(items) | ValkyrieType::Union(items) | ValkyrieType::Intersection(items) => items.iter().any(contains_open_generic),
+        ValkyrieType::LabeledTuple(fields) => fields.iter().any(|field| contains_open_generic(&field.ty)),
         ValkyrieType::Function(function) => function.params.iter().any(contains_open_generic) || contains_open_generic(&function.return_type),
         _ => false,
     }
