@@ -8,6 +8,8 @@
 //! 工作负载意图见 [`WorkloadIntent`] / [`StrategyController`]。
 //! 并发标记协议骨架见 [`ConcurrentMarkController`]；SATB 缓冲挂在 [`WriteBarrier`]。
 
+extern crate alloc;
+
 mod barrier;
 mod collector;
 mod concurrent;

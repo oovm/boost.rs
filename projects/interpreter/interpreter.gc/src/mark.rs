@@ -1,5 +1,7 @@
 //! Storage-independent marking over heap-local slot identities.
 
+use alloc::vec::Vec;
+
 /// Mark a heap slot and queue it for scanning unless it was already marked.
 pub fn enqueue(slot: usize, marked: &mut [bool], pending: &mut Vec<usize>) {
     if let Some(bit) = marked.get_mut(slot)

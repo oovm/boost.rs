@@ -2,12 +2,8 @@
 //! Layouts and published roots come from the native ABI, never from interpreter values.
 
 use crate::mark;
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    mem::size_of,
-    sync::{Arc, atomic::{AtomicUsize, Ordering}},
-};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use core::{cell::Cell, mem::size_of, sync::atomic::{AtomicUsize, Ordering}};
 
 const WORD: usize = size_of::<usize>();
 const MIN_COLLECTION_DEBT_BYTES: usize = 256 * 1024;
