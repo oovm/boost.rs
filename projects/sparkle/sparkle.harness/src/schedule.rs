@@ -17,6 +17,7 @@ use crate::{
     protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest},
     report::RunStatus,
     scenario::{HarnessError, TestMode},
+    window::WindowObserver,
 };
 
 /// 队列分类。
@@ -315,6 +316,28 @@ struct RunningChild {
     timeout_ms: u64,
     report_path: PathBuf,
     class: QueueClass,
+    window_observer: Option<WindowObserver>,
+    window_observer_error: Option<String>,
+}
+
+/// 对外部窗口观测结果的统一提取，避免把“未观测”误当作“零窗口”。
+fn stop_window_observer(observer: Option<WindowObserver>, error: Option<String>) -> Option<Result<u32, String>> {
+    if let Some(message) = error {
+        return Some(Err(message));
+    }
+    let observer = observer?;
+    let creations = observer.stop().into_iter().filter(|event| event.kind == crate::window::WindowEventKind::Create).count();
+    Some(Ok(u32::try_from(creations).unwrap_or(u32::MAX)))
+}
+
+fn start_window_observer(pid: u32) -> (Option<WindowObserver>, Option<String>) {
+    if !cfg!(windows) {
+        return (None, None);
+    }
+    match WindowObserver::start(pid) {
+        Ok(observer) => (Some(observer), None),
+        Err(error) => (None, Some(error.to_string())),
+    }
 }
 
 /// 执行一批任务：按依赖与槽位启动独立子进程，保存失败现场并汇总结构化报告。
@@ -472,6 +495,7 @@ pub fn run_schedule(
                 command.stdout(Stdio::null()).stderr(Stdio::null());
                 match command.spawn() {
                     Ok(child) => {
+                        let (window_observer, window_observer_error) = start_window_observer(child.id());
                         counts[class_index] += 1;
                         peaks[class_index] = peaks[class_index].max(counts[class_index]);
                         peak_concurrency = peak_concurrency.max(running.len() + 1);
@@ -483,6 +507,8 @@ pub fn run_schedule(
                             timeout_ms: task.timeout_ms,
                             report_path,
                             class,
+                            window_observer,
+                            window_observer_error,
                         });
                         progressed = true;
                     }
@@ -537,16 +563,19 @@ pub fn run_schedule(
             let status = running[i].child.try_wait();
             match status {
                 Ok(Some(exit)) => {
-                    let child = running.swap_remove(i);
+                    let mut child = running.swap_remove(i);
                     counts[child.class.index()] -= 1;
                     let finished_ms = schedule_start.elapsed().as_millis() as u64;
                     let index = child.index;
+                    let observed_windows =
+                        stop_window_observer(child.window_observer.take(), child.window_observer_error.take());
                     let mut artifacts = failure_artifacts;
                     let mut missing = missing_worker_reports;
                     let result = classify_exit(
                         &tasks[index],
                         &child.report_path,
                         exit,
+                        observed_windows,
                         &failures_dir,
                         &mut artifacts,
                         &mut missing,
@@ -565,6 +594,7 @@ pub fn run_schedule(
                         counts[child.class.index()] -= 1;
                         let _ = child.child.kill();
                         let _ = child.child.wait();
+                        let _ = stop_window_observer(child.window_observer.take(), child.window_observer_error.take());
                         let finished_ms = schedule_start.elapsed().as_millis() as u64;
                         let mut artifacts = failure_artifacts;
                         let mut missing = missing_worker_reports;
@@ -592,6 +622,7 @@ pub fn run_schedule(
                     counts[child.class.index()] -= 1;
                     let _ = child.child.kill();
                     let _ = child.child.wait();
+                    let _ = stop_window_observer(child.window_observer.take(), child.window_observer_error.take());
                     let finished_ms = schedule_start.elapsed().as_millis() as u64;
                     let index = child.index;
                     let mut artifacts = failure_artifacts;
@@ -674,6 +705,7 @@ fn classify_exit(
     task: &TaskSpec,
     report_path: &Path,
     exit: ExitStatus,
+    observed_windows: Option<Result<u32, String>>,
     failures_dir: &Path,
     failure_artifacts: &mut usize,
     missing_worker_reports: &mut usize,
@@ -685,7 +717,12 @@ fn classify_exit(
     let (status, synthetic, report_json, detail) = match (raw, parsed) {
         (Some(text), Some(parsed_status)) => {
             let exit_code = exit.code();
-            let windows_created = extract_report_windows(&text);
+            let reported_windows = extract_report_windows(&text);
+            let observed_count = match &observed_windows {
+                Some(Ok(count)) => *count,
+                _ => 0,
+            };
+            let windows_created = reported_windows.max(observed_count);
             let assertions = extract_report_assertion_count(&text);
             let violation: Option<(RunStatus, String)> = if parsed_status == RunStatus::Passed && exit_code != Some(0) {
                 Some((
@@ -702,8 +739,18 @@ fn classify_exit(
             else if parsed_status == RunStatus::Passed && !task.mode.needs_window() && windows_created > 0 {
                 Some((
                     RunStatus::AssertionFailed,
-                    format!("headless worker created {windows_created} window(s)"),
+                    format!("headless worker created {windows_created} window(s) (externally observed: {observed_count}, self-reported: {reported_windows})"),
                 ))
+            }
+            else if parsed_status == RunStatus::Passed && !task.mode.needs_window() && cfg!(windows) && observed_windows.is_none() {
+                Some((RunStatus::AssertionFailed, "headless worker window observation unavailable".to_string()))
+            }
+            else if parsed_status == RunStatus::Passed && !task.mode.needs_window() && observed_windows.as_ref().is_some_and(|result| result.is_err()) {
+                let reason = observed_windows
+                    .as_ref()
+                    .and_then(|result| result.as_ref().err().cloned())
+                    .unwrap_or_else(|| "unknown observer error".to_string());
+                Some((RunStatus::AssertionFailed, format!("headless worker window observation failed: {reason}")))
             }
             else {
                 None
@@ -901,6 +948,16 @@ mod tests {
     }
 
     fn run_case(name: &str, report: Option<&str>, exit_code: &str, mode: TestMode) -> TaskResult {
+        run_case_observed(name, report, exit_code, mode, Some(Ok(0)))
+    }
+
+    fn run_case_observed(
+        name: &str,
+        report: Option<&str>,
+        exit_code: &str,
+        mode: TestMode,
+        observed_windows: Option<Result<u32, String>>,
+    ) -> TaskResult {
         let dir = temp_case_dir(name);
         let report_path = dir.join("worker-report.json");
         if let Some(text) = report {
@@ -914,6 +971,7 @@ mod tests {
             &task,
             &report_path,
             exit_with(exit_code),
+            observed_windows,
             &failures,
             &mut failure_artifacts,
             &mut missing,
@@ -956,6 +1014,30 @@ mod tests {
         assert_eq!(result.status, RunStatus::AssertionFailed);
         assert!(result.synthetic);
         assert!(result.detail.unwrap_or_default().contains("2 window"));
+    }
+
+    #[test]
+    fn headless_self_reported_zero_is_rejected_when_external_observer_sees_window() {
+        let report = r#"{"status":"passed","assertions":[{"field":"x"}],"windows_created":0}"#;
+        let result = run_case_observed("external-window-leak", Some(report), "0", TestMode::Sim, Some(Ok(1)));
+        assert_eq!(result.status, RunStatus::AssertionFailed);
+        assert!(result.synthetic);
+        let detail = result.detail.unwrap_or_default();
+        assert!(detail.contains("externally observed: 1"), "{detail}");
+        assert!(detail.contains("self-reported: 0"), "{detail}");
+    }
+
+    #[test]
+    fn headless_passed_without_window_observation_is_rejected_on_windows() {
+        let report = r#"{"status":"passed","assertions":[{"field":"x"}],"windows_created":0}"#;
+        let result = run_case_observed("unobserved", Some(report), "0", TestMode::Sim, None);
+        if cfg!(windows) {
+            assert_eq!(result.status, RunStatus::AssertionFailed);
+            assert!(result.detail.unwrap_or_default().contains("observation unavailable"));
+        }
+        else {
+            assert_eq!(result.status, RunStatus::Passed);
+        }
     }
 
     #[test]

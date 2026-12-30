@@ -134,6 +134,29 @@ fn plan_expands_default_batch_and_respects_filters_and_dependencies() {
 }
 
 #[test]
+fn headless_worker_that_opens_hidden_window_is_rejected_by_external_observer() {
+    let catalog =
+        Catalog::from_json(&catalog_json(&product_json("counter", 1, "\"sim\"", "{\"case\":\"window_leak\",\"modes\":[\"sim\"],\"seed\":42}")))
+            .expect("valid catalog");
+    let tasks = catalog.plan(&PlanRequest::all()).expect("plan");
+    let work = temp_work_dir("window-leak");
+    let config = ScheduleConfig { cpu_slots: 1, gpu_slots_per_device: 0, device_slots: 0, poll_interval_ms: 5 };
+    let outcome = run_schedule(tasks, &config, &CatalogLauncher::new(&catalog), &work).expect("schedule window leak");
+    assert_eq!(outcome.results.len(), 1, "{}", outcome.summary());
+    let result = &outcome.results[0];
+    if cfg!(windows) {
+        assert_eq!(result.status, RunStatus::AssertionFailed, "{}", result.report_json);
+        assert!(result.synthetic);
+        let detail = result.detail.as_deref().unwrap_or_default();
+        assert!(detail.contains("externally observed:"), "{detail}");
+        assert!(detail.contains("self-reported: 0"), "{detail}");
+    }
+    else {
+        assert_eq!(result.status, RunStatus::Passed, "non-Windows has no external observer: {}", result.report_json);
+    }
+}
+
+#[test]
 fn catalog_launcher_runs_real_worker_over_versioned_protocol() {
     let required_env = format!("SPARKLE_HARNESS_REQUIRED_MISSING_{}", std::process::id());
     let cases = format!(
