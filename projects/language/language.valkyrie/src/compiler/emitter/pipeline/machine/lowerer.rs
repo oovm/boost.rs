@@ -50,6 +50,7 @@ pub(crate) struct SlotPlan {
     local_types: Vec<SemanticType>,
     value_locals: BTreeMap<MirValueId, u16>,
     block_param_locals: BTreeMap<(ValkyrieMirBlockId, usize), u16>,
+    direct_tuple_fields: BTreeMap<MirValueId, Vec<u16>>,
 }
 
 impl SlotPlan {
@@ -98,7 +99,114 @@ impl SlotPlan {
             }
             visit_block(*block_id, block)?;
         }
-        Ok(Self { local_types, value_locals, block_param_locals })
+        let direct_tuple_fields = Self::plan_direct_tuple_fields(function, &mut local_types);
+        Ok(Self { local_types, value_locals, block_param_locals, direct_tuple_fields })
+    }
+
+    // Replace the box only if every use is a projection in the defining
+    // block. Passing the value on an edge would allow an earlier iteration's
+    // value to observe the current iteration's slots.
+    fn plan_direct_tuple_fields(function: &ValkyrieMirFunction, locals: &mut Vec<SemanticType>) -> BTreeMap<MirValueId, Vec<u16>> {
+        use ValkyrieMirOperation as Op;
+        use ValkyrieMirTerminator as Term;
+        let mut candidates = BTreeMap::new();
+        for block in function.blocks.values() {
+            for instruction in &block.instructions {
+                if let (Op::TupleNew { fields, .. }, [output]) = (&instruction.operation, instruction.results.as_slice()) {
+                    candidates.insert(*output, (block.id, fields.len()));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return BTreeMap::new();
+        }
+        for block in function.blocks.values() {
+            for instruction in &block.instructions {
+                if let Op::TupleGet { object, .. } = &instruction.operation {
+                    if candidates.get(object).is_some_and(|(owner, _)| *owner != block.id) {
+                        candidates.remove(object);
+                    }
+                    continue;
+                }
+                let mut reject = |value: &MirValueId| {
+                    candidates.remove(value);
+                };
+                match &instruction.operation {
+                    Op::TupleGet { .. } => unreachable!(),
+                    Op::Copy { source } | Op::Cast { source, .. } => reject(source),
+                    Op::StoreVar { value, .. } if !instruction.results.is_empty() => reject(value),
+                    Op::StoreVar { .. } | Op::LoadConstant { .. } => (),
+                    Op::AggregateCopy { source, destination } => {
+                        reject(source);
+                        reject(destination);
+                    }
+                    Op::Invoke { callee, arguments } => {
+                        if let ValkyrieMirCallee::Value(value) = callee {
+                            reject(value);
+                        }
+                        arguments.iter().for_each(reject);
+                    }
+                    Op::LoadFunctionRef { environment, .. } => {
+                        if let Some(ValkyrieMirOperand::Value(value)) = environment {
+                            reject(value);
+                        }
+                    }
+                    Op::SumNew { payload, .. } => payload.iter().for_each(reject),
+                    Op::SumPayloadGet { object, .. } | Op::SumVariantIs { object, .. } | Op::FieldGet { object, .. } => reject(object),
+                    Op::StructNew { fields, .. } => fields.iter().for_each(|(_, value)| reject(value)),
+                    Op::FieldSet { object, value, .. } => {
+                        reject(object);
+                        reject(value);
+                    }
+                    Op::ArrayGet { array, index } => {
+                        reject(array);
+                        reject(index);
+                    }
+                    Op::ArrayNew { length, initialization, .. } => {
+                        reject(length);
+                        if let ValkyrieMirArrayInitialization::Fill(value) = initialization {
+                            reject(value);
+                        }
+                    }
+                    Op::TupleNew { fields, .. } | Op::ArrayFromElements { elements: fields, .. } => fields.iter().for_each(reject),
+                    Op::ArraySet { array, index, value } => {
+                        reject(array);
+                        reject(index);
+                        reject(value);
+                    }
+                    Op::ArrayLength { array } => reject(array),
+                    Op::NullIsNull { value } | Op::NullUnwrap { value } => reject(value),
+                    Op::PointerDeref { pointer } => reject(pointer),
+                    Op::PointerStore { pointer, value } => {
+                        reject(pointer);
+                        reject(value);
+                    }
+                }
+            }
+            let mut reject = |value: &MirValueId| {
+                candidates.remove(value);
+            };
+            match &block.terminator {
+                Term::Return { value } | Term::PerformEffect { payload: value, .. } | Term::YieldToRuntime { payload: value, .. } => {
+                    value.iter().for_each(reject)
+                }
+                Term::Jump { arguments, .. } => arguments.iter().for_each(reject),
+                Term::Branch { condition, .. } => reject(condition),
+                Term::StateDispatch { state, .. } => reject(state),
+                Term::Unreachable => (),
+            }
+        }
+        // Bound additional frame space; larger functions keep the boxed ABI.
+        let mut selected = BTreeMap::new();
+        let limit = (locals.len() + 32).min(256);
+        for (output, (_, count)) in candidates {
+            if locals.len() + count <= limit {
+                let first = locals.len();
+                locals.resize(first + count, SemanticType::Integer64 { signed: false });
+                selected.insert(output, (first..first + count).map(|slot| slot as u16).collect());
+            }
+        }
+        selected
     }
 
     fn instruction_output(&self, instruction: &ValkyrieMirInstruction) -> Option<MirValueId> {
@@ -2622,6 +2730,16 @@ impl FunctionLowerer<'_> {
         for index in 0..fields.len() {
             offsets.push(self.tuple_field_offset(layout_id, index, "`TupleNew`")?);
         }
+        let output = instruction.results[0];
+        if let Some(slots) = self.slots.direct_tuple_fields.get(&output).cloned() {
+            // Snapshot the fields now: the slots named by the operands can be
+            // rebound by later instructions, even within the same block.
+            for (&value, slot) in fields.iter().zip(slots) {
+                self.emit_operand_to_rax(value)?;
+                self.push(X64TextInstruction::StoreSlot(slot));
+            }
+            return Ok(());
+        }
         let object_bytes = offsets.iter().copied().max().map(|offset| offset + 8).unwrap_or(8);
         let base = self.reserve_temps(4);
         let pointer_slot = self.temp_slot(base, 0)?;
@@ -2648,6 +2766,12 @@ impl FunctionLowerer<'_> {
     fn emit_tuple_get(&mut self, instruction: &ValkyrieMirInstruction, object: MirValueId, layout_id: LayoutId, index: u32) -> Result<(), String> {
         let local = self.require_output_local(instruction)?;
         let offset = self.tuple_field_offset(layout_id, index as usize, "`TupleGet`")?;
+        if let Some(fields) = self.slots.direct_tuple_fields.get(&object) {
+            let slot = *fields.get(index as usize).ok_or_else(|| "tuple projection exceeds field slots".to_string())?;
+            self.push(X64TextInstruction::LoadSlot(slot));
+            self.push(X64TextInstruction::StoreSlot(local));
+            return Ok(());
+        }
         self.emit_operand_to_rax(object)?;
         self.push(X64TextInstruction::LoadFromRaxDisplacement(offset as i32));
         self.push(X64TextInstruction::StoreSlot(local));
@@ -3582,6 +3706,33 @@ mod closure_tests {
 
     fn lower_source(source: &str) -> Result<Vec<X64ProgramFunction>, String> {
         lower_source_with_entry(source).map(|(functions, _)| functions)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn direct_tuple_elides_box_but_returned_tuple_retains_carrier() {
+        use compiler_emitter::emitter_backend_machine::{X64ProgramInput, assemble_x64_program_image};
+
+        let local = r#"namespace app;
+[export(name: "run")]
+micro run() -> i64 { return (19_i64, 23_i64).1 }
+"#;
+        let escaping = r#"namespace app;
+micro pair() -> (i64, i64) { return (19_i64, 23_i64) }
+[export(name: "run")]
+micro run() -> i64 { return pair().1 }
+"#;
+        for (label, source, should_allocate) in [("local", local, false), ("escaping", escaping, true)] {
+            let (functions, entry) = lower_source_with_entry(source).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let lowered = assemble_x64_program_image(&X64ProgramInput::new(X64Platform::windows_x64(), functions, entry))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(lowered.executable.windows(10).any(|bytes| bytes == b"HeapAlloc\0"), should_allocate, "{label}");
+            let path = std::env::temp_dir().join(format!("valkyrie-tuple-{label}-{}.exe", std::process::id()));
+            std::fs::write(&path, &lowered.executable).expect("write tuple probe");
+            let status = std::process::Command::new(&path).status().expect("execute tuple probe");
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(status.code(), Some(23), "{label}");
+        }
     }
 
     fn lower_source_with_entry(source: &str) -> Result<(Vec<X64ProgramFunction>, String), String> {

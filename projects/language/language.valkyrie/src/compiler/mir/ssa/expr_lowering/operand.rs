@@ -498,6 +498,9 @@ impl MirBuilder<'_> {
                             .collect(),
                     ),
                 };
+                // The target must be able to resolve a tuple constructed and
+                // projected directly, even if no assignment asks for a copy.
+                self.layout_id_for_type(&tuple_type);
                 let tuple_value = self.next_value(MirValueOrigin::Temporary);
                 self.push_instruction(MirOperation::TupleNew { fields }, vec![tuple_value]);
                 self.value_types.insert(tuple_value, tuple_type);
