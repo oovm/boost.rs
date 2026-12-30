@@ -186,11 +186,9 @@ pub(crate) struct LaneContext<'a> {
     field_type_layouts: BTreeMap<compiler_types::FieldId, compiler_types::LayoutId>,
     /// 完整类型身份 → 布局身份。
     aggregate_layout_by_type: BTreeMap<TypeId, compiler_types::LayoutId>,
-    /// 堆数组元素语义类型 → (`Array<T>` 类布局, `Storage<T>` 类布局)。
-    ///
-    /// `[T]` 在语言里是标准库 `Array<T>` 引用类（字段 `_storage: Storage<T>`），
-    /// 不是后端私有的裸头；机器码 lane 构造/访问数组对象必须消费这两个冻结布局。
-    array_layout_by_element: BTreeMap<SemanticType, (LayoutId, LayoutId)>,
+    /// Closed array element → frozen array layout identity. The layout says
+    /// nothing about construction, access rights, or backing lifetime.
+    array_layout_by_element: BTreeMap<SemanticType, LayoutId>,
     /// 结构化类型 → 布局身份（含契约归一键、未结算键与文本编码折叠键）。
     aggregate_layout_by_semantic_type: BTreeMap<SemanticType, compiler_types::LayoutId>,
     /// flags 类型布局。
@@ -251,8 +249,8 @@ impl LaneContext<'_> {
         &self.sum_reps
     }
 
-    /// 堆数组元素的冻结类布局：`Array<T>` 与 `Storage<T>`。
-    pub(crate) fn array_layout_for_element(&self, element: &SemanticType) -> Option<(LayoutId, LayoutId)> {
+    /// Look up the frozen layout identity without assuming a storage shape.
+    pub(crate) fn array_layout_for_element(&self, element: &SemanticType) -> Option<LayoutId> {
         self.array_layout_by_element.get(element).copied()
     }
 
@@ -339,32 +337,6 @@ impl LaneContext<'_> {
     /// 程序级文本表示模式。
     pub(crate) fn program_text_representation(&self) -> Option<ProgramTextRepresentation> {
         self.program_text_representation
-    }
-}
-
-/// 将文本载体名义拼写按已冻结的文本编码身份折叠为编码基元，供布局索引查询
-/// 归一化 `Storage<Utf8Text>` 等仍携带表面拼写的字段类型；不改写类型本身。
-fn fold_text_surface_type(ty: &SemanticType, folds: &[(String, SemanticType)]) -> SemanticType {
-    let fold = |spelling: &compiler_types::Identifier| {
-        let text = spelling.to_string();
-        folds.iter().find(|(candidate, _)| *candidate == text).map(|(_, folded)| folded.clone())
-    };
-    match ty {
-        SemanticType::Named(name) => fold(name).unwrap_or_else(|| ty.clone()),
-        SemanticType::Nominal { spelling, .. } => fold(spelling).unwrap_or_else(|| ty.clone()),
-        SemanticType::Apply(base, arguments) => SemanticType::Apply(
-            Box::new(fold_text_surface_type(base, folds)),
-            arguments.iter().map(|argument| fold_text_surface_type(argument, folds)).collect(),
-        ),
-        SemanticType::Array(element) => SemanticType::Array(Box::new(fold_text_surface_type(element, folds))),
-        SemanticType::Nullable(element) => SemanticType::Nullable(Box::new(fold_text_surface_type(element, folds))),
-        SemanticType::Tuple(items) => SemanticType::Tuple(items.iter().map(|item| fold_text_surface_type(item, folds)).collect()),
-        SemanticType::Union(items) => SemanticType::Union(items.iter().map(|item| fold_text_surface_type(item, folds)).collect()),
-        SemanticType::FixedArray { element, length } => SemanticType::FixedArray {
-            element: Box::new(fold_text_surface_type(element, folds)),
-            length: *length,
-        },
-        other => other.clone(),
     }
 }
 
@@ -617,93 +589,15 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     for (ty, layout_id) in &aggregate_layout_by_semantic_type {
         aggregate_layouts.layout_by_semantic_type.entry(ty.clone()).or_insert(*layout_id);
     }
-    // 堆数组表示事实：`[T]` 是标准库 `Array<T>` 引用类，其唯一字段是
-    // `_storage: Storage<T>`；两者都是冻结布局的通用名义实例。这里只按 canonical
-    // 类型表识别数组类型并绑定其冻结布局，不按类名或字段拼写匹配。
-    let mut array_layout_by_element: BTreeMap<SemanticType, (LayoutId, LayoutId)> = BTreeMap::new();
-    let text_folds: Vec<(String, SemanticType)> = canonical
-        .linked
-        .text_encoding_types
-        .iter()
-        .filter_map(|(id, encoding)| {
-            let spelling = canonical.linked.type_surface_spellings.get(id)?.to_string();
-            match encoding {
-                CanonicalPrimitiveType::Utf8 => Some((spelling, SemanticType::Utf8)),
-                CanonicalPrimitiveType::Utf16 => Some((spelling, SemanticType::Utf16)),
-                _ => None,
+    // The shared context carries identities only. A lane using a host-native
+    // array must not validate the private fields of a different representation.
+    let mut array_layout_by_element = BTreeMap::new();
+    for (type_id, &layout) in &canonical.linked.aggregate_layout_by_type {
+        if let Some(CanonicalTypeKind::Array { element, length: None }) = canonical.linked.types.get(type_id).map(|record| &record.kind) {
+            if let Ok(element) = lower_type(canonical, *element) {
+                array_layout_by_element.entry(element).or_insert(layout);
             }
-        })
-        .collect();
-    for (type_id, record) in &canonical.linked.types {
-        let CanonicalTypeKind::Array { element, length: None } = &record.kind else {
-            continue;
-        };
-        let Some(array_layout) = canonical.linked.aggregate_layout_by_type.get(type_id).copied() else {
-            continue;
-        };
-        let element_ty = lower_type(canonical, *element)
-            .map_err(|reason| unsound(AdapterStage::Representation, None, None, reason))?;
-        let array_layout_record = canonical.linked.aggregate_layouts.layout(array_layout).ok_or_else(|| {
-            unsound(
-                AdapterStage::Representation,
-                None,
-                None,
-                format!("堆数组类型 `{element_ty:?}` 缺少 `Array<T>` 类布局 `{array_layout:?}`"),
-            )
-        })?;
-        if array_layout_record.fields.len() != 1 {
-            return Err(unsound(
-                AdapterStage::Representation,
-                None,
-                None,
-                format!(
-                    "堆数组类型 `{element_ty:?}` 的 `Array<T>` 类布局必须恰有一个存储字段，实际 {} 个",
-                    array_layout_record.fields.len()
-                ),
-            ));
         }
-        let storage_field_ty = &array_layout_record.fields[0].ty;
-        let folded_storage_field_ty = fold_text_surface_type(storage_field_ty, &text_folds);
-        let storage_layout = aggregate_layouts
-            .frozen_layout_id(storage_field_ty)
-            .or_else(|| aggregate_layouts.frozen_layout_id(&folded_storage_field_ty))
-            .or(match storage_field_ty {
-                SemanticType::Nominal { layout, .. } => Some(*layout),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                unsound(
-                    AdapterStage::Representation,
-                    None,
-                    None,
-                    format!("堆数组类型 `{element_ty:?}` 的存储字段类型 `{storage_field_ty:?}` 没有冻结布局"),
-                )
-            })?;
-        let storage_layout_record = aggregate_layouts.layout(storage_layout).ok_or_else(|| {
-            unsound(
-                AdapterStage::Representation,
-                None,
-                None,
-                format!("堆数组存储布局 `{storage_layout:?}` 不存在"),
-            )
-        })?;
-        if storage_layout_record.fields.len() != 4 {
-            return Err(unsound(
-                AdapterStage::Representation,
-                None,
-                None,
-                format!(
-                    "堆数组 `Storage<T>` 类布局必须有 4 个字段（基址/容量/步长/对齐），实际 {} 个",
-                    storage_layout_record.fields.len()
-                ),
-            ));
-        }
-        if array_layout_by_element.contains_key(&element_ty) {
-            // 同一语义数组类型可能由多个等价的闭合类型记录到达（例如别名与实例化
-            // 各自登记了同形布局）；保留首个冻结布局，二者形状由后续物理访问校验。
-            continue;
-        }
-        array_layout_by_element.insert(element_ty, (array_layout, storage_layout));
     }
     Ok(LaneContext {
         canonical,
@@ -1362,6 +1256,32 @@ mod tests {
             program.linked.types.insert(id, TypeRecord { declaration: id, kind });
         }
         program
+    }
+
+    #[test]
+    fn shared_lane_accepts_arrays_without_a_legacy_storage_field() {
+        use crate::compiler::valkyrie_mir::{layout::{AggregateLayout, FieldLayout}, RepresentationPlan};
+        use compiler_types::StorageKind;
+
+        let element = type_id(0);
+        let array = type_id(1);
+        let mut program = program_with_types(vec![
+            (element, CanonicalTypeKind::Primitive(CanonicalPrimitiveType::Integer { bits: 64, signed: true })),
+            (array, CanonicalTypeKind::Array { element, length: None }),
+        ]);
+        let id = compiler_target::Identifier::new("app");
+        program.linked.fragments.insert(id.clone(), CanonicalFragment { id: id.clone(), ..Default::default() });
+        program.linked.aggregate_layouts.layouts.push(AggregateLayout {
+            id: 0, name: "ProviderArray".into(), namespace: "adapter".into(), key: None, storage: StorageKind::Reference,
+            fields: ["handle", "count"].into_iter().map(|name| FieldLayout {
+                name: name.into(), ty: SemanticType::Integer64 { signed: true },
+            }).collect(),
+        });
+        program.linked.aggregate_layout_by_type.insert(array, 0);
+        let compiled = CompiledValkyrieProgram::new(program, RepresentationPlan::default()).expect("verified language program");
+        let ctx = build_lane_context(&compiled, &id, &[]).expect("shared setup must not require Win64 private storage fields");
+        let carrier = ctx.lower_type(array).expect("array type projection");
+        assert_eq!(carrier, SemanticType::Array(Box::new(SemanticType::Integer64 { signed: true })));
     }
 
     fn function_with_signature(

@@ -223,7 +223,7 @@ struct ArrayRep {
 }
 
 /// 宿主桥按需结算数组元素存储形状；当前只覆盖标量与引用载体。
-pub(crate) fn host_array_element_shape(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<(u64, u64), String> {
+pub(super) fn host_array_element_shape(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<(u64, u64), String> {
     Ok(match ty {
         SemanticType::Unit => (0, 1),
         SemanticType::Boolean | SemanticType::Integer8 { .. } => (1, 1),
@@ -1921,47 +1921,21 @@ impl FunctionLowerer<'_> {
 
     /// 堆数组元素 `T` 的冻结对象表示：`Array<T>` / `Storage<T>` 的物理偏移与元素步长。
     fn array_rep(&self, element: &SemanticType) -> Result<ArrayRep, String> {
+        if self.managed.is_some() {
+            return Err(format!("array element `{element}` has no verified storage binding for the selected Win64 heap: function={}", self.view.symbol));
+        }
         let normalized = self.normalize_text_surface_type(element);
-        let (array_layout, storage_layout) = self
-            .ctx
-            .array_layout_for_element(&normalized)
+        let array_layout = self.ctx.array_layout_for_element(&normalized)
             .or_else(|| self.ctx.array_layout_for_element(element))
-            .ok_or_else(|| format!("堆数组元素 `{element}` 缺少 `Array<T>` / `Storage<T>` 冻结类布局"))?;
-        let array = self
-            .layouts
-            .layout(array_layout)
-            .ok_or_else(|| format!("堆数组类布局 `{array_layout:?}` 缺少已解析物理布局"))?;
-        let storage = self
-            .layouts
-            .layout(storage_layout)
-            .ok_or_else(|| format!("堆数组存储布局 `{storage_layout:?}` 缺少已解析物理布局"))?;
-        if array.fields.len() != 1 || storage.fields.len() != 4 {
-            return Err(format!(
-                "堆数组类布局形状不闭合：Array 字段 {} 个，Storage 字段 {} 个",
-                array.fields.len(),
-                storage.fields.len()
-            ));
-        }
-        let field = |index: usize| -> Result<i32, String> {
-            i32::try_from(storage.fields[index].offset).map_err(|_| format!("堆数组存储字段偏移超出 i32：{index}"))
-        };
+            .ok_or_else(|| format!("堆数组元素 `{element}` 缺少冻结类布局"))?;
         let (element_size, element_alignment) = self.storage_layout_shape(element, 0)?;
-        let element_stride = i64::try_from(element_size).map_err(|_| format!("数组元素 `{element}` 的存储步长超出 i64"))?;
-        if element_stride == 0 {
-            return Err(format!("数组元素 `{element}` 的存储步长为 0"));
-        }
-        let element_alignment = i64::try_from(element_alignment.max(1)).map_err(|_| "数组元素对齐超出 i64".to_string())?;
+        let ArrayObjectLayout {
+            array_storage_offset, storage_base_offset, storage_capacity_offset, storage_stride_offset,
+            storage_alignment_offset, array_object_bytes, storage_object_bytes, element_stride, element_alignment,
+        } = super::legacy_array::object_layout(self.ctx, self.layouts, array_layout, element_size, element_alignment)?;
         Ok(ArrayRep {
-            array_storage_offset: i32::try_from(array.fields[0].offset).map_err(|_| "Array 存储字段偏移超出 i32".to_string())?,
-            storage_base_offset: field(0)?,
-            storage_capacity_offset: field(1)?,
-            storage_stride_offset: field(2)?,
-            storage_alignment_offset: field(3)?,
-            array_object_bytes: i64::from(array.size),
-            storage_object_bytes: i64::from(storage.size),
-            element_stride,
-            element_alignment,
-            element_size,
+            array_storage_offset, storage_base_offset, storage_capacity_offset, storage_stride_offset,
+            storage_alignment_offset, array_object_bytes, storage_object_bytes, element_stride, element_alignment, element_size,
         })
     }
 
