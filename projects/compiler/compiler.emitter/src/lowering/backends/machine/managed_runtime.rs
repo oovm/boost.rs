@@ -9,6 +9,16 @@ use super::X64TextInstruction::{self, *};
 /// beginning at scratch, and must include it in the function's frame.
 /// The ABI status is returned in the integer return register.
 pub fn replace_root_snapshot(runtime_module: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
+    emit_root_snapshot(runtime_module, "nyar_gc_v0_replace_roots", heap, roots, scratch)
+}
+
+/// Publish the active frame and allow the runtime to collect if due. The root
+/// slots, scratch range and returned status follow [replace_root_snapshot].
+pub fn publish_safepoint(runtime_module: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
+    emit_root_snapshot(runtime_module, "nyar_gc_v0_safepoint", heap, roots, scratch)
+}
+
+fn emit_root_snapshot(runtime_module: &str, symbol: &str, heap: u16, roots: &[u16], scratch: u16) -> Result<Vec<X64TextInstruction>, String> {
     let count = u16::try_from(roots.len()).map_err(|_| "native root snapshot exceeds frame slot capacity")?;
     let last = scratch
         .checked_add(count)
@@ -38,7 +48,7 @@ pub fn replace_root_snapshot(runtime_module: &str, heap: u16, roots: &[u16], scr
         LoadSlotToArg { slot: heap, index: 0 },
         LoadSlotToArg { slot: pointer, index: 1 },
         LoadSlotToArg { slot: last, index: 2 },
-        CallImport { module: runtime_module.into(), field: "nyar_gc_v0_replace_roots".into() },
+        CallImport { module: runtime_module.into(), field: symbol.into() },
     ]);
     Ok(operations)
 }

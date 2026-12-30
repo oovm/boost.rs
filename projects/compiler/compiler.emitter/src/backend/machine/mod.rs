@@ -34,7 +34,7 @@ pub use crate::lowering::backends::machine::{
     ARRAY_ALLOCATION_BYTES_OFFSET, ARRAY_COUNT_OFFSET, ARRAY_ELEMENT_ALIGNMENT, ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET,
     ARRAY_HEADER_BYTES, ARRAY_MAX_ELEMENTS, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator, ArrayObjectLayout, ArrayObjectSlots,
     array_allocate, array_object_allocate, PackedArrayElementWidth, array_bounds_check, array_failure_exit, array_free, object_allocate, object_runtime,
-    pack_array_bytes, pack_array_elements, replace_root_snapshot, unpack_array_bytes, unpack_array_elements,
+    pack_array_bytes, pack_array_elements, publish_safepoint, replace_root_snapshot, unpack_array_bytes, unpack_array_elements,
 };
 pub use crate::lowering::sanitize_symbol;
 pub use crate::lowering::shared::interop::select_unique_target;

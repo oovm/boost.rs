@@ -5,7 +5,7 @@
 use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
-    X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, replace_root_snapshot,
+    X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint, replace_root_snapshot,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -128,10 +128,11 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         instructions.push(Lir::Return);
         X64ProgramFunction { name: function.into(), slot_count: arity.into(), instructions }
     };
-    let publish = |symbol: &str, roots: &[u16]| {
+    let publish = |symbol: &str, roots: &[u16], may_collect: bool| {
         let scratch = (roots.len() + 1) as u16;
         let mut instructions = (0..scratch).map(|slot| Lir::LoadParam { index: slot as u8, slot }).collect::<Vec<_>>();
-        instructions.extend(replace_root_snapshot(name, 0, roots, scratch).expect("lower root snapshot"));
+        let publication = if may_collect { publish_safepoint } else { replace_root_snapshot };
+        instructions.extend(publication(name, 0, roots, scratch).expect("lower root snapshot"));
         instructions.push(Lir::Return);
         X64ProgramFunction { name: symbol.into(), slot_count: scratch + roots.len() as u16 + 2, instructions }
     };
@@ -141,9 +142,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
         make_thunk("pop_frame", "nyar_gc_v0_pop_frame", 1),
-        publish("publish_two", &[1, 2]),
-        publish("publish_one", &[1]),
-        publish("publish_none", &[]),
+        publish("publish_two", &[1, 2], false),
+        publish("publish_one", &[1], false),
+        publish("publish_none", &[], false),
+        publish("safepoint", &[1], true),
         make_thunk("hold_root", "nyar_gc_v0_hold_host_root", 3),
         make_thunk("resolve_root", "nyar_gc_v0_resolve_host_root", 3),
         make_thunk("release_root", "nyar_gc_v0_release_host_root", 2),
@@ -172,6 +174,7 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let pop_frame: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"pop_frame"));
         let publish_two: unsafe extern "system" fn(*mut c_void, usize, usize) -> u32 = std::mem::transmute(symbol(&module, c"publish_two"));
         let publish_one: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"publish_one"));
+        let safepoint: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"safepoint"));
         let publish_none: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"publish_none"));
         type RootToken = [usize; 2];
         let hold_root: unsafe extern "system" fn(*mut c_void, *mut u8, *mut RootToken) -> u32 =
@@ -254,6 +257,31 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(stats(heap, &mut accounting), 0);
         assert_eq!(accounting.live_objects, 0);
         assert_eq!(accounting.acquired_bytes, accounting.reclaimed_bytes);
+        // Neither the outer frame nor the current value may be swept in a
+        // long-running call. The caller drives allocation but never asks for
+        // an explicit collection inside this loop.
+        assert_eq!(push_frame(heap, 1), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut caller), 0);
+        caller.cast::<usize>().write(19);
+        assert_eq!(publish_one(heap, caller.addr()), 0);
+        assert_eq!(push_frame(heap, 1), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut keep), 0);
+        keep.cast::<usize>().write(29);
+        assert_eq!(safepoint(heap, keep.addr()), 0);
+        let large = Region { bytes: 128 * 1024, ..scalar };
+        for _ in 0..32 {
+            assert_eq!(allocate(heap, word, &large, ptr::null(), 0, &mut scratch), 0);
+            assert_eq!(safepoint(heap, keep.addr()), 0);
+            assert_eq!(stats(heap, &mut accounting), 0);
+            assert!(accounting.live_requested_bytes <= large.bytes + 2 * word);
+            assert_eq!(caller.cast::<usize>().read(), 19);
+            assert_eq!(keep.cast::<usize>().read(), 29);
+        }
+        assert_eq!(accounting.live_objects, 2);
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 2);
         destroy(foreign);
         destroy(heap);
     }

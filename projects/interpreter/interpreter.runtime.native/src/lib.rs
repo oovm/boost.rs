@@ -1,5 +1,5 @@
 //! Native AOT runtime ABI v0. The owning mutator serializes access to a heap.
-//! Collection occurs only when explicitly requested at a published safepoint.
+//! Collection occurs only at safepoints explicitly reached by the mutator.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -124,15 +124,37 @@ pub unsafe extern "C" fn nyar_gc_v0_replace_roots(heap: *mut Heap, addresses: *c
     else {
         return Status::InvalidArgument;
     };
-    let Some(frame) = heap.0.current_root_frame()
-    else {
-        return Status::InvalidRoot;
-    };
-    if count != 0 && (addresses.is_null() || !addresses.is_aligned() || count > isize::MAX as usize / size_of::<usize>()) {
+    unsafe { replace_roots(&mut heap.0, addresses, count) }.map_or_else(|status| status, |()| Status::Ok)
+}
+
+/// Publishes the active frame's root snapshot and pays allocation debt if due.
+/// An invalid snapshot leaves all roots unchanged and does not collect. Once
+/// published, the new snapshot remains active even if collection reports an
+/// invalid reachable edge. In that case nothing is swept.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. For nonzero count,
+/// addresses must point to count readable, aligned words disjoint from the heap.
+/// The caller owns the active frame and must publish every live object through
+/// this snapshot, suspended frames, or persistent host roots before collecting.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_safepoint(heap: *mut Heap, addresses: *const usize, count: usize) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else {
         return Status::InvalidArgument;
+    };
+    if let Err(status) = unsafe { replace_roots(&mut heap.0, addresses, count) } {
+        return status;
+    }
+    heap.0.collect_if_due().map_or_else(Status::from, |_| Status::Ok)
+}
+
+unsafe fn replace_roots(heap: &mut NativeHeap, addresses: *const usize, count: usize) -> Result<(), Status> {
+    let frame = heap.current_root_frame().ok_or(Status::InvalidRoot)?;
+    if count != 0 && (addresses.is_null() || !addresses.is_aligned() || count > isize::MAX as usize / size_of::<usize>()) {
+        return Err(Status::InvalidArgument);
     }
     let addresses = if count == 0 { &[] } else { unsafe { slice::from_raw_parts(addresses, count) } };
-    heap.0.replace_roots(frame, addresses).map_or_else(Status::from, |()| Status::Ok)
+    heap.replace_roots(frame, addresses).map_err(Status::from)
 }
 
 /// # Safety

@@ -10,6 +10,7 @@ use std::{
 };
 
 const WORD: usize = size_of::<usize>();
+const MIN_COLLECTION_DEBT_BYTES: usize = 256 * 1024;
 
 /// A rejected native heap operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +207,8 @@ pub struct NativeHeap {
     root_slots: Vec<usize>,
     host_roots: BTreeMap<NativeHostRoot, usize>,
     stats: NativeHeapStats,
+    allocation_debt_bytes: usize,
+    post_collection_bytes: usize,
 }
 
 impl NativeHeap {
@@ -369,6 +372,7 @@ impl NativeHeap {
         self.stats.acquired_bytes = self.stats.acquired_bytes.saturating_add(backing_bytes as u64);
         self.stats.live_requested_bytes += bytes;
         self.stats.live_backing_bytes += backing_bytes;
+        self.allocation_debt_bytes = self.allocation_debt_bytes.saturating_add(backing_bytes);
         Ok(pointer)
     }
 
@@ -393,6 +397,17 @@ impl NativeHeap {
     /// Reads the current counters without collecting or walking the object graph.
     pub fn stats(&self) -> NativeHeapStats {
         NativeHeapStats { live_objects: self.live_count(), ..self.stats }
+    }
+
+    /// At a safepoint, collects after allocating at least as many backing
+    /// bytes as survived the last collection, subject to a minimum interval.
+    /// All live objects must be reachable from the published roots.
+    /// Allocation itself never triggers collection.
+    pub fn collect_if_due(&mut self) -> Result<Option<usize>, NativeHeapError> {
+        if self.allocation_debt_bytes < self.post_collection_bytes.max(MIN_COLLECTION_DEBT_BYTES) {
+            return Ok(None);
+        }
+        self.collect().map(Some)
     }
 
     /// Collects from every shadow frame and persistent host root in this heap.
@@ -442,6 +457,8 @@ impl NativeHeap {
         });
         let swept = before - self.live_count();
         self.stats.reclaimed_objects = self.stats.reclaimed_objects.saturating_add(swept as u64);
+        self.allocation_debt_bytes = 0;
+        self.post_collection_bytes = self.stats.live_backing_bytes;
         Ok(swept)
     }
 
