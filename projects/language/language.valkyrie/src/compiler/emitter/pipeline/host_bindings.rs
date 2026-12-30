@@ -63,8 +63,14 @@ pub(crate) fn resolve_host_type_bindings(
         if !has_role(contract, "host_contract") || !has_role(provider, "host_provider") || has_role(provider, "host_contract") {
             return Err(reject("missing or conflicting declaration roles"));
         }
-        if !contract.is_value_type || !provider.is_value_type || !contract.generics.is_empty() || !provider.generics.is_empty() {
-            return Err(reject("closed layout and lifetime evidence for this representation is not implemented"));
+        if !contract.generics.is_empty() || !provider.generics.is_empty() {
+            return Err(reject("closed layout and lifetime evidence for generic representations is not implemented"));
+        }
+        if contract.is_value_type != provider.is_value_type {
+            return Err(reject("value and reference semantics differ"));
+        }
+        if !provider.is_value_type && (provider.is_abstract || !contract.parents.is_empty() || !provider.parents.is_empty()) {
+            return Err(reject("class representation requires a concrete provider and verified inheritance"));
         }
         if has_role(provider, "opaque") {
             return Err(reject("provider has no concrete representation"));
@@ -180,6 +186,8 @@ pub struct UnpairedHostContract {
     pub provider_declaration: DeclarationKey,
     /// provider 族内全部闭合实例签名，用于在门禁报错时自证签名漂移。
     pub provider_signatures: Vec<(Vec<ValkyrieType>, ValkyrieType)>,
+    /// At least one matching type signature demands more write access than the contract grants.
+    pub requires_extra_write_access: bool,
 }
 
 struct PlannedBinding {
@@ -251,6 +259,7 @@ pub fn resolve_host_provider_bindings(
                 continue;
             }
             let mut matched: Option<ItemInstanceId> = None;
+            let mut requires_extra_write_access = false;
             for provider_instance in &provider_family.instances {
                 let Some(provider_signature) = provider_family.signatures.get(provider_instance)
                 else {
@@ -260,6 +269,12 @@ pub fn resolve_host_provider_bindings(
                     continue;
                 }
                 if provider_signature != signature {
+                    continue;
+                }
+                let required = &provider_family.mutable_parameters[provider_instance];
+                let granted = &contract_family.mutable_parameters[contract_instance];
+                if required.iter().zip(granted).any(|(required, granted)| *required && !granted) {
+                    requires_extra_write_access = true;
                     continue;
                 }
                 if matched.is_some() {
@@ -286,6 +301,7 @@ pub fn resolve_host_provider_bindings(
                         contract_signature: signature.clone(),
                         provider_declaration: binding.provider.clone(),
                         provider_signatures,
+                        requires_extra_write_access,
                     },
                 );
                 continue;
@@ -437,6 +453,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
                 if let Some(family) = instances.get_mut(key) {
                     family.instances.insert(instance);
                     family.signatures.insert(instance, host_callable_signature(&callable.function, callable.owner_type.as_ref()));
+                    family.mutable_parameters.insert(instance, callable.function.params.iter().map(|parameter| parameter.is_mutable).collect());
                 }
             }
         }
@@ -465,6 +482,7 @@ struct CallableFamily {
     instances: BTreeSet<ItemInstanceId>,
     /// 实例冻结签名（形参表 + 返回类型），provider 按具体签名配对合同实例。
     signatures: BTreeMap<ItemInstanceId, (Vec<ValkyrieType>, ValkyrieType)>,
+    mutable_parameters: BTreeMap<ItemInstanceId, Vec<bool>>,
     open_instances: BTreeSet<ItemInstanceId>,
 }
 
@@ -482,6 +500,7 @@ fn collect_callable_instance(
         family.instances.insert(instance);
         family.by_declaration.entry(function.declaration).or_default().insert(instance);
         family.signatures.insert(instance, host_callable_signature(function, owner));
+        family.mutable_parameters.insert(instance, function.params.iter().map(|parameter| parameter.is_mutable).collect());
         if !function.generics.is_empty() {
             family.open_instances.insert(instance);
         }
@@ -733,6 +752,12 @@ fn unpaired_contract_message(fact: &UnpairedHostContract, instance: ItemInstance
     else {
         fact.provider_signatures.iter().map(render_host_signature).collect::<Vec<_>>().join(", ")
     };
+    if fact.requires_extra_write_access {
+        return format!(
+            "host contract {} (instance {instance}) grants less write access than provider {} requires",
+            declaration_full_name(&fact.contract_declaration), declaration_full_name(&fact.provider_declaration),
+        );
+    }
     format!(
         "host contract `{}` (instance `{instance}`) has a resolved call but no host provider is bound; \
          contract signature `{}` has no same-signature closed instance of provider `{}` (provider closed signatures: {provider_signatures})",

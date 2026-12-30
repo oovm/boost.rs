@@ -382,3 +382,104 @@ using core.{Payload};
     assert!(!rejected.ok && rejected.artifacts.is_empty(), "unselected representation published an artifact");
     assert!(rejected.error.as_deref().is_some_and(|message| message.contains("no same-signature closed instance")), "{:?}", rejected.error);
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn class_provider_preserves_reference_identity_on_win64() {
+    class_provider_fixture(None);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
+fn class_provider_preserves_reference_identity_across_collection() {
+    use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
+    use data_checksum::sha2::Sha256;
+    let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
+    let bytes = fs::read(path("NYAR_GC_STATIC_ARCHIVE")).unwrap();
+    let digest = Sha256::digest(&bytes).into();
+    let archive = Win64ManagedRuntimeArchive::verify(bytes, digest).unwrap();
+    let delivery = Win64ManagedExtensionDelivery::new(archive, Win64ManagedExtensionTools {
+        linker: &path("NYAR_WIN64_LINK"), librarian: &path("NYAR_WIN64_LIB"), kernel32: &path("NYAR_WIN64_KERNEL32"),
+    }).unwrap();
+    class_provider_fixture(Some(delivery));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn class_provider_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>) {
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    let root = boost_fs::temp::create_folder().unwrap();
+    let root = root.path();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let contracts = r#"namespace core;
+[host_contract] class Cell { fallback: i64 }
+[host_contract] micro make(value: i64) -> Cell
+[host_contract] micro update(mut cell: Cell, value: i64) -> unit
+[host_contract] micro observe(cell: Cell) -> i64
+"#;
+    let providers = r#"namespace adapter;
+class Entry { value: i64 }
+[host_provider(core::Cell)] class Representation { padding: i64, entry: Entry }
+[host_provider(core::make)] micro make(value: i64) -> Representation {
+    let entry = Entry { value: value }
+    return Representation { padding: 17, entry: entry }
+}
+[host_provider(core::update)] micro update(mut cell: Representation, value: i64) -> unit {
+    cell.entry = Entry { value: value }
+}
+[host_provider(core::observe)] micro observe(cell: Representation) -> i64 { return cell.entry.value }
+"#;
+    let mut app = String::from(r#"namespace app;
+using core.{Cell};
+[export] micro run(value: i64, changed: i64) -> i64 {
+    let original: Cell = core::make(value)
+    let mut alias: Cell = original
+    core::update(alias, changed)
+    churn_batch_15(value)
+    return core::observe(original)
+}
+private micro churn_batch_0(value: i64) { let temporary = core::make(value) }
+"#);
+    // 32,768 calls allocate a representation and its entry: enough to force collection
+    // before the last use of the original reference on the traced delivery.
+    for depth in 1..=15 {
+        let child = depth - 1;
+        app.push_str(&format!("private micro churn_batch_{depth}(value: i64) {{ churn_batch_{child}(value); churn_batch_{child}(value) }}\n"));
+    }
+    for (name, dependencies, source) in [
+        ("core", "{}", contracts),
+        ("adapter", r#"{ "core": "workspace" }"#, providers),
+        ("app", r#"{ "core": "workspace", "adapter": "workspace" }"#, &app),
+    ] {
+        let directory = root.join(name);
+        fs::create_dir_all(directory.join("source")).unwrap();
+        fs::write(directory.join("source/main.v"), source).unwrap();
+        fs::write(directory.join("legion.von"), format!(
+            r#"{{ name: "{name}", version: "workspace", artifact: "library", dependencies: {dependencies}, build: [{{ target: "x86_64-pc-windows-msvc" }}] }}"#,
+        )).unwrap();
+    }
+    let build = |directory| {
+        let mut build = plan(PlanRequest { project_dir: root.join("app"), output_dir: Some(root.join(directory)),
+            resolved: resolve_platform_target("node").unwrap() }).unwrap();
+        build.win64_managed_extension = delivery.clone();
+        compile(&build, CompileOptions::default()).unwrap()
+    };
+    let outcome = build("selected-class");
+    assert!(outcome.success, "build failed: {:?}", outcome.diagnostics);
+    let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node").args([
+        "-e", "const assert=require('node:assert/strict'); const addon=require(process.argv[1]); for(const [start,changed] of [[48n,73n],[-11n,-92n]]) assert.equal(addon.run(start,changed),changed)",
+        artifact.as_str(),
+    ]).output().expect("run Node");
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+
+    fs::write(root.join("app/source/main.v"), app.replace("return core::observe(original)", "return original.fallback")).unwrap();
+    let rejected = build("class-fallback-access");
+    assert!(!rejected.success && rejected.artifacts.is_empty(), "fallback field access published an artifact");
+
+    fs::write(root.join("app/source/main.v"), &app).unwrap();
+    fs::write(root.join("core/source/main.v"), contracts.replace("mut cell: Cell", "cell: Cell")).unwrap();
+    let rejected = build("class-permission-upgrade");
+    assert!(!rejected.success && rejected.artifacts.is_empty(), "read-only contract selected a mutating provider");
+    assert!(rejected.diagnostics.iter().any(|diagnostic| diagnostic.message().contains("grants less write access")), "{:?}", rejected.diagnostics);
+}
