@@ -7,6 +7,9 @@ use core::{cell::Cell, mem::size_of, ops::Range, sync::atomic::{AtomicUsize, Ord
 
 const WORD: usize = size_of::<usize>();
 const MIN_COLLECTION_DEBT_BYTES: usize = 256 * 1024;
+// Keep modest scratch space for repeated small collections. A large burst
+// must not permanently size the slot ledger for an otherwise empty domain.
+const MAX_IDLE_SLOT_CAPACITY: usize = 4096;
 
 /// A rejected native heap operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -667,6 +670,14 @@ impl NativeHeap {
         self.collections.peak_surviving_objects = self.collections.peak_surviving_objects.max(before - swept);
         self.allocation_debt_bytes = 0;
         self.post_collection_bytes = self.stats.live_backing_bytes;
+        if self.by_address.is_empty() && self.objects.capacity() > MAX_IDLE_SLOT_CAPACITY {
+            // No window or root can refer to a swept object. The active frame
+            // stack and its (now null) root slots remain valid across the trim.
+            self.objects = Vec::new();
+            self.free = Vec::new();
+            self.marked = Vec::new();
+            self.pending = Vec::new();
+        }
         Ok(swept)
     }
 
@@ -742,6 +753,31 @@ mod tests {
         assert_eq!(heap.word(orphan, 0).get(), 0);
         heap.word(object, 0).set(0);
         assert_eq!(heap.collect(), Ok(1));
+    }
+
+    #[test]
+    fn empty_domain_releases_large_slot_tables_without_invalidating_frames() {
+        let mut heap = NativeHeap::default();
+        let frame = heap.enter_root_frame(1).unwrap();
+        let count = super::MAX_IDLE_SLOT_CAPACITY + 1;
+        for _ in 0..2 {
+            let retained = heap.allocate(WORD, region(1, &[]), None).unwrap();
+            heap.publish_root(frame, 0, retained.addr()).unwrap();
+            for _ in 1..count {
+                heap.allocate(WORD, region(1, &[]), None).unwrap();
+            }
+            assert_eq!(heap.collect(), Ok(count - 1));
+            assert_eq!(heap.word(retained, 0).get(), 0);
+            assert!(heap.objects.capacity() >= count);
+            heap.publish_root(frame, 0, 0).unwrap();
+            assert_eq!(heap.collect(), Ok(1));
+            assert_eq!(heap.current_root_frame(), Some(frame));
+            assert_eq!([heap.objects.capacity(), heap.free.capacity(), heap.marked.capacity(), heap.pending.capacity()], [0; 4]);
+            assert_eq!(heap.collection_stats().peak_object_slots, count);
+        }
+        assert_eq!(heap.stats().allocations, (2 * count) as u64);
+        assert_eq!(heap.stats().live_backing_bytes, 0);
+        heap.leave_root_frame(frame).unwrap();
     }
 
     #[test]
