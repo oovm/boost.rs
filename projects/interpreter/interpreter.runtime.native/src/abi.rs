@@ -611,7 +611,7 @@ pub unsafe extern "C" fn nyar_gc_v0_borrow_byte_window(
     }
 }
 
-/// Copies the authorized source subrange to fresh independent byte storage.
+/// Copies the authorized subrange to fresh, writable byte storage of fixed extent.
 /// This does not allocate a temporary sequence or expose a writable alias to
 /// the source. Only the selected storage implementation should bind this ABI.
 ///

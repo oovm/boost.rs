@@ -241,7 +241,14 @@ mod tests {
             assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 1, &mut byte, 1), Status::Ok);
             assert_eq!(byte, 0);
             assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 2, &mut byte, 1), Status::InvalidArgument);
-            assert_eq!(nyar_gc_v0_storage_write(heap.0, destination, 0, &0xffu8, 1, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, destination, 1), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_storage_write(heap.0, destination, 2, &0xffu8, 1, 1), Status::InvalidArgument);
+            let (mut copied, mut count) = (ptr::null_mut(), 0);
+            assert_eq!(nyar_gc_v0_borrow_plain_storage_view(heap.0, destination, 1, 1, &mut copied, &mut count), Status::Ok);
+            assert_eq!(slice::from_raw_parts(copied, count), b"\xa9\0");
+            copied.write(0xff);
+            assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 0, &mut byte, 1), Status::Ok);
+            assert_eq!(byte, 0xff);
 
             assert_eq!(nyar_gc_v0_borrow_byte_window(heap.0, holder, &mut address, &mut length), Status::Ok);
             assert_eq!(length, 3);

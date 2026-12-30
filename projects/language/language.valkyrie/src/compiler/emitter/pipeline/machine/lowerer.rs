@@ -288,7 +288,7 @@ struct FunctionLowerer<'a> {
     /// 已分配的持久槽数量（从 `local_count` 起）。
     persistent_used: u16,
     managed: Option<ManagedFrame<'a>>,
-    window_reads: &'a super::byte_window::VerifiedReads,
+    window_operations: &'a super::byte_window::VerifiedWindowOperations,
     input_window: Option<(u16, u16)>,
 }
 
@@ -1217,8 +1217,8 @@ impl FunctionLowerer<'_> {
             }
         };
         if let Some(import) = self.ctx.imports().get(&instance) {
-            if let Some(&operation) = self.window_reads.get(&instance) {
-                return self.emit_window_read(instruction, operation, arguments);
+            if let Some(&operation) = self.window_operations.get(&instance) {
+                return self.emit_window_operation(instruction, operation, arguments);
             }
             // The runtime linker admits only the stable-reference identity leaf
             // here: it reads two borrowed bases, does not retain them or collect,
@@ -1372,16 +1372,19 @@ impl FunctionLowerer<'_> {
         Ok(())
     }
 
-    fn emit_window_read(
-        &mut self, instruction: &ValkyrieMirInstruction, operation: super::byte_window::ReadOperation, arguments: &[MirValueId],
+    fn emit_window_operation(
+        &mut self, instruction: &ValkyrieMirInstruction, operation: super::byte_window::WindowOperation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::byte_window::ReadOperation;
+        use super::byte_window::WindowOperation;
         use X64TextInstruction as Lir;
-        let (base, len) = self.input_window.ok_or("a rooted byte window read requires its verified constructor")?;
         let output = self.require_output_local(instruction)?;
         match operation {
-            ReadOperation::Length => self.push(Lir::LoadSlot(len)),
-            ReadOperation::ReadByte => {
+            WindowOperation::Length => {
+                let (_, len) = self.input_window.ok_or("missing direct input window borrow")?;
+                self.push(Lir::LoadSlot(len));
+            }
+            WindowOperation::ReadByte => {
+                let (base, len) = self.input_window.ok_or("missing direct input window borrow")?;
                 let index = self.value_local(arguments[1])?;
                 self.instructions.extend([
                     Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
@@ -1389,6 +1392,29 @@ impl FunctionLowerer<'_> {
                     Lir::LoadSlot(base), Lir::LoadSlotToRcx(index), Lir::Operator(X86_64OperatorCode::I64Add),
                     Lir::LoadMemoryAtRax { width: 1, signed: false },
                 ]);
+            }
+            WindowOperation::CopyToFreshStorage(layout) => {
+                let holder = self.layouts.layout(layout).ok_or("missing physical layout for fresh storage holder")?;
+                let (size, alignment) = (holder.size, holder.align);
+                let runtime = self.managed.as_ref().ok_or("copying a host window requires the selected tracing heap")?.runtime;
+                let scratch = self.reserve_temps(7);
+                let ready = self.fresh_label();
+                // Neither runtime operation can collect. The source has a host root,
+                // and the result cannot reach guest SSA until both operations succeed.
+                self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
+                    runtime, self.heap_slot(), size, alignment, &[], scratch, ready, self.failure_label,
+                )?);
+                self.push(Lir::StoreSlot(output));
+                let symbol = "nyar_gc_v0_copy_byte_window_to_storage";
+                self.emit_integer_call_slots(symbol, &[
+                    self.heap_slot(), output, self.value_local(arguments[0])?, self.value_local(arguments[1])?, self.value_local(arguments[2])?,
+                ])?;
+                let copied = self.fresh_label();
+                self.instructions.extend([
+                    runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(copied), Lir::Jump(self.failure_label),
+                    Lir::Label(copied), Lir::LoadSlot(output),
+                ]);
+                self.uses_failure_exit = true;
             }
         }
         self.push(Lir::StoreSlot(output));
@@ -3977,12 +4003,12 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedReads::new(), false)
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedWindowOperations::new(), false)
 }
 
 pub(super) fn lower_function_for_extension(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
-    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_reads: &super::byte_window::VerifiedReads,
+    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_operations: &super::byte_window::VerifiedWindowOperations,
     is_text_constructor: bool,
 ) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
@@ -4029,12 +4055,16 @@ pub(super) fn lower_function_for_extension(
         uses_failure_exit: false,
         persistent_used: 0,
         managed,
-        window_reads,
+        window_operations,
         input_window: None,
     };
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;
-    if is_text_constructor { lowerer.borrow_input_window()?; }
+    if is_text_constructor && window_operations.values().any(|op| {
+        matches!(op, super::byte_window::WindowOperation::Length | super::byte_window::WindowOperation::ReadByte)
+    }) {
+        lowerer.borrow_input_window()?;
+    }
 
     let mut order = vec![function.entry];
     for block in collect_reachable_blocks(function) {
@@ -4699,8 +4729,8 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let inspect_text = HostMethod {
                 name: "inspectText".into(), symbol: "fixture_inspect_text".into(), parameters: vec![Param::Utf8; 4], returns: HostValueKind::Int64,
             };
-            // Copy from a sealed window into a fresh independent holder. The
-            // test reads one slot through the reference ABI after the handoff.
+            // Copy a sealed subrange and borrow the final holder directly.
+            // The host owns the source root; borrow cannot collect or move the copy.
             let mut bulk_copy = vec![
                 Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 2 },
                 Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(1),
@@ -4712,12 +4742,14 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 Lir::LoadSlotToArg { slot: 2, index: 2 }, Lir::LoadSlotToArg { slot: 4, index: 3 },
                 Lir::StoreSlotToStackArg { slot: 5, index: 0 }, runtime.call("nyar_gc_v0_copy_byte_window_to_storage"),
                 Lir::ZeroExtend32, Lir::JumpIfZero(1), Lir::Jump(3), Lir::Label(1),
-                Lir::LoadI64(0), Lir::StoreSlot(5), Lir::StoreSlot(7),
-                Lir::LoadSlotAddress(7), Lir::StoreSlot(6),
+                Lir::LoadI64(0), Lir::StoreSlot(5),
+                Lir::LoadSlotAddress(7), Lir::StoreSlot(6), Lir::LoadSlotAddress(8), Lir::StoreSlot(9),
                 Lir::LoadSlotToArg { slot: 1, index: 0 }, Lir::LoadSlotToArg { slot: 3, index: 1 },
-                Lir::LoadSlotToArg { slot: 5, index: 2 }, Lir::LoadSlotToArg { slot: 6, index: 3 },
-                Lir::StoreSlotToStackArg { slot: 4, index: 0 }, runtime.call("nyar_gc_v0_storage_read"),
-                Lir::ZeroExtend32, Lir::JumpIfZero(2), Lir::Jump(3), Lir::Label(2), Lir::LoadSlot(7), Lir::Return,
+                Lir::LoadSlotToArg { slot: 4, index: 2 }, Lir::LoadSlotToArg { slot: 5, index: 3 },
+                Lir::StoreSlotToStackArg { slot: 6, index: 0 }, Lir::StoreSlotToStackArg { slot: 9, index: 1 },
+                runtime.call("nyar_gc_v0_borrow_plain_storage_view"),
+                Lir::ZeroExtend32, Lir::JumpIfZero(2), Lir::Jump(3), Lir::Label(2),
+                Lir::LoadSlot(8), Lir::JumpIfZero(3), Lir::LoadSlot(7), Lir::LoadMemoryAtRax { width: 1, signed: false }, Lir::Return,
                 Lir::Label(3), Lir::LoadI64(-1), Lir::Return,
             ]);
             guest.push(X64ProgramFunction { name: "fixture_copy_text".into(), slot_count: 16, instructions: bulk_copy });
@@ -4773,7 +4805,7 @@ for (const text of ['中🌱', 'ab\0', 'x🌱', '']) {
     assert.equal(copyText(text), oracle.length >= 3 ? BigInt(oracle[1]) : -1n);
     assert.equal(heapCounter(true), 0n);
 }
-console.log('sealed host subrange copied once into independent storage, checked with Node Buffer');
+console.log('sealed host subrange copied once and read directly from final storage, checked with Node Buffer');
 assert.equal(run(9223372036854775806n, true, true, 9223372036854775805n, true), 9223372036854775805n);
 assert.ok(heapCounter(false) > 1024n);
 console.log('managed single image: 1024 successful calls; zero live backing after each call');

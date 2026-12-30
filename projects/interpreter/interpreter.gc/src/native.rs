@@ -775,9 +775,10 @@ impl NativeHeap {
         Ok((base.wrapping_add(backing.prefix.bytes + range.start), range.len()))
     }
 
-    /// Copies a verified subrange directly into new, independent byte storage.
-    /// Neither backing address is exposed. The destination cannot already
-    /// have a range, and a failure leaves it unchanged. This does not collect.
+    /// Copies a verified subrange into independent, writable storage of fixed extent.
+    /// The destination can issue a direct borrow without allocating a second view.
+    /// The destination cannot already have a range. Failure leaves it unchanged.
+    /// This does not collect.
     pub fn copy_byte_window_to_storage(&mut self, holder: usize, source: usize, range: Range<usize>) -> Result<(), NativeHeapError> {
         let (_, visible) = self.byte_window(source)?;
         if range.start > range.end || range.end > visible.len() {
@@ -800,7 +801,11 @@ impl NativeHeap {
             if count < WORD { bytes &= usize::MAX >> ((WORD - count) * 8); }
             backing.storage[backing.start + index].set(bytes.to_le());
         }
-        self.windows.get_mut(&slot).expect("new storage owner").elements.end = range.len();
+        let destination = self.windows.get_mut(&slot).expect("new storage owner");
+        destination.elements.end = range.len();
+        // Finish the transition before making the holder available to the caller.
+        // Fixed views cannot append, truncate or replace this backing.
+        destination.access = WindowAccess::StorageWrite;
         Ok(())
     }
 

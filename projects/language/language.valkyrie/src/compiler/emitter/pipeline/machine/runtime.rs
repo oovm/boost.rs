@@ -14,13 +14,13 @@ pub(super) fn link(
     ctx: &LaneContext,
     names: &mut BTreeMap<ItemInstanceId, String>,
 ) -> Result<Vec<X64ProgramFunction>, String> {
-    link_except_window_reads(ctx, names, &super::byte_window::VerifiedReads::new())
+    link_except_window_operations(ctx, names, &super::byte_window::VerifiedWindowOperations::new())
 }
 
-pub(super) fn link_except_window_reads(
+pub(super) fn link_except_window_operations(
     ctx: &LaneContext,
     names: &mut BTreeMap<ItemInstanceId, String>,
-    reads: &super::byte_window::VerifiedReads,
+    reads: &super::byte_window::VerifiedWindowOperations,
 ) -> Result<Vec<X64ProgramFunction>, String> {
     let mut functions = Vec::new();
     let mut shared = None;
