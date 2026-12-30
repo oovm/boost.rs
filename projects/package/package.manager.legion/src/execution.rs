@@ -123,6 +123,15 @@ fn verdict_to_freshness(verdict: LegionResult<ManifestVerdict>) -> Freshness {
 /// 可达到 `fully-verified`；不提供时最高只能达到 `artifact-self-consistent`。
 #[must_use]
 pub fn check_artifact_fresh(output_dir: &Path, expected_target: &str, project_dir: Option<&Path>) -> Freshness {
+    check_artifact_fresh_for_delivery(output_dir, expected_target, project_dir, None)
+}
+
+/// Check freshness against both current project inputs and the explicitly selected runtime.
+#[must_use]
+pub fn check_artifact_fresh_for_delivery(
+    output_dir: &Path, expected_target: &str, project_dir: Option<&Path>,
+    managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+) -> Freshness {
     let manifest_path = output_dir.join(EXECUTION_MANIFEST_FILE);
     if !manifest_path.is_file() {
         return stale("missing run-contracts.txt".into());
@@ -157,8 +166,12 @@ pub fn check_artifact_fresh(output_dir: &Path, expected_target: &str, project_di
     if requested_host.is_some() && manifest.library_exports.is_empty() {
         return stale("manifest missing host extension exports".into());
     }
+    let expected_runtime = managed.map_or("", |delivery| delivery.runtime_sha256());
+    if manifest.compile_evidence.as_ref().map_or("", |evidence| evidence.win64_managed_runtime_sha256.as_str()) != expected_runtime {
+        return stale("manifest managed runtime differs from the requested delivery".into());
+    }
     let verdict = match project_dir {
-        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir),
+        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime),
         None => manifest.verify_against_output_dir(output_dir),
     };
     verdict_to_freshness(verdict)
@@ -169,6 +182,7 @@ fn verify_against_project(
     output_dir: &Path,
     target: ResolvedTarget,
     project_dir: &Path,
+    expected_runtime: &str,
 ) -> LegionResult<ManifestVerdict> {
     let workspace = WorkspaceResolver::discover_for_project(project_dir)
         .map_err(|error| crate::legion::LegionError::msg(format!("workspace discovery failed for `{}`: {error}", project_dir.display())))?;
@@ -182,7 +196,8 @@ fn verify_against_project(
         .build_plan(&request)
         .map_err(|error| crate::legion::LegionError::msg(format!("build plan failed for `{}`: {error}", project_dir.display())))?;
     let inputs = collect_execution_input_digests(&plan)?;
-    let expected = expected_resolver_compile_evidence(&plan)?;
+    let mut expected = expected_resolver_compile_evidence(&plan)?;
+    expected.win64_managed_runtime_sha256 = expected_runtime.to_owned();
     let plan_target = plan.project.build_target.target.to_string();
     let context = ManifestVerificationContext {
         expected_project: Some((plan.project.name.as_str(), plan_target.as_str(), plan.project.artifact_kind)),

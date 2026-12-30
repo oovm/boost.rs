@@ -70,6 +70,9 @@ pub struct LegionBuildPlan {
     /// Planner 原始计划（供 `compile()` 使用）。
     #[serde(skip)]
     pub inner: BuildPlan,
+    /// Explicit, non-serialized native delivery selection. The receipt records the verified archive digest.
+    #[serde(skip)]
+    pub win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
 }
 
 /// 解析工程并生成 plan；不进入 Compiler。
@@ -159,6 +162,7 @@ impl LegionBuildPlan {
             compile_arch_key,
             diagnostics,
             inner,
+            win64_managed_extension: None,
         }
     }
 

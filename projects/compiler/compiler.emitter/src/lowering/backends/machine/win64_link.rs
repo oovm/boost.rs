@@ -1,6 +1,6 @@
 //! Win64 delivery of the versioned in-image allocator and collector.
 
-use std::{fs, path::Path, process::Command};
+use std::{fmt, fs, path::{Path, PathBuf}, process::Command, sync::Arc};
 
 use data_binary_pe::pe::{parse_pe, read_delay_imports, read_exports, read_imports};
 use data_checksum::sha2::Sha256;
@@ -10,9 +10,16 @@ use crate::Result;
 use super::extension::{Win64ManagedExtensionObject, X64ExtensionProgramInput, X64LoweredExtension, assemble_win64_managed_extension_object};
 
 /// Immutable, digest-checked COFF archive for the nyar_gc_v0 runtime ABI.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Win64ManagedRuntimeArchive {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     sha256: [u8; 32],
+}
+
+impl fmt::Debug for Win64ManagedRuntimeArchive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Win64ManagedRuntimeArchive").field("sha256", &self.sha256).field("length", &self.bytes.len()).finish()
+    }
 }
 
 impl Win64ManagedRuntimeArchive {
@@ -24,7 +31,7 @@ impl Win64ManagedRuntimeArchive {
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != expected_sha256 {
             return Err("Win64 GC runtime archive does not match its selected SHA-256".into());
         }
-        Ok(Self { bytes, sha256: expected_sha256 })
+        Ok(Self { bytes: bytes.into(), sha256: expected_sha256 })
     }
 
     /// Archive identity for artifact provenance and cache keys.
@@ -39,6 +46,44 @@ pub struct Win64ManagedExtensionTools<'a> {
     pub librarian: &'a Path,
     /// Absolute path to the selected Windows SDK x64 Kernel32 import library.
     pub kernel32: &'a Path,
+}
+
+/// Frozen managed Node delivery. Tool selection belongs to the caller;
+/// target preparation neither discovers a runtime nor falls back to another ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win64ManagedExtensionDelivery {
+    runtime: Win64ManagedRuntimeArchive,
+    linker: PathBuf,
+    librarian: PathBuf,
+    kernel32: PathBuf,
+    runtime_sha256: String,
+}
+
+impl Win64ManagedExtensionDelivery {
+    /// Bind the checked runtime and explicit Win64 tools before target preparation.
+    pub fn new(runtime: Win64ManagedRuntimeArchive, tools: Win64ManagedExtensionTools<'_>) -> Result<Self> {
+        for path in [tools.linker, tools.librarian, tools.kernel32] {
+            if !path.is_absolute() || !path.is_file() {
+                return Err(format!("Win64 managed delivery requires an existing absolute tool or SDK path: {}", path.display()));
+            }
+        }
+        let runtime_sha256 = runtime.sha256().iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Self {
+            runtime, runtime_sha256,
+            linker: tools.linker.to_owned(), librarian: tools.librarian.to_owned(), kernel32: tools.kernel32.to_owned(),
+        })
+    }
+
+    /// Identity of the selected versioned runtime archive, for delivery evidence.
+    pub fn runtime_sha256(&self) -> &str { &self.runtime_sha256 }
+
+    /// Link into a private scratch folder. Only the verified image is returned.
+    pub fn assemble(&self, input: &X64ExtensionProgramInput) -> Result<X64LoweredExtension> {
+        let scratch = boost_fs::temp::create_folder().map_err(|e| format!("create managed link scratch: {e}"))?;
+        assemble_win64_managed_extension_image(input, &self.runtime, Win64ManagedExtensionTools {
+            linker: &self.linker, librarian: &self.librarian, kernel32: &self.kernel32,
+        }, &scratch.path().join("link"))
+    }
 }
 
 /// Link the versioned GC into one Node extension and check the resulting image.
@@ -71,7 +116,7 @@ pub fn assemble_win64_managed_extension_image(
     fs::create_dir(work).map_err(|e| format!("create link directory {}: {e}", work.display()))?;
     let write = |name, data| fs::write(work.join(name), data).map_err(|e| format!("write {name}: {e}"));
     write("guest.obj", object.object.as_slice())?;
-    write("nyar-gc-v0.lib", runtime.bytes.as_slice())?;
+    write("nyar-gc-v0.lib", runtime.bytes.as_ref())?;
     write("node.def", node_def.as_bytes())?;
 
     run(tools.librarian, work, &["/nologo", "/machine:x64", "/def:node.def", "/out:node.lib"], None)?;

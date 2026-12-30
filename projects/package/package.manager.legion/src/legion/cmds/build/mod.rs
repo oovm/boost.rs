@@ -11,6 +11,7 @@ use crate::legion::{
     },
 };
 use compiler_emitter::DriverRunContract;
+use compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery;
 use compiler_target::{ArtifactContract, ArtifactSet};
 use compiler_types::compiler_input::CompilerSourceInput;
 use language_valkyrie::compiler::emitter::pipeline::{CompilerBuildContext, compile_source_groups_to_artifacts};
@@ -246,6 +247,12 @@ mod cpython_module_collision_tests {
 
 /// 编译给定 `BuildPlan`，返回驱动编译报告。
 pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_emitter::DriverCompileReport> {
+    compile_plan_with_delivery(plan, verbose, None)
+}
+
+pub(crate) fn compile_plan_with_delivery(
+    plan: &BuildPlan, verbose: bool, managed: Option<&Win64ManagedExtensionDelivery>,
+) -> LegionResult<compiler_emitter::DriverCompileReport> {
     if plan.project.source_files.is_empty() {
         return Err(LegionError::msg(report!("没有找到任何源码文件")));
     }
@@ -262,7 +269,7 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         .map(|group| group.manifest_dir.join("legion.von"))
         .chain(std::iter::once(plan.project.manifest_path.clone()))
         .collect::<Vec<_>>();
-    let ir_hash = compute_artifact_hash(
+    let source_hash = compute_artifact_hash(
         &plan.project.source_files,
         &manifest_files,
         &canonical_triple,
@@ -271,6 +278,10 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
         Some(&crate::legion::workspace::planner::provider_set_digest(&plan.project.selected_host_providers)),
     )
     .map_err(|error| report!("{error}"))?;
+    let ir_hash = match managed {
+        Some(delivery) => compiler_types::combined_content_hash(&[&source_hash, "nyar_gc_v0", delivery.runtime_sha256()]),
+        None => source_hash,
+    };
 
     // 模板展开只按目标真实架构分支；Node / WASI 的宿主差异由 `[when]` 条件表达，
     // 不再用伪架构键折叠。
@@ -320,11 +331,12 @@ pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_em
     let gated_out_host_providers = crate::legion::workspace::planner::compiler_gated_out_host_providers(&plan.project.gated_out_host_providers);
     // 编译计划只消费解析服务冻结的 `ResolvedTarget`：平台与合同一起进入，
     // 不在这里重新拼装或降级成单一四元组。
-    let build_context = CompilerBuildContext::new(arch, plan.project.resolved.clone(), wasm_package_kind)
+    let mut build_context = CompilerBuildContext::new(arch, plan.project.resolved.clone(), wasm_package_kind)
         .with_artifact_purpose(artifact_purpose)
         .with_test_entries(plan.project.test_entries.clone())
         .with_selected_host_providers(host_bindings)
         .with_gated_out_host_providers(gated_out_host_providers);
+    build_context.win64_managed_extension = managed.cloned();
     // 产物事务：并发序列化 → 全部产物、sidecar、evidence 与运行合同写入暂存目录
     // → 提交前完整性验证 → 受管理 generation 原子提交（可回滚）。消费者只会看到
     // 完整提交的一代；本代消失的旧受管理制品随提交退出，非受管理的用户文件不动。

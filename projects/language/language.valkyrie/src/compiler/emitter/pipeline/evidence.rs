@@ -38,6 +38,9 @@ pub struct CompilerCompileEvidence {
     /// 独立生成源码的 producer / 源码摘要；无生成输入时为空串。
     #[serde(default)]
     pub generated_source_hash: String,
+    /// Identity of the in-image GC archive, empty in deliveries without it.
+    #[serde(default)]
+    pub win64_managed_runtime_sha256: String,
 }
 
 impl CompilerCompileEvidence {
@@ -70,6 +73,7 @@ impl CompilerCompileEvidence {
             host_provider_binding_hash: host_provider_binding_hash(host_bindings),
             host_provider_bindings: host_provider_binding_evidence(host_bindings),
             generated_source_hash: generated_source_hash(generated),
+            win64_managed_runtime_sha256: String::new(),
         }
     }
 }

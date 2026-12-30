@@ -10,7 +10,7 @@ use compiler_target::TargetBackendFamily;
 use std::path::Path;
 
 use crate::compiler::{
-    emitter::assembly::{assemble_fragment, build_output_surface_counts, plan_artifacts_from_compiled_program},
+    emitter::assembly::{assemble_fragment_with_delivery, build_output_surface_counts, plan_artifacts_from_compiled_program},
     hir::lowering::{CompilerSourceGroup, CompilerSourceInput, ValkyrieCompiler},
 };
 
@@ -53,6 +53,7 @@ pub struct CompilerBuildBundle {
     artifact_purpose: compiler_target::ArtifactPurpose,
     wasm_package_kind: compiler_emitter::emitter_backend_wasi::WasmPackageKind,
     resolved: compiler_target::ResolvedTarget,
+    win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
     test_entry_names: Vec<String>,
 }
 
@@ -71,6 +72,13 @@ pub fn compile_source_groups_to_backend_bundle(
     groups: &[CompilerSourceGroup],
     context: &CompilerBuildContext,
 ) -> PipelineResult<CompilerBuildBundle> {
+    use compiler_emitter::emitter_backend_machine::X64Platform;
+    if context.win64_managed_extension.is_some() && (context.artifact_purpose != compiler_target::ArtifactPurpose::HostExtension
+        || context.resolved.contract != compiler_target::ArtifactContract::NodeApi
+        || !X64Platform::from_canonical(context.resolved.platform).is_ok_and(X64Platform::is_windows))
+    {
+        return Err(PipelineError::msg("selected managed runtime requires a Win64 Node-API extension"));
+    }
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
     // 都属于本单元，失败路径由调用方一次性取出渲染，不带上一单元的残留。
     crate::compiler::diagnostics::pending::clear_pending_diagnostics();
@@ -90,6 +98,7 @@ pub fn compile_source_groups_to_backend_bundle(
         artifact_purpose: context.artifact_purpose,
         wasm_package_kind: context.wasm_package_kind,
         resolved: context.resolved.clone(),
+        win64_managed_extension: context.win64_managed_extension.clone(),
         test_entry_names: context.test_entry_names.clone(),
     };
     validate_artifact_surface(&bundle)?;
@@ -110,13 +119,16 @@ pub fn compile_source_groups_to_artifacts(
 ) -> PipelineResult<CompilerArtifactReport> {
     let groups = crate::compiler::hir::lowering::compose_source_input_groups(input)?;
     let bundle = compile_source_groups_to_backend_bundle(compiler, &groups, context)?;
-    let evidence = CompilerCompileEvidence::from_success_with_generated(
+    let mut evidence = CompilerCompileEvidence::from_success_with_generated(
         &groups,
         &input.generated,
         &context.arch,
         &bundle.compiled_program,
         &context.selected_host_providers,
     );
+    if let Some(delivery) = &bundle.win64_managed_extension {
+        evidence.win64_managed_runtime_sha256 = delivery.runtime_sha256().to_owned();
+    }
     let driver = compiler_emitter::compile_frontend_bundle_with_bundled_backends(
         &bundle,
         output_dir,
@@ -178,7 +190,8 @@ impl FrontendBuildBundle for CompilerBuildBundle {
         &self,
         partition_index: usize,
     ) -> std::result::Result<compiler_emitter::AssembledFragment<'_>, compiler_emitter::EmitterError> {
-        assemble_fragment(&self.compiled_program, &self.artifact_plan, partition_index).map_err(|error| error.to_string())
+        assemble_fragment_with_delivery(&self.compiled_program, &self.artifact_plan, partition_index, self.win64_managed_extension.as_ref())
+            .map_err(|error| error.to_string())
     }
 
     fn target_host_flavor(&self) -> Option<String> {

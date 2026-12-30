@@ -85,6 +85,9 @@ pub struct CompileEvidenceDigest {
     /// 独立生成源码摘要；无生成输入时为空串。
     #[serde(default)]
     pub generated_source_hash: String,
+    /// Verified in-image runtime identity for managed Win64 Node delivery, otherwise empty.
+    #[serde(default)]
+    pub win64_managed_runtime_sha256: String,
 }
 
 impl From<&language_valkyrie::compiler::emitter::pipeline::CompilerCompileEvidence> for CompileEvidenceDigest {
@@ -94,6 +97,7 @@ impl From<&language_valkyrie::compiler::emitter::pipeline::CompilerCompileEviden
             canonical_surface_hash: evidence.canonical_surface_hash.clone(),
             host_provider_binding_hash: evidence.host_provider_binding_hash.clone(),
             generated_source_hash: evidence.generated_source_hash.clone(),
+            win64_managed_runtime_sha256: evidence.win64_managed_runtime_sha256.clone(),
         }
     }
 }
@@ -441,6 +445,9 @@ impl ExecutionManifest {
             return Ok(ManifestVerdict::Stale("manifest missing compile_evidence".into()));
         };
         if let Some(expected) = context.expected_evidence {
+            if stored.win64_managed_runtime_sha256 != expected.win64_managed_runtime_sha256 {
+                return Ok(ManifestVerdict::Stale("manifest managed runtime differs from the requested delivery".into()));
+            }
             if stored.semantic_closure_hash != expected.semantic_closure_hash
                 || stored.host_provider_binding_hash != expected.host_provider_binding_hash
                 || stored.generated_source_hash != expected.generated_source_hash
@@ -528,6 +535,7 @@ pub fn expected_resolver_compile_evidence_from_groups(
         canonical_surface_hash: String::new(),
         host_provider_binding_hash: language_valkyrie::compiler::emitter::pipeline::host_provider_binding_hash_for_bindings(host_bindings),
         generated_source_hash: String::new(),
+        win64_managed_runtime_sha256: String::new(),
     }
 }
 

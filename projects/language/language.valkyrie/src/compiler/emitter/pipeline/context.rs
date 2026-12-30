@@ -4,6 +4,7 @@
 //! 这些字段是后续 adaptor 链接与表示规划的前置事实，不能留在源码行扫描里。
 
 use compiler_emitter::emitter_backend_wasi::WasmPackageKind;
+use compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery;
 use compiler_target::{ArtifactPurpose, ResolvedTarget};
 
 use crate::compiler::semantic::closure::DeclarationKey;
@@ -36,6 +37,8 @@ pub struct CompilerBuildContext {
     pub artifact_purpose: ArtifactPurpose,
     /// Wasm 产物形态（模块或组件）；仅 Wasm lane 的容器事实。
     pub wasm_package_kind: WasmPackageKind,
+    /// Explicit runtime selection for managed Win64 Node extensions.
+    pub win64_managed_extension: Option<Win64ManagedExtensionDelivery>,
     /// 装配层已按 target/profile 过滤的 host provider 选择结果。
     pub selected_host_providers: Vec<CompilerHostProviderBinding>,
     /// 因 `[gate(feature = "...")]` 未启用而被排除的 host provider（诊断事实）。
@@ -72,6 +75,7 @@ impl CompilerBuildContext {
             resolved,
             artifact_purpose: ArtifactPurpose::Application,
             wasm_package_kind,
+            win64_managed_extension: None,
             selected_host_providers: Vec::new(),
             gated_out_host_providers: Vec::new(),
             test_entry_names: Vec::new(),

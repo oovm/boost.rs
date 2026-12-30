@@ -348,6 +348,7 @@ name = "compiler-emitter"
 version = "0.1.0"
 dependencies = [
  "boost-collection",
+ "boost-fs",
  "boost-math",
  "compiler-planning",
  "compiler-target",

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use compiler_emitter::{
     Result,
     emitter_backend_machine::{
-        HostMethod, HostModule, HostParameterKind, HostValueKind, LayoutPolicy, MachineHostExport, MachineTextCarrier, ArrayObjectLayout, X64ExtensionProgramInput,
+        HostMethod, HostModule, HostParameterKind, HostValueKind, LayoutPolicy, MachineHostExport, MachineTextCarrier, NativeRuntimeLink, ArrayObjectLayout, X64ExtensionProgramInput,
         X64Platform, X64ProductTarget, is_c_identifier, resolve_physical_layouts, sanitize_symbol,
     },
 };
@@ -240,7 +240,7 @@ pub(crate) fn frozen_python_module_name(target: &X64ProductTarget, host: HostMod
 }
 
 /// 冻结导出面 → 目标私有宿主扩展输入（不编组宿主包装体、不编码、不写容器）。
-pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget) -> Result<X64ExtensionProgramInput> {
+pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget, managed: bool) -> Result<X64ExtensionProgramInput> {
     let product = X64ProductTarget::from_resolved(resolved).map_err(|error| format!("宿主扩展目标不合法：{error}"))?;
     let (platform, host) = match &product {
         X64ProductTarget::Extension { platform, module, .. } => (*platform, *module),
@@ -270,6 +270,16 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
         return Err(format!("宿主扩展 `{}` 的导出面为空：宿主扩展必须至少公开一个已冻结的导出函数", product.name()));
     }
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
+    if managed {
+        for method in &methods {
+            if method.uses_text_carrier() {
+                return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name));
+            }
+            if method.returns == HostValueKind::Int64Array || method.parameters.contains(&HostParameterKind::Int64Array) {
+                return Err(format!("managed Node-API export '{}' needs a verified guest array boundary binding", method.name));
+            }
+        }
+    }
 
     // 符号名：导出函数取最终导出表里公开名规约的符号，内部闭包函数取实例身份名。
     let mut names = extension_symbol_names(ctx, reachable, &exports)?;
@@ -280,7 +290,8 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
     let mut functions = super::runtime::link(ctx, &mut names)?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
-        functions.push(lowerer::lower_function(ctx, instance, reachable, &names, platform, &layouts)?);
+        functions.push(lowerer::lower_function_with_runtime(ctx, instance, reachable, &names, platform, &layouts,
+            managed.then_some(NativeRuntimeLink::InImage))?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -390,7 +401,7 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
         None
     };
 
-    Ok(X64ExtensionProgramInput::new(
+    let input = X64ExtensionProgramInput::new(
         platform,
         host,
         host_library,
@@ -402,7 +413,8 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
         artifact_extension,
         text_carrier,
         int64_array,
-    ))
+    );
+    if managed { input.with_managed_runtime() } else { Ok(input) }
 }
 
 #[cfg(test)]

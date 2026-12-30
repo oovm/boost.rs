@@ -21,6 +21,7 @@ data-binary-odin = { workspace = true }
 data-binary-pe = { workspace = true }
 data-binary-wasm = { workspace = true }
 boost-collection = { workspace = true }
+boost-fs = { workspace = true }
 boost-math = { workspace = true }
 compiler-planning = { workspace = true }
 compiler-target = { workspace = true }

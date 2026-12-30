@@ -23,7 +23,7 @@ pub use crate::lowering::backends::machine::{
     compile_shared_container, encode_x64_program, encode_x64_program_with_data, encode_x64_program_with_dependencies,
     encode_x64_program_with_imports, is_c_identifier, assemble_x64_program_image, assemble_x64_library_image, assemble_x64_extension_image,
     Win64ManagedExtensionObject, assemble_win64_managed_extension_object,
-    Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image,
+    Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image,
     node_addon_registration, node_method_wrapper,
     node_module_data, python_method_wrapper, python_module_data, python_module_exec, python_module_registration, reset_text_arena,
 };

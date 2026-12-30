@@ -3875,7 +3875,7 @@ pub(crate) fn lower_function(
 
 // A resolved product must opt in as a whole. A native or host wrapper calling
 // these functions passes its domain and failure context before visible arguments.
-fn lower_function_with_runtime(
+pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {

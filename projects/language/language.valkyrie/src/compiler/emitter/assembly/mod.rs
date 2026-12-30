@@ -3,6 +3,7 @@
 //! 分区选择不重新生产语义事实；Valkyrie 通过语言 × 目标适配器准备目标输入，
 //! 编排层只核对分区身份，不要求任何公共 MIR 作为成功载荷。
 use compiler_emitter::{AdaptedFragmentInput, AssembledFragment, LoweredBackendInput, TargetInputRequest};
+use compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery;
 use compiler_planning::{ArtifactPartition, ArtifactPartitionPlan, PlanningError};
 use compiler_target::{CanonicalTarget, Identifier, projection_policy_for_target_profile};
 
@@ -117,6 +118,7 @@ struct ValkyrieTargetAdapter<'a> {
     partition: ArtifactPartition,
     compiled_program: &'a CompiledValkyrieProgram,
     roots: Vec<compiler_types::ItemInstanceId>,
+    win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
 }
 
 impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
@@ -158,8 +160,11 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
             if request.artifact_purpose == compiler_target::ArtifactPurpose::HostExtension {
                 let product = compiler_emitter::emitter_backend_machine::X64ProductTarget::from_resolved(&request.resolved)
                     .map_err(|error| format!("宿主扩展目标不合法：{error}"))?;
-                let extension_input = machine::extension::build_extension_input(&ctx, &request.resolved)?;
-                let lowered = compiler_emitter::emitter_backend_machine::assemble_x64_extension_image(&extension_input)?;
+                let extension_input = machine::extension::build_extension_input(&ctx, &request.resolved, self.win64_managed_extension.is_some())?;
+                let lowered = match self.win64_managed_extension {
+                    Some(delivery) => delivery.assemble(&extension_input)?,
+                    None => compiler_emitter::emitter_backend_machine::assemble_x64_extension_image(&extension_input)?,
+                };
                 return Ok(LoweredBackendInput::machine(compiler_emitter::emitter_backend_machine::MachineImageBackendInput {
                     executable: lowered.executable,
                     output_dir: request.output_dir.to_path_buf(),
@@ -313,6 +318,15 @@ pub fn assemble_fragment<'a>(
     plan: &ArtifactPartitionPlan,
     partition_index: usize,
 ) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
+    assemble_fragment_with_delivery(compiled_program, plan, partition_index, None)
+}
+
+pub(crate) fn assemble_fragment_with_delivery<'a>(
+    compiled_program: &'a CompiledValkyrieProgram,
+    plan: &ArtifactPartitionPlan,
+    partition_index: usize,
+    win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
+) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
     if plan.module_name.to_string() != compiled_program.mir_program().linked.module_name {
         return Err(AssemblyError::Identity(format!("前端计划与分区计划不匹配")));
     }
@@ -348,6 +362,6 @@ pub fn assemble_fragment<'a>(
     // 预先取好传给语言适配器。
     Ok(AssembledFragment {
         partition: partition.clone(),
-        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots }),
+        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, win64_managed_extension }),
     })
 }
