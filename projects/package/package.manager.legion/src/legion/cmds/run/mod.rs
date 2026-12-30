@@ -518,9 +518,15 @@ fn read_compile_evidence_digest(output_dir: &Path) -> LegionResult<Option<Compil
 
 #[doc(hidden)]
 pub fn expected_resolver_compile_evidence(plan: &BuildPlan) -> LegionResult<CompileEvidenceDigest> {
+    expected_resolver_compile_evidence_for_delivery(plan, &[])
+}
+
+pub(crate) fn expected_resolver_compile_evidence_for_delivery(
+    plan: &BuildPlan, private_delivery_callables: &[compiler_types::DeclarationKey],
+) -> LegionResult<CompileEvidenceDigest> {
     let groups = compile_source_snapshot(&plan.project.semantic_source_groups)?;
     let host_bindings = crate::legion::workspace::planner::compiler_host_provider_bindings(&plan.project.selected_host_providers)?;
-    Ok(expected_resolver_compile_evidence_from_groups(&groups, &host_bindings, compile_arch(plan)))
+    Ok(expected_compile_evidence_from_groups(&groups, &host_bindings, private_delivery_callables, compile_arch(plan)))
 }
 
 /// 与 build 阶段共用同一架构键，保证 compile evidence 可比较。
@@ -530,8 +536,19 @@ pub fn expected_resolver_compile_evidence_from_groups(
     host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> CompileEvidenceDigest {
+    expected_compile_evidence_from_groups(groups, host_bindings, &[], arch)
+}
+
+fn expected_compile_evidence_from_groups(
+    groups: &[compiler_types::compiler_input::CompilerSourceGroup],
+    host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    private_delivery_callables: &[compiler_types::DeclarationKey],
+    arch: &str,
+) -> CompileEvidenceDigest {
     CompileEvidenceDigest {
-        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_bindings(groups, host_bindings, arch),
+        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_delivery(
+            groups, host_bindings, private_delivery_callables, arch,
+        ),
         canonical_surface_hash: String::new(),
         host_provider_binding_hash: language_valkyrie::compiler::emitter::pipeline::host_provider_binding_hash_for_bindings(host_bindings),
         generated_source_hash: String::new(),

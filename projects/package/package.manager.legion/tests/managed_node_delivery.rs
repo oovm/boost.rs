@@ -5,9 +5,10 @@
 use std::{fs, path::PathBuf, process::Command};
 
 use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
+use compiler_types::{DeclarationKey, DeclarationKind};
 use data_checksum::sha2::Sha256;
 use package_manager_legion::{
-    execution::{check_artifact_fresh, check_artifact_fresh_for_delivery},
+    execution::{check_artifact_fresh, check_artifact_fresh_for_delivery, check_artifact_fresh_for_delivery_with_private_callables, read_manifest},
     legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target},
 };
 
@@ -146,4 +147,82 @@ using std.primitive;
     let wrong_target = build(root, &root.join("native"), "native");
     assert!(!wrong_target.success && wrong_target.artifacts.is_empty());
     assert!(wrong_target.diagnostics.iter().any(|d| d.message().contains("requires a Win64 Node-API extension")), "{:?}", wrong_target.diagnostics);
+
+    // These roots are not called by guest code or added to the export surface.
+    let source_dir = root.join("source");
+    let dependency = "namespace application;\nusing std.primitive;\nprivate micro dependency() -> i64 { return 113_i64 }";
+    fs::write(source_dir.join("main.v"), r#"namespace application;
+using std.primitive;
+[export] micro probe(seed: i64) -> i64 { return seed }
+"#).unwrap();
+    fs::write(source_dir.join("adapters.v"), r#"namespace application;
+using std.primitive;
+private micro selected() -> i64 { return dependency() }
+private micro alternative() -> i64 { return dependency() }
+private micro unsupported(value: ◇u8) -> ◇u8 { return value }
+"#).unwrap();
+    fs::write(source_dir.join("dependency.v"), dependency).unwrap();
+    let key = DeclarationKey {
+        dependency_key: "application".into(), source_path: "source/adapters.v".into(), namespace: vec!["application".into()],
+        kind: DeclarationKind::Micro, owner: None, name: "selected".into(), member_selector: None,
+    };
+    let alternative = DeclarationKey { name: "alternative".into(), ..key.clone() };
+    let missing = DeclarationKey { name: "missing".into(), ..key.clone() };
+    let build_with_root = |output_dir: &std::path::Path, key: &DeclarationKey| {
+        let mut planned = plan(PlanRequest { project_dir: root.to_owned(), output_dir: Some(output_dir.to_owned()),
+            resolved: resolve_platform_target("node").unwrap() }).unwrap();
+        planned.win64_managed_extension = Some(delivery.clone());
+        planned.private_delivery_callables.push(key.clone());
+        compile(&planned, CompileOptions::default()).unwrap()
+    };
+    let output = root.join("private-root");
+    let built = build_with_root(&output, &key);
+    assert!(built.success, "{:?}", built.diagnostics);
+    let evidence = built.evidence.unwrap();
+    let public_output = root.join("public-only");
+    let public = build(root, &public_output, "node");
+    assert!(public.success, "{:?}", public.diagnostics);
+    let public = public.evidence.unwrap();
+    assert_ne!(evidence.semantic_closure_hash, public.semantic_closure_hash);
+    assert_eq!(read_manifest(&public_output).unwrap().library_exports, read_manifest(&output).unwrap().library_exports);
+    let artifact = built.artifacts.iter().find(|file| file.ends_with(".node")).unwrap();
+    let status = Command::new("node").args(["-e", r#"
+        const assert = require('node:assert/strict');
+        const addon = require(process.argv[1]);
+        assert.deepEqual(Object.keys(addon), ['probe']);
+        assert.equal(addon.probe(-17n), -17n);
+    "#, artifact]).status().unwrap();
+    assert!(status.success());
+    assert_eq!(read_manifest(&output).unwrap().library_exports.len(), 1);
+
+    let fresh = |project, key: &DeclarationKey| check_artifact_fresh_for_delivery_with_private_callables(
+        &output, "node", project, Some(&delivery), std::slice::from_ref(key),
+    );
+    assert_eq!(fresh(None, &key).level, "stale");
+    assert!(!check_artifact_fresh_for_delivery(&output, "node", None, Some(&delivery)).fresh);
+    if package_manager_legion::execution::compiler_build_identity() != "unknown" {
+        let current = fresh(Some(root), &key);
+        assert!(current.fresh, "{current:?}");
+        for other in [&alternative, &missing] {
+            let stale = fresh(Some(root), other);
+            assert!(!stale.fresh && stale.reason.unwrap().contains("resolver evidence"));
+        }
+        let unselected = check_artifact_fresh_for_delivery(&output, "node", Some(root), Some(&delivery));
+        assert!(!unselected.fresh && unselected.reason.unwrap().contains("resolver evidence"));
+        fs::write(source_dir.join("dependency.v"), dependency.replace("113_i64", "114_i64")).unwrap();
+        let stale = fresh(Some(root), &key);
+        assert!(!stale.fresh && stale.reason.unwrap().contains("input digests"));
+        let changed = build_with_root(&root.join("changed-dependency"), &key);
+        assert!(changed.success, "{:?}", changed.diagnostics);
+        assert_ne!(changed.evidence.unwrap().semantic_closure_hash, evidence.semantic_closure_hash);
+    }
+    for (name, selected, reason) in [
+        ("missing-root", missing, "absent from the source inventory"),
+        ("exported-root", DeclarationKey { source_path: "source/main.v".into(), name: "probe".into(), ..key.clone() }, "cannot be a guest export"),
+        ("unsupported-root", DeclarationKey { name: "unsupported".into(), ..key }, "managed Win64 representation is not established"),
+    ] {
+        let refused = build_with_root(&root.join(name), &selected);
+        assert!(!refused.success && refused.artifacts.is_empty());
+        assert!(refused.diagnostics.iter().any(|d| d.message().contains(reason)), "{:?}", refused.diagnostics);
+    }
 }

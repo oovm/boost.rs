@@ -549,6 +549,9 @@ pub(crate) fn resolve_private_callables(
         let Some([function]) = matches.get(key).map(Vec::as_slice) else {
             return Err(reject("does not resolve to exactly one top-level declaration"));
         };
+        if !function.visibility.is_private() || crate::compiler::types::hir::parse_export_spec_from_annotations(&function.annotations).is_some() {
+            return Err(reject("must be private and cannot be a guest export"));
+        }
         if !function.generics.is_empty() || function.is_abstract || host_signature_is_open(&host_callable_signature(function, None)) {
             return Err(reject("must have a closed guest body"));
         }

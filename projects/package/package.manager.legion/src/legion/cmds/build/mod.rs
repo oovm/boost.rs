@@ -247,11 +247,12 @@ mod cpython_module_collision_tests {
 
 /// 编译给定 `BuildPlan`，返回驱动编译报告。
 pub fn compile_plan(plan: &BuildPlan, verbose: bool) -> LegionResult<compiler_emitter::DriverCompileReport> {
-    compile_plan_with_delivery(plan, verbose, None)
+    compile_plan_with_delivery(plan, verbose, None, &[])
 }
 
 pub(crate) fn compile_plan_with_delivery(
     plan: &BuildPlan, verbose: bool, managed: Option<&Win64ManagedExtensionDelivery>,
+    private_delivery_callables: &[compiler_types::DeclarationKey],
 ) -> LegionResult<compiler_emitter::DriverCompileReport> {
     if plan.project.source_files.is_empty() {
         return Err(LegionError::msg(report!("没有找到任何源码文件")));
@@ -279,7 +280,13 @@ pub(crate) fn compile_plan_with_delivery(
     )
     .map_err(|error| report!("{error}"))?;
     let ir_hash = match managed {
-        Some(delivery) => compiler_types::combined_content_hash(&[&source_hash, "nyar_gc_v0", delivery.runtime_sha256()]),
+        Some(delivery) => {
+            let roots: std::collections::BTreeSet<_> = private_delivery_callables.iter().collect();
+            let roots: Vec<_> = roots.into_iter().map(compiler_types::DeclarationKey::encoded).collect();
+            let mut parts = vec![source_hash.as_str(), "nyar_gc_v0", delivery.runtime_sha256()];
+            parts.extend(roots.iter().map(String::as_str));
+            compiler_types::combined_content_hash(&parts)
+        }
         None => source_hash,
     };
 
@@ -337,6 +344,7 @@ pub(crate) fn compile_plan_with_delivery(
         .with_selected_host_providers(host_bindings)
         .with_gated_out_host_providers(gated_out_host_providers);
     build_context.win64_managed_extension = managed.cloned();
+    build_context.private_delivery_callables = private_delivery_callables.to_vec();
     // 产物事务：并发序列化 → 全部产物、sidecar、evidence 与运行合同写入暂存目录
     // → 提交前完整性验证 → 受管理 generation 原子提交（可回滚）。消费者只会看到
     // 完整提交的一代；本代消失的旧受管理制品随提交退出，非受管理的用户文件不动。

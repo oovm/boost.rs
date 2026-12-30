@@ -119,6 +119,7 @@ struct ValkyrieTargetAdapter<'a> {
     compiled_program: &'a CompiledValkyrieProgram,
     roots: Vec<compiler_types::ItemInstanceId>,
     win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
+    private_delivery_instances: &'a [compiler_types::ItemInstanceId],
 }
 
 impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
@@ -131,7 +132,9 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
             // 机器码 lane 直接消费语言 MIR：公共 IR 中间计划已删除。纵链两段式不变——
             // 语言侧产出目标私有输入，emitter 装配服务只做编码 + 容器 + 自检，
             // 不自行拼接机器码。
-            let ctx = lane::build_lane_context(self.compiled_program, &self.partition.fragment, &self.roots)
+            let ctx = lane::build_lane_context_with_private_callables(
+                self.compiled_program, &self.partition.fragment, &self.roots, self.private_delivery_instances,
+            )
                 .map_err(|error| format!("分区 `{}` 目标计划构建失败: {error}", self.partition.name))?;
             if request.artifact_purpose == compiler_target::ArtifactPurpose::Library {
                 // 普通共享库：导出面就是交付合同，没有进程入口，也不绑定宿主模块。
@@ -318,7 +321,7 @@ pub fn assemble_fragment<'a>(
     plan: &ArtifactPartitionPlan,
     partition_index: usize,
 ) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
-    assemble_fragment_with_delivery(compiled_program, plan, partition_index, None)
+    assemble_fragment_with_delivery(compiled_program, plan, partition_index, None, &[])
 }
 
 pub(crate) fn assemble_fragment_with_delivery<'a>(
@@ -326,6 +329,7 @@ pub(crate) fn assemble_fragment_with_delivery<'a>(
     plan: &ArtifactPartitionPlan,
     partition_index: usize,
     win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
+    private_delivery_instances: &'a [compiler_types::ItemInstanceId],
 ) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
     if plan.module_name.to_string() != compiled_program.mir_program().linked.module_name {
         return Err(AssemblyError::Identity(format!("前端计划与分区计划不匹配")));
@@ -362,6 +366,6 @@ pub(crate) fn assemble_fragment_with_delivery<'a>(
     // 预先取好传给语言适配器。
     Ok(AssembledFragment {
         partition: partition.clone(),
-        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, win64_managed_extension }),
+        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, win64_managed_extension, private_delivery_instances }),
     })
 }

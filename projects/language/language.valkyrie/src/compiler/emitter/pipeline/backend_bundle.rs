@@ -55,6 +55,7 @@ pub struct CompilerBuildBundle {
     wasm_package_kind: compiler_emitter::emitter_backend_wasi::WasmPackageKind,
     resolved: compiler_target::ResolvedTarget,
     win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+    private_delivery_instances: Vec<compiler_types::ItemInstanceId>,
     test_entry_names: Vec<String>,
 }
 
@@ -80,14 +81,17 @@ pub fn compile_source_groups_to_backend_bundle(
     {
         return Err(PipelineError::msg("selected managed runtime requires a Win64 Node-API extension"));
     }
+    if !context.private_delivery_callables.is_empty() && context.win64_managed_extension.is_none() {
+        return Err(PipelineError::msg("private delivery callables require a managed Win64 delivery"));
+    }
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
     // 都属于本单元，失败路径由调用方一次性取出渲染，不带上一单元的残留。
     crate::compiler::diagnostics::pending::clear_pending_diagnostics();
-    let (compiled_program, _, semantic_closure_hash) = compiler.compile_source_groups_with_private_callables(
+    let (compiled_program, private_delivery_instances, semantic_closure_hash) = compiler.compile_source_groups_with_private_callables(
         groups,
         &context.selected_host_providers,
         &context.gated_out_host_providers,
-        &[],
+        &context.private_delivery_callables,
         &context.arch,
     )?;
     // 产物化前的最终边界：任何阶段遗留在暂存汇中的 Error 级诊断都必须在产物落盘前收口，
@@ -102,6 +106,7 @@ pub fn compile_source_groups_to_backend_bundle(
         wasm_package_kind: context.wasm_package_kind,
         resolved: context.resolved.clone(),
         win64_managed_extension: context.win64_managed_extension.clone(),
+        private_delivery_instances,
         test_entry_names: context.test_entry_names.clone(),
     };
     validate_artifact_surface(&bundle)?;
@@ -192,7 +197,8 @@ impl FrontendBuildBundle for CompilerBuildBundle {
         &self,
         partition_index: usize,
     ) -> std::result::Result<compiler_emitter::AssembledFragment<'_>, compiler_emitter::EmitterError> {
-        assemble_fragment_with_delivery(&self.compiled_program, &self.artifact_plan, partition_index, self.win64_managed_extension.as_ref())
+        assemble_fragment_with_delivery(&self.compiled_program, &self.artifact_plan, partition_index,
+            self.win64_managed_extension.as_ref(), &self.private_delivery_instances)
             .map_err(|error| error.to_string())
     }
 

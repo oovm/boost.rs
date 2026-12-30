@@ -10,7 +10,7 @@ use crate::legion::{
         error::LegionResult,
         run::{
             ExecutionManifest, LibraryExportIndexEntry, ManifestVerdict, ManifestVerificationContext, ManifestVerificationLevel,
-            collect_execution_input_digests, expected_resolver_compile_evidence,
+            collect_execution_input_digests, expected_resolver_compile_evidence_for_delivery,
         },
     },
     ArtifactContract, ResolvedTarget, resolve_platform_target,
@@ -132,6 +132,21 @@ pub fn check_artifact_fresh_for_delivery(
     output_dir: &Path, expected_target: &str, project_dir: Option<&Path>,
     managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
 ) -> Freshness {
+    check_artifact_fresh_for_delivery_with_private_callables(output_dir, expected_target, project_dir, managed, &[])
+}
+
+/// Verify the artifact against the representation adapter's current private roots.
+/// Private roots require a project snapshot so that their identities and dependencies
+/// can be resolved again rather than read back from an untrusted artifact.
+#[must_use]
+pub fn check_artifact_fresh_for_delivery_with_private_callables(
+    output_dir: &Path, expected_target: &str, project_dir: Option<&Path>,
+    managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+    private_delivery_callables: &[compiler_types::DeclarationKey],
+) -> Freshness {
+    if !private_delivery_callables.is_empty() && (managed.is_none() || project_dir.is_none()) {
+        return stale("private delivery callables require a managed runtime and a project snapshot".into());
+    }
     let manifest_path = output_dir.join(EXECUTION_MANIFEST_FILE);
     if !manifest_path.is_file() {
         return stale("missing run-contracts.txt".into());
@@ -171,7 +186,7 @@ pub fn check_artifact_fresh_for_delivery(
         return stale("manifest managed runtime differs from the requested delivery".into());
     }
     let verdict = match project_dir {
-        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime),
+        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime, private_delivery_callables),
         None => manifest.verify_against_output_dir(output_dir),
     };
     verdict_to_freshness(verdict)
@@ -183,6 +198,7 @@ fn verify_against_project(
     target: ResolvedTarget,
     project_dir: &Path,
     expected_runtime: &str,
+    private_delivery_callables: &[compiler_types::DeclarationKey],
 ) -> LegionResult<ManifestVerdict> {
     let workspace = WorkspaceResolver::discover_for_project(project_dir)
         .map_err(|error| crate::legion::LegionError::msg(format!("workspace discovery failed for `{}`: {error}", project_dir.display())))?;
@@ -196,7 +212,7 @@ fn verify_against_project(
         .build_plan(&request)
         .map_err(|error| crate::legion::LegionError::msg(format!("build plan failed for `{}`: {error}", project_dir.display())))?;
     let inputs = collect_execution_input_digests(&plan)?;
-    let mut expected = expected_resolver_compile_evidence(&plan)?;
+    let mut expected = expected_resolver_compile_evidence_for_delivery(&plan, private_delivery_callables)?;
     expected.win64_managed_runtime_sha256 = expected_runtime.to_owned();
     let plan_target = plan.project.build_target.target.to_string();
     let context = ManifestVerificationContext {
