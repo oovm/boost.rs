@@ -476,7 +476,7 @@ pub fn ra3_system(world: &mut World) {
     if snapshot.is_held(RA3_KEY_DOWN) {
         cursor_y += delta;
     }
-    if snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite() {
+    if snapshot.pointer_moved && snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite() {
         cursor_x = snapshot.pointer_x;
         cursor_y = snapshot.pointer_y;
     }

@@ -190,9 +190,21 @@ fn held_direction_moves_cursor_by_exactly_one_logical_pixel_per_step() {
     let mut inputs =
         vec![(1, InputEventKind::Key { code: RA3_KEY_RIGHT, pressed: true }), (4, InputEventKind::Key { code: RA3_KEY_RIGHT, pressed: false })];
     inputs.push((5, InputEventKind::PointerMove { x: 3.0, y: 2.0 }));
-    let case = Ra3AdapterScenario::simulation("cursor-held", parsed, 5).with_inputs(inputs);
+    use sparkle_harness::{Expectation, ProbeValue, Tolerance};
+    let case = Ra3AdapterScenario::simulation("cursor-held", parsed, 5)
+        .with_inputs(inputs)
+        .with_expectations(vec![
+            Expectation::FieldAtStep { step: 1, field: "cursor_x".to_string(), expected: ProbeValue::Float(1.0), tolerance: Tolerance::exact() },
+            Expectation::FieldAtStep { step: 2, field: "cursor_x".to_string(), expected: ProbeValue::Float(2.0), tolerance: Tolerance::exact() },
+            Expectation::FieldAtStep { step: 3, field: "cursor_x".to_string(), expected: ProbeValue::Float(3.0), tolerance: Tolerance::exact() },
+            Expectation::FieldAtStep { step: 4, field: "cursor_x".to_string(), expected: ProbeValue::Float(3.0), tolerance: Tolerance::exact() },
+            Expectation::FieldAtStep { step: 5, field: "cursor_x".to_string(), expected: ProbeValue::Float(3.0), tolerance: Tolerance::exact() },
+            Expectation::FieldAtStep { step: 5, field: "cursor_y".to_string(), expected: ProbeValue::Float(2.0), tolerance: Tolerance::exact() },
+            Expectation::NoRuntimeFailure,
+        ]);
     let report = run_scenario(&case);
     assert!(report.status.is_success(), "{}", report.to_json());
+    assert_eq!(report.steps_committed, 5);
 }
 
 #[test]
