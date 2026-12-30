@@ -15,7 +15,8 @@ use compiler_emitter::{
     },
 };
 use compiler_target::{HostExportNameFact, HostExportNaming, ResolvedTarget};
-use compiler_types::ItemInstanceId;
+use compiler_types::{ItemInstanceId, StorageKind};
+use crate::compiler::valkyrie_mir::linked::CanonicalPrimitiveType;
 use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use super::super::lane::LaneContext;
@@ -239,8 +240,29 @@ pub(crate) fn frozen_python_module_name(target: &X64ProductTarget, host: HostMod
     })
 }
 
+fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId) -> Result<()> {
+    let function = ctx.function(&instance).ok_or("managed UTF-8 input constructor has no guest body")?;
+    let linked = ctx.linked();
+    let result_layout = ctx.layout_for_type(function.return_type).ok_or("managed UTF-8 input constructor result lacks a frozen layout")?;
+    let selected_layouts = linked.text_encoding_types.iter().filter_map(|(&ty, encoding)| {
+        (*encoding == CanonicalPrimitiveType::Utf8).then(|| ctx.layout_for_type(ty)).flatten()
+    }).collect::<std::collections::BTreeSet<_>>();
+    if ctx.lower_type(function.return_type)? != SemanticType::Utf8
+        || selected_layouts.len() != 1 || !selected_layouts.contains(&result_layout)
+        || !ctx.aggregate_layouts().layout(result_layout).is_some_and(|layout| layout.storage == StorageKind::Reference)
+    {
+        return Err("managed UTF-8 input constructor must return the selected UTF-8 reference representation".into());
+    }
+    // Neither a normal class reference nor an address grants a window lease.
+    // Keep this closed until the representation plan supplies the byte-window
+    // argument authority to guest code and verifies the produced owner.
+    Err("managed UTF-8 input constructor has no verified rooted byte window parameter and result ownership contract".into())
+}
+
 /// 冻结导出面 → 目标私有宿主扩展输入（不编组宿主包装体、不编码、不写容器）。
-pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget, managed: bool) -> Result<X64ExtensionProgramInput> {
+pub(crate) fn build_extension_input(
+    ctx: &LaneContext, resolved: &ResolvedTarget, managed: bool, utf8_input_constructor: Option<ItemInstanceId>,
+) -> Result<X64ExtensionProgramInput> {
     let product = X64ProductTarget::from_resolved(resolved).map_err(|error| format!("宿主扩展目标不合法：{error}"))?;
     let (platform, host) = match &product {
         X64ProductTarget::Extension { platform, module, .. } => (*platform, *module),
@@ -271,10 +293,17 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
     }
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
     if managed {
+        let first_text_input = methods.iter().find(|method| method.parameters.contains(&HostParameterKind::Utf8));
+        if let Some(method) = methods.iter().find(|method| method.returns == HostValueKind::Utf8) {
+            return Err(format!("managed Node-API export '{}' has no verified UTF-8 return ABI", method.name));
+        }
+        match (first_text_input, utf8_input_constructor) {
+            (Some(method), None) => return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name)),
+            (None, Some(_)) => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs".into()),
+            (Some(_), Some(instance)) => verify_managed_text_constructor(ctx, instance)?,
+            (None, None) => {}
+        }
         for method in &methods {
-            if method.uses_text_carrier() {
-                return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name));
-            }
             if method.returns == HostValueKind::Int64Array || method.parameters.contains(&HostParameterKind::Int64Array) {
                 return Err(format!("managed Node-API export '{}' needs a verified guest array boundary binding", method.name));
             }

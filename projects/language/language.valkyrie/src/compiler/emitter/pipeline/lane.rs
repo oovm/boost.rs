@@ -1257,7 +1257,8 @@ mod tests {
 
     #[test]
     fn private_delivery_callable_links_its_body_without_changing_the_surface() {
-        use crate::compiler::{hir::lowering::{CompilerSourceFile, CompilerSourceGroup, ValkyrieCompiler}, semantic::closure::micro_declaration_key};
+        use crate::compiler::{hir::lowering::{CompilerSourceFile, CompilerSourceGroup, ValkyrieCompiler}, semantic::closure::{DeclarationKey, micro_declaration_key}};
+        use super::super::context::CompilerNativeGuestBindings;
         let groups = [
             CompilerSourceGroup::from_source_files("adapter", "adapter", vec![
                 CompilerSourceFile { path: "primitive.v".into(), source: "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 {}".into() },
@@ -1310,12 +1311,17 @@ mod tests {
 
         let ordinary_hash = super::super::evidence::semantic_closure_hash_for_groups(&groups, "x86_64");
         assert_ne!(closure_hash, ordinary_hash);
-        let replan = |sources: &[CompilerSourceGroup], key: &_| super::super::evidence::semantic_closure_hash_for_delivery(
-            sources, &[], std::slice::from_ref(key), "x86_64",
+        let replan = |sources: &[CompilerSourceGroup], key: &DeclarationKey| super::super::evidence::semantic_closure_hash_for_delivery(
+            sources, &[], &CompilerNativeGuestBindings { private_callables: vec![key.clone()], ..Default::default() }, "x86_64",
         );
         assert_eq!(replan(&groups, &key), closure_hash);
         let alternative = micro_declaration_key("representation", "representation.v", &["representation".into()], "alternative");
         assert_ne!(replan(&groups, &alternative), closure_hash, "same signature and dependency do not identify the selected entry point");
+        let first = CompilerNativeGuestBindings { private_callables: vec![alternative.clone()], utf8_input_constructor: Some(key.clone()) };
+        let second = CompilerNativeGuestBindings { private_callables: vec![key.clone()], utf8_input_constructor: Some(alternative) };
+        let hash = |bindings| super::super::evidence::semantic_closure_hash_for_delivery(&groups, &[], bindings, "x86_64");
+        assert_eq!(hash(&first), hash(&second));
+        assert_ne!(first.utf8_input_binding_digest(), second.utf8_input_binding_digest());
         let mut changed = groups.clone();
         changed[0].sources[1].source = changed[0].sources[1].source.replace("93_i64", "94_i64");
         let (changed_program, _, changed_hash) = compiler.compile_source_groups_with_private_callables(

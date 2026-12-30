@@ -7,8 +7,9 @@ use std::{fs, path::PathBuf, process::Command};
 use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
 use compiler_types::{DeclarationKey, DeclarationKind};
 use data_checksum::sha2::Sha256;
+use language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings;
 use package_manager_legion::{
-    execution::{check_artifact_fresh, check_artifact_fresh_for_delivery, check_artifact_fresh_for_delivery_with_private_callables, read_manifest},
+    execution::{check_artifact_fresh, check_artifact_fresh_for_delivery, check_artifact_fresh_for_native_guest, read_manifest},
     legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target},
 };
 
@@ -172,7 +173,7 @@ private micro unsupported(value: ◇u8) -> ◇u8 { return value }
         let mut planned = plan(PlanRequest { project_dir: root.to_owned(), output_dir: Some(output_dir.to_owned()),
             resolved: resolve_platform_target("node").unwrap() }).unwrap();
         planned.win64_managed_extension = Some(delivery.clone());
-        planned.private_delivery_callables.push(key.clone());
+        planned.native_guest_bindings.private_callables.push(key.clone());
         compile(&planned, CompileOptions::default()).unwrap()
     };
     let output = root.join("private-root");
@@ -195,10 +196,31 @@ private micro unsupported(value: ◇u8) -> ◇u8 { return value }
     assert!(status.success());
     assert_eq!(read_manifest(&output).unwrap().library_exports.len(), 1);
 
-    let fresh = |project, key: &DeclarationKey| check_artifact_fresh_for_delivery_with_private_callables(
-        &output, "node", project, Some(&delivery), std::slice::from_ref(key),
+    let fresh = |project, key: &DeclarationKey| check_artifact_fresh_for_native_guest(
+        &output, "node", project, Some(&delivery), &CompilerNativeGuestBindings { private_callables: vec![key.clone()], ..Default::default() },
     );
     assert_eq!(fresh(None, &key).level, "stale");
+    // Requesting the same body under the constructor role must invalidate a
+    // previously valid private-root artifact, even though reachability is unchanged.
+    let role = CompilerNativeGuestBindings { private_callables: vec![], utf8_input_constructor: Some(key.clone()) };
+    let stale = check_artifact_fresh_for_native_guest(&output, "node", Some(root), Some(&delivery), &role);
+    assert!(!stale.fresh && stale.reason.unwrap().contains("UTF-8 input binding"));
+    let build_with_role = |output_dir: &std::path::Path, selected: &DeclarationKey| {
+        let mut planned = plan(PlanRequest { project_dir: root.to_owned(), output_dir: Some(output_dir.to_owned()),
+            resolved: resolve_platform_target("node").unwrap() }).unwrap();
+        planned.win64_managed_extension = Some(delivery.clone());
+        planned.native_guest_bindings.utf8_input_constructor = Some(selected.clone());
+        compile(&planned, CompileOptions::default()).unwrap()
+    };
+    let unused = build_with_role(&root.join("unused-text-role"), &key);
+    assert!(!unused.success && unused.artifacts.is_empty());
+    assert!(unused.diagnostics.iter().any(|d| d.message().contains("no text inputs")), "{:?}", unused.diagnostics);
+    let scalar_source = fs::read(source_dir.join("main.v")).unwrap();
+    fs::write(source_dir.join("main.v"), text).unwrap();
+    let wrong_constructor = build_with_role(&root.join("scalar-as-text-constructor"), &key);
+    assert!(!wrong_constructor.success && wrong_constructor.artifacts.is_empty());
+    assert!(wrong_constructor.diagnostics.iter().any(|d| d.message().contains("UTF-8 input constructor result")), "{:?}", wrong_constructor.diagnostics);
+    fs::write(source_dir.join("main.v"), scalar_source).unwrap();
     assert!(!check_artifact_fresh_for_delivery(&output, "node", None, Some(&delivery)).fresh);
     if package_manager_legion::execution::compiler_build_identity() != "unknown" {
         let current = fresh(Some(root), &key);

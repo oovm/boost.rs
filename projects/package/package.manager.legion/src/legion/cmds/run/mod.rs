@@ -10,6 +10,7 @@ use crate::legion::{
 };
 pub use crate::legion::runner::RunContract;
 use compiler_target::{CanonicalAbi, CanonicalTarget, RunnerFamily};
+use language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings;
 use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
 use std::{
@@ -88,6 +89,9 @@ pub struct CompileEvidenceDigest {
     /// Verified in-image runtime identity for managed Win64 Node delivery, otherwise empty.
     #[serde(default)]
     pub win64_managed_runtime_sha256: String,
+    /// Frozen UTF-8 input role for managed native delivery, otherwise empty.
+    #[serde(default)]
+    pub native_guest_utf8_input_binding: String,
 }
 
 impl From<&language_valkyrie::compiler::emitter::pipeline::CompilerCompileEvidence> for CompileEvidenceDigest {
@@ -98,6 +102,7 @@ impl From<&language_valkyrie::compiler::emitter::pipeline::CompilerCompileEviden
             host_provider_binding_hash: evidence.host_provider_binding_hash.clone(),
             generated_source_hash: evidence.generated_source_hash.clone(),
             win64_managed_runtime_sha256: evidence.win64_managed_runtime_sha256.clone(),
+            native_guest_utf8_input_binding: evidence.native_guest_utf8_input_binding.clone(),
         }
     }
 }
@@ -451,6 +456,7 @@ impl ExecutionManifest {
             if stored.semantic_closure_hash != expected.semantic_closure_hash
                 || stored.host_provider_binding_hash != expected.host_provider_binding_hash
                 || stored.generated_source_hash != expected.generated_source_hash
+                || stored.native_guest_utf8_input_binding != expected.native_guest_utf8_input_binding
             {
                 return Ok(ManifestVerdict::Stale("manifest compile_evidence differs from current resolver evidence".into()));
             }
@@ -518,15 +524,15 @@ fn read_compile_evidence_digest(output_dir: &Path) -> LegionResult<Option<Compil
 
 #[doc(hidden)]
 pub fn expected_resolver_compile_evidence(plan: &BuildPlan) -> LegionResult<CompileEvidenceDigest> {
-    expected_resolver_compile_evidence_for_delivery(plan, &[])
+    expected_resolver_compile_evidence_for_delivery(plan, &CompilerNativeGuestBindings::default())
 }
 
 pub(crate) fn expected_resolver_compile_evidence_for_delivery(
-    plan: &BuildPlan, private_delivery_callables: &[compiler_types::DeclarationKey],
+    plan: &BuildPlan, guest_bindings: &CompilerNativeGuestBindings,
 ) -> LegionResult<CompileEvidenceDigest> {
     let groups = compile_source_snapshot(&plan.project.semantic_source_groups)?;
     let host_bindings = crate::legion::workspace::planner::compiler_host_provider_bindings(&plan.project.selected_host_providers)?;
-    Ok(expected_compile_evidence_from_groups(&groups, &host_bindings, private_delivery_callables, compile_arch(plan)))
+    Ok(expected_compile_evidence_from_groups(&groups, &host_bindings, guest_bindings, compile_arch(plan)))
 }
 
 /// 与 build 阶段共用同一架构键，保证 compile evidence 可比较。
@@ -536,23 +542,24 @@ pub fn expected_resolver_compile_evidence_from_groups(
     host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> CompileEvidenceDigest {
-    expected_compile_evidence_from_groups(groups, host_bindings, &[], arch)
+    expected_compile_evidence_from_groups(groups, host_bindings, &CompilerNativeGuestBindings::default(), arch)
 }
 
 fn expected_compile_evidence_from_groups(
     groups: &[compiler_types::compiler_input::CompilerSourceGroup],
     host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
-    private_delivery_callables: &[compiler_types::DeclarationKey],
+    guest_bindings: &CompilerNativeGuestBindings,
     arch: &str,
 ) -> CompileEvidenceDigest {
     CompileEvidenceDigest {
         semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_delivery(
-            groups, host_bindings, private_delivery_callables, arch,
+            groups, host_bindings, guest_bindings, arch,
         ),
         canonical_surface_hash: String::new(),
         host_provider_binding_hash: language_valkyrie::compiler::emitter::pipeline::host_provider_binding_hash_for_bindings(host_bindings),
         generated_source_hash: String::new(),
         win64_managed_runtime_sha256: String::new(),
+        native_guest_utf8_input_binding: guest_bindings.utf8_input_binding_digest(),
     }
 }
 

@@ -4,6 +4,7 @@
 //! 宿主友好的字段投影，不另造一套新鲜度规则。
 
 use std::path::{Path, PathBuf};
+use language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings;
 
 use crate::legion::{
     cmds::{
@@ -132,20 +133,22 @@ pub fn check_artifact_fresh_for_delivery(
     output_dir: &Path, expected_target: &str, project_dir: Option<&Path>,
     managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
 ) -> Freshness {
-    check_artifact_fresh_for_delivery_with_private_callables(output_dir, expected_target, project_dir, managed, &[])
+    check_artifact_fresh_for_native_guest(output_dir, expected_target, project_dir, managed, &CompilerNativeGuestBindings::default())
 }
 
-/// Verify the artifact against the representation adapter's current private roots.
-/// Private roots require a project snapshot so that their identities and dependencies
+/// Verify the artifact against the representation adapter's current guest bindings.
+/// Private bindings require a project snapshot so that their identities and dependencies
 /// can be resolved again rather than read back from an untrusted artifact.
 #[must_use]
-pub fn check_artifact_fresh_for_delivery_with_private_callables(
+pub fn check_artifact_fresh_for_native_guest(
     output_dir: &Path, expected_target: &str, project_dir: Option<&Path>,
     managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
-    private_delivery_callables: &[compiler_types::DeclarationKey],
+    guest_bindings: &CompilerNativeGuestBindings,
 ) -> Freshness {
-    if !private_delivery_callables.is_empty() && (managed.is_none() || project_dir.is_none()) {
-        return stale("private delivery callables require a managed runtime and a project snapshot".into());
+    if (!guest_bindings.private_callables.is_empty() || guest_bindings.utf8_input_constructor.is_some())
+        && (managed.is_none() || project_dir.is_none())
+    {
+        return stale("private guest bindings require a managed runtime and a project snapshot".into());
     }
     let manifest_path = output_dir.join(EXECUTION_MANIFEST_FILE);
     if !manifest_path.is_file() {
@@ -185,8 +188,13 @@ pub fn check_artifact_fresh_for_delivery_with_private_callables(
     if manifest.compile_evidence.as_ref().map_or("", |evidence| evidence.win64_managed_runtime_sha256.as_str()) != expected_runtime {
         return stale("manifest managed runtime differs from the requested delivery".into());
     }
+    if manifest.compile_evidence.as_ref().map_or("", |evidence| evidence.native_guest_utf8_input_binding.as_str())
+        != guest_bindings.utf8_input_binding_digest()
+    {
+        return stale("manifest native guest UTF-8 input binding differs from the requested delivery".into());
+    }
     let verdict = match project_dir {
-        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime, private_delivery_callables),
+        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime, guest_bindings),
         None => manifest.verify_against_output_dir(output_dir),
     };
     verdict_to_freshness(verdict)
@@ -198,7 +206,7 @@ fn verify_against_project(
     target: ResolvedTarget,
     project_dir: &Path,
     expected_runtime: &str,
-    private_delivery_callables: &[compiler_types::DeclarationKey],
+    guest_bindings: &CompilerNativeGuestBindings,
 ) -> LegionResult<ManifestVerdict> {
     let workspace = WorkspaceResolver::discover_for_project(project_dir)
         .map_err(|error| crate::legion::LegionError::msg(format!("workspace discovery failed for `{}`: {error}", project_dir.display())))?;
@@ -212,7 +220,7 @@ fn verify_against_project(
         .build_plan(&request)
         .map_err(|error| crate::legion::LegionError::msg(format!("build plan failed for `{}`: {error}", project_dir.display())))?;
     let inputs = collect_execution_input_digests(&plan)?;
-    let mut expected = expected_resolver_compile_evidence_for_delivery(&plan, private_delivery_callables)?;
+    let mut expected = expected_resolver_compile_evidence_for_delivery(&plan, guest_bindings)?;
     expected.win64_managed_runtime_sha256 = expected_runtime.to_owned();
     let plan_target = plan.project.build_target.target.to_string();
     let context = ManifestVerificationContext {

@@ -56,6 +56,7 @@ pub struct CompilerBuildBundle {
     resolved: compiler_target::ResolvedTarget,
     win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
     private_delivery_instances: Vec<compiler_types::ItemInstanceId>,
+    utf8_input_constructor: Option<compiler_types::ItemInstanceId>,
     test_entry_names: Vec<String>,
 }
 
@@ -81,7 +82,8 @@ pub fn compile_source_groups_to_backend_bundle(
     {
         return Err(PipelineError::msg("selected managed runtime requires a Win64 Node-API extension"));
     }
-    if !context.private_delivery_callables.is_empty() && context.win64_managed_extension.is_none() {
+    let private_roots = context.native_guest_bindings.roots();
+    if !private_roots.is_empty() && context.win64_managed_extension.is_none() {
         return Err(PipelineError::msg("private delivery callables require a managed Win64 delivery"));
     }
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
@@ -91,13 +93,15 @@ pub fn compile_source_groups_to_backend_bundle(
         groups,
         &context.selected_host_providers,
         &context.gated_out_host_providers,
-        &context.private_delivery_callables,
+        &private_roots,
         &context.arch,
     )?;
     // 产物化前的最终边界：任何阶段遗留在暂存汇中的 Error 级诊断都必须在产物落盘前收口，
     // 不允许带被丢弃项的编译单元产出产物。
     crate::compiler::hir::lowering::HirError::reject_pending_errors()?;
     let artifact_plan = plan_artifacts_from_compiled_program(&compiled_program, context.resolved.platform.clone())?;
+    let utf8_input_constructor = context.native_guest_bindings.resolved_utf8_constructor(&private_roots, &private_delivery_instances)
+        .map_err(PipelineError::msg)?;
     let bundle = CompilerBuildBundle {
         compiled_program,
         semantic_closure_hash,
@@ -107,6 +111,7 @@ pub fn compile_source_groups_to_backend_bundle(
         resolved: context.resolved.clone(),
         win64_managed_extension: context.win64_managed_extension.clone(),
         private_delivery_instances,
+        utf8_input_constructor,
         test_entry_names: context.test_entry_names.clone(),
     };
     validate_artifact_surface(&bundle)?;
@@ -135,6 +140,7 @@ pub fn compile_source_groups_to_artifacts(
     );
     if let Some(delivery) = &bundle.win64_managed_extension {
         evidence.win64_managed_runtime_sha256 = delivery.runtime_sha256().to_owned();
+        evidence.native_guest_utf8_input_binding = context.native_guest_bindings.utf8_input_binding_digest();
     }
     let driver = compiler_emitter::compile_frontend_bundle_with_bundled_backends(
         &bundle,
@@ -198,7 +204,7 @@ impl FrontendBuildBundle for CompilerBuildBundle {
         partition_index: usize,
     ) -> std::result::Result<compiler_emitter::AssembledFragment<'_>, compiler_emitter::EmitterError> {
         assemble_fragment_with_delivery(&self.compiled_program, &self.artifact_plan, partition_index,
-            self.win64_managed_extension.as_ref(), &self.private_delivery_instances)
+            self.win64_managed_extension.as_ref(), &self.private_delivery_instances, self.utf8_input_constructor)
             .map_err(|error| error.to_string())
     }
 

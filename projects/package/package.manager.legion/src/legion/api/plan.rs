@@ -73,9 +73,9 @@ pub struct LegionBuildPlan {
     /// Explicit, non-serialized native delivery selection. The receipt records the verified archive digest.
     #[serde(skip)]
     pub win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
-    /// Private guest roots selected by the language adapter for this delivery.
+    /// Private source bindings selected by the language adapter for this delivery.
     #[serde(skip)]
-    pub private_delivery_callables: Vec<compiler_types::DeclarationKey>,
+    pub native_guest_bindings: language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings,
 }
 
 /// 解析工程并生成 plan；不进入 Compiler。
@@ -166,7 +166,7 @@ impl LegionBuildPlan {
             diagnostics,
             inner,
             win64_managed_extension: None,
-            private_delivery_callables: Vec::new(),
+            native_guest_bindings: Default::default(),
         }
     }
 

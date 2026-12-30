@@ -22,6 +22,43 @@ pub struct CompilerHostProviderBinding {
     pub foreign_bindings: Vec<String>,
 }
 
+/// Private source bindings selected for the native guest delivery.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompilerNativeGuestBindings {
+    /// Retain closed bodies without granting a host-callable ABI.
+    pub private_callables: Vec<DeclarationKey>,
+    /// Select the private body proposed to construct the guest UTF-8 input.
+    /// The target adapter must still verify its representation and authority.
+    pub utf8_input_constructor: Option<DeclarationKey>,
+}
+
+impl CompilerNativeGuestBindings {
+    pub(crate) fn roots(&self) -> Vec<DeclarationKey> {
+        self.private_callables.iter().chain(&self.utf8_input_constructor).cloned()
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
+    pub(crate) fn resolved_utf8_constructor(
+        &self, roots: &[DeclarationKey], instances: &[compiler_types::ItemInstanceId],
+    ) -> Result<Option<compiler_types::ItemInstanceId>, &'static str> {
+        // resolve_private_callables returns one instance for each ordered key.
+        let Some(key) = &self.utf8_input_constructor else { return Ok(None) };
+        if roots.len() != instances.len() {
+            return Err("private guest roots and resolved instances have different lengths");
+        }
+        roots.binary_search(key).ok().and_then(|index| instances.get(index)).copied().map(Some)
+            .ok_or("UTF-8 input role does not resolve to a private guest instance")
+    }
+
+    /// Identity of the named role separately from the demand roots. Moving the
+    /// role between two already demanded declarations changes this identity.
+    pub fn utf8_input_binding_digest(&self) -> String {
+        self.utf8_input_constructor.as_ref().map_or_else(String::new, |key| {
+            compiler_types::combined_content_hash(&["win64-node-utf8-input/v0", &key.encoded()])
+        })
+    }
+}
+
 /// Legion 交给 Compiler 的完整构建上下文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilerBuildContext {
@@ -39,9 +76,8 @@ pub struct CompilerBuildContext {
     pub wasm_package_kind: WasmPackageKind,
     /// Explicit runtime selection for managed Win64 Node extensions.
     pub win64_managed_extension: Option<Win64ManagedExtensionDelivery>,
-    /// Private source callables explicitly selected by the target adapter.
-    /// A declaration key adds reachability; it does not grant an external ABI.
-    pub private_delivery_callables: Vec<DeclarationKey>,
+    /// Private source bindings for the selected native delivery.
+    pub native_guest_bindings: CompilerNativeGuestBindings,
     /// 装配层已按 target/profile 过滤的 host provider 选择结果。
     pub selected_host_providers: Vec<CompilerHostProviderBinding>,
     /// 因 `[gate(feature = "...")]` 未启用而被排除的 host provider（诊断事实）。
@@ -79,7 +115,7 @@ impl CompilerBuildContext {
             artifact_purpose: ArtifactPurpose::Application,
             wasm_package_kind,
             win64_managed_extension: None,
-            private_delivery_callables: Vec::new(),
+            native_guest_bindings: CompilerNativeGuestBindings::default(),
             selected_host_providers: Vec::new(),
             gated_out_host_providers: Vec::new(),
             test_entry_names: Vec::new(),

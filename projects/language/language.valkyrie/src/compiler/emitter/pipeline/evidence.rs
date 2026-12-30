@@ -5,9 +5,9 @@ use compiler_types::combined_content_hash;
 use crate::compiler::valkyrie_mir::CompiledValkyrieProgram;
 
 use crate::compiler::hir::lowering::{CompilerSourceGroup, GeneratedSourceGroup};
-use crate::compiler::semantic::closure::{DeclarationKey, source_group_closure_with_private_callables};
+use crate::compiler::semantic::closure::source_group_closure_with_private_callables;
 
-use super::context::CompilerHostProviderBinding;
+use super::context::{CompilerHostProviderBinding, CompilerNativeGuestBindings};
 
 /// 可序列化的 host provider 绑定明细（写入 compile evidence）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -42,6 +42,9 @@ pub struct CompilerCompileEvidence {
     /// Identity of the in-image GC archive, empty in deliveries without it.
     #[serde(default)]
     pub win64_managed_runtime_sha256: String,
+    /// Selected UTF-8 input constructor role, separate from its reachability evidence.
+    #[serde(default)]
+    pub native_guest_utf8_input_binding: String,
 }
 
 impl CompilerCompileEvidence {
@@ -86,6 +89,7 @@ impl CompilerCompileEvidence {
             host_provider_bindings: host_provider_binding_evidence(host_bindings),
             generated_source_hash: generated_source_hash(generated),
             win64_managed_runtime_sha256: String::new(),
+            native_guest_utf8_input_binding: String::new(),
         }
     }
 }
@@ -125,17 +129,17 @@ pub fn host_provider_binding_hash_for_bindings(host_bindings: &[CompilerHostProv
 pub fn semantic_closure_hash_for_bindings(
     groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], arch: &str,
 ) -> String {
-    semantic_closure_hash_for_delivery(groups, bindings, &[], arch)
+    semantic_closure_hash_for_delivery(groups, bindings, &CompilerNativeGuestBindings::default(), arch)
 }
 
 /// Recompute the compiler's source closure for a delivery with private guest
 /// entry points. The requested declaration keys come from the current binding,
 /// not the artifact under verification. Missing keys record a failed plan.
 pub fn semantic_closure_hash_for_delivery(
-    groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], private_callables: &[DeclarationKey], arch: &str,
+    groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], guest_bindings: &CompilerNativeGuestBindings, arch: &str,
 ) -> String {
     // 闭包和摘要使用同一 Compiler 生产者，不能信任调用方提交的摘要。
-    let digest = match source_group_closure_with_private_callables(groups, bindings, private_callables, arch) {
+    let digest = match source_group_closure_with_private_callables(groups, bindings, &guest_bindings.roots(), arch) {
         Ok(closure) => closure.digest,
         // 不可规划的入口不是一次成功闭包：摘要显式记录失败事实，供 freshness 区分。
         Err(error) => format!("closure-plan-error:{error}"),

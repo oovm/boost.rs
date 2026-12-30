@@ -120,6 +120,7 @@ struct ValkyrieTargetAdapter<'a> {
     roots: Vec<compiler_types::ItemInstanceId>,
     win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
     private_delivery_instances: &'a [compiler_types::ItemInstanceId],
+    utf8_input_constructor: Option<compiler_types::ItemInstanceId>,
 }
 
 impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
@@ -163,7 +164,9 @@ impl AdaptedFragmentInput for ValkyrieTargetAdapter<'_> {
             if request.artifact_purpose == compiler_target::ArtifactPurpose::HostExtension {
                 let product = compiler_emitter::emitter_backend_machine::X64ProductTarget::from_resolved(&request.resolved)
                     .map_err(|error| format!("宿主扩展目标不合法：{error}"))?;
-                let extension_input = machine::extension::build_extension_input(&ctx, &request.resolved, self.win64_managed_extension.is_some())?;
+                let extension_input = machine::extension::build_extension_input(
+                    &ctx, &request.resolved, self.win64_managed_extension.is_some(), self.utf8_input_constructor,
+                )?;
                 let lowered = match self.win64_managed_extension {
                     Some(delivery) => delivery.assemble(&extension_input)?,
                     None => compiler_emitter::emitter_backend_machine::assemble_x64_extension_image(&extension_input)?,
@@ -321,7 +324,7 @@ pub fn assemble_fragment<'a>(
     plan: &ArtifactPartitionPlan,
     partition_index: usize,
 ) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
-    assemble_fragment_with_delivery(compiled_program, plan, partition_index, None, &[])
+    assemble_fragment_with_delivery(compiled_program, plan, partition_index, None, &[], None)
 }
 
 pub(crate) fn assemble_fragment_with_delivery<'a>(
@@ -330,6 +333,7 @@ pub(crate) fn assemble_fragment_with_delivery<'a>(
     partition_index: usize,
     win64_managed_extension: Option<&'a Win64ManagedExtensionDelivery>,
     private_delivery_instances: &'a [compiler_types::ItemInstanceId],
+    utf8_input_constructor: Option<compiler_types::ItemInstanceId>,
 ) -> std::result::Result<AssembledFragment<'a>, AssemblyError> {
     if plan.module_name.to_string() != compiled_program.mir_program().linked.module_name {
         return Err(AssemblyError::Identity(format!("前端计划与分区计划不匹配")));
@@ -366,6 +370,6 @@ pub(crate) fn assemble_fragment_with_delivery<'a>(
     // 预先取好传给语言适配器。
     Ok(AssembledFragment {
         partition: partition.clone(),
-        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, win64_managed_extension, private_delivery_instances }),
+        input: Box::new(ValkyrieTargetAdapter { partition: partition.clone(), compiled_program, roots, win64_managed_extension, private_delivery_instances, utf8_input_constructor }),
     })
 }
