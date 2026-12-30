@@ -531,7 +531,7 @@ pub fn expected_resolver_compile_evidence_from_groups(
     arch: &str,
 ) -> CompileEvidenceDigest {
     CompileEvidenceDigest {
-        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_groups(groups, arch),
+        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_bindings(groups, host_bindings, arch),
         canonical_surface_hash: String::new(),
         host_provider_binding_hash: language_valkyrie::compiler::emitter::pipeline::host_provider_binding_hash_for_bindings(host_bindings),
         generated_source_hash: String::new(),

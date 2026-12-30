@@ -67,8 +67,19 @@ impl CompilerCompileEvidence {
         program: &CompiledValkyrieProgram,
         host_bindings: &[CompilerHostProviderBinding],
     ) -> Self {
+        Self::from_compiled_closure(
+            semantic_closure_hash_for_bindings(groups, host_bindings, arch), generated, program, host_bindings,
+        )
+    }
+
+    pub(super) fn from_compiled_closure(
+        semantic_closure_hash: String,
+        generated: &[GeneratedSourceGroup],
+        program: &CompiledValkyrieProgram,
+        host_bindings: &[CompilerHostProviderBinding],
+    ) -> Self {
         Self {
-            semantic_closure_hash: semantic_closure_hash(groups, arch),
+            semantic_closure_hash,
             canonical_surface_hash: program.surface_digest(),
             host_provider_binding_hash: host_provider_binding_hash(host_bindings),
             host_provider_bindings: host_provider_binding_evidence(host_bindings),
@@ -80,7 +91,7 @@ impl CompilerCompileEvidence {
 
 /// 从 Resolver 提交的源码组计算语义闭包摘要（供 freshness 比对）；`arch` 与编译上下文一致。
 pub fn semantic_closure_hash_for_groups(groups: &[CompilerSourceGroup], arch: &str) -> String {
-    semantic_closure_hash(groups, arch)
+    semantic_closure_hash_for_bindings(groups, &[], arch)
 }
 
 /// 从独立生成源码组计算来源摘要；无生成输入时为空串。
@@ -109,13 +120,20 @@ pub fn host_provider_binding_hash_for_bindings(host_bindings: &[CompilerHostProv
     host_provider_binding_hash(host_bindings)
 }
 
-fn semantic_closure_hash(groups: &[CompilerSourceGroup], arch: &str) -> String {
+/// Replan the source closure with the selected providers for artifact freshness.
+pub fn semantic_closure_hash_for_bindings(
+    groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], arch: &str,
+) -> String {
     // 闭包和摘要使用同一 Compiler 生产者，不能信任调用方提交的摘要。
-    let digest = match crate::compiler::semantic::closure::source_group_closure(groups, arch) {
+    let digest = match crate::compiler::semantic::closure::source_group_closure_with_host_bindings(groups, bindings, arch) {
         Ok(closure) => closure.digest,
         // 不可规划的入口不是一次成功闭包：摘要显式记录失败事实，供 freshness 区分。
         Err(error) => format!("closure-plan-error:{error}"),
     };
+    complete_semantic_closure_hash(groups, digest)
+}
+
+pub(crate) fn complete_semantic_closure_hash(groups: &[CompilerSourceGroup], digest: String) -> String {
     let mut parts = vec![digest];
     for group in groups {
         parts.push(group.dependency_key.clone());

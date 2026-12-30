@@ -41,7 +41,8 @@ pub use diagnostics::{diagnostic, fail_stage};
 pub use driver::compile_linked_semantic_mir;
 pub use envelope_checks::{check_function_envelopes, check_instruction_envelope, expected_result_count};
 pub use error::{PipelineError, PipelineResult};
-pub use evidence::{CompilerCompileEvidence, generated_source_hash, host_provider_binding_hash_for_bindings, semantic_closure_hash_for_groups};
+pub(crate) use evidence::complete_semantic_closure_hash;
+pub use evidence::{CompilerCompileEvidence, generated_source_hash, host_provider_binding_hash_for_bindings, semantic_closure_hash_for_bindings, semantic_closure_hash_for_groups};
 pub use host_bindings::{
     ResolvedHostProviderBinding, apply_host_provider_bindings, enforce_resolved_host_contract_bindings, host_provider_instantiation_seeds,
     host_provider_root_declarations, prune_unselected_host_provider_external_calls, resolve_host_provider_bindings,

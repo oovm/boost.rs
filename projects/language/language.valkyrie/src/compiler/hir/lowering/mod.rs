@@ -301,7 +301,7 @@ impl ValkyrieCompiler {
         arch: &str,
     ) -> Result<crate::compiler::valkyrie_mir::CompiledValkyrieProgram, HirError> {
         self.compile_source_groups_with_private_callables(groups, host_bindings, gated_out_host_providers, &[], arch)
-            .map(|(program, _)| program)
+            .map(|(program, _, _)| program)
     }
 
     /// Compile additional adapter-owned roots without promoting them to the artifact surface.
@@ -312,9 +312,9 @@ impl ValkyrieCompiler {
         gated_out_host_providers: &[crate::compiler::emitter::pipeline::CompilerGatedOutHostProvider],
         private_callables: &[DeclarationKey],
         arch: &str,
-    ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>), HirError> {
+    ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>, String), HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
-        let (mut hir_groups, gate, private_instances) = self.resolve_source_groups_with_private_callables(groups, host_bindings, private_callables, arch)?;
+        let (mut hir_groups, gate, private_instances, closure_hash) = self.resolve_source_groups_with_private_callables(groups, host_bindings, private_callables, arch)?;
         if hir_groups.is_empty() {
             return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
         }
@@ -430,7 +430,7 @@ impl ValkyrieCompiler {
                 }.into());
             }
         }
-        Ok((program, private_instances))
+        Ok((program, private_instances, closure_hash))
     }
 
     #[doc(hidden)]
@@ -470,7 +470,7 @@ impl ValkyrieCompiler {
         arch: &str,
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate), HirError> {
         self.resolve_source_groups_with_private_callables(groups, host_bindings, &[], arch)
-            .map(|(modules, gate, _)| (modules, gate))
+            .map(|(modules, gate, _, _)| (modules, gate))
     }
 
     fn resolve_source_groups_with_private_callables(
@@ -479,7 +479,7 @@ impl ValkyrieCompiler {
         host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
         private_callables: &[DeclarationKey],
         arch: &str,
-    ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate, Vec<compiler_types::ItemInstanceId>), HirError> {
+    ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate, Vec<compiler_types::ItemInstanceId>, String), HirError> {
         validate_source_groups(groups)?;
         let closure = source_group_closure_with_private_callables(groups, host_bindings, private_callables, arch)?;
         // 闭包索引解析是批处理编译的第一阶段边界：解析恢复丢弃的项必须在此收口。
@@ -606,7 +606,8 @@ impl ValkyrieCompiler {
             validate_extractor_patterns(hir)?;
             self.validate_hir_semantic_contract(hir)?;
         }
-        Ok((hir_groups, gate, private_callables.into_iter().map(|(_, instance)| instance).collect()))
+        let digest = crate::compiler::emitter::pipeline::complete_semantic_closure_hash(groups, closure.digest);
+        Ok((hir_groups, gate, private_callables.into_iter().map(|(_, instance)| instance).collect(), digest))
     }
 
     fn parse_source_files_without_call_resolution(

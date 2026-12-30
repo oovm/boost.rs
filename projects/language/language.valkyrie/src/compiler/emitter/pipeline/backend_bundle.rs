@@ -49,6 +49,7 @@ pub struct CompilerArtifactReport {
 #[doc(hidden)]
 pub struct CompilerBuildBundle {
     compiled_program: crate::compiler::valkyrie_mir::CompiledValkyrieProgram,
+    semantic_closure_hash: String,
     artifact_plan: ArtifactPartitionPlan,
     artifact_purpose: compiler_target::ArtifactPurpose,
     wasm_package_kind: compiler_emitter::emitter_backend_wasi::WasmPackageKind,
@@ -82,10 +83,11 @@ pub fn compile_source_groups_to_backend_bundle(
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
     // 都属于本单元，失败路径由调用方一次性取出渲染，不带上一单元的残留。
     crate::compiler::diagnostics::pending::clear_pending_diagnostics();
-    let compiled_program = compiler.compile_source_groups_to_program_with_host_bindings(
+    let (compiled_program, _, semantic_closure_hash) = compiler.compile_source_groups_with_private_callables(
         groups,
         &context.selected_host_providers,
         &context.gated_out_host_providers,
+        &[],
         &context.arch,
     )?;
     // 产物化前的最终边界：任何阶段遗留在暂存汇中的 Error 级诊断都必须在产物落盘前收口，
@@ -94,6 +96,7 @@ pub fn compile_source_groups_to_backend_bundle(
     let artifact_plan = plan_artifacts_from_compiled_program(&compiled_program, context.resolved.platform.clone())?;
     let bundle = CompilerBuildBundle {
         compiled_program,
+        semantic_closure_hash,
         artifact_plan,
         artifact_purpose: context.artifact_purpose,
         wasm_package_kind: context.wasm_package_kind,
@@ -119,10 +122,9 @@ pub fn compile_source_groups_to_artifacts(
 ) -> PipelineResult<CompilerArtifactReport> {
     let groups = crate::compiler::hir::lowering::compose_source_input_groups(input)?;
     let bundle = compile_source_groups_to_backend_bundle(compiler, &groups, context)?;
-    let mut evidence = CompilerCompileEvidence::from_success_with_generated(
-        &groups,
+    let mut evidence = CompilerCompileEvidence::from_compiled_closure(
+        bundle.semantic_closure_hash.clone(),
         &input.generated,
-        &context.arch,
         &bundle.compiled_program,
         &context.selected_host_providers,
     );

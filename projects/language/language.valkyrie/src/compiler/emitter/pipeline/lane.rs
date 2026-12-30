@@ -1273,7 +1273,7 @@ mod tests {
         let compiler = ValkyrieCompiler::default();
         let key = micro_declaration_key("representation", "representation.v", &["representation".into()], "consume");
         let baseline = compiler.compile_source_groups_to_program(&groups).expect("compile public surface");
-        let (program, roots) = compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[key.clone()], "x86_64")
+        let (program, roots, closure_hash) = compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[key.clone()], "x86_64")
             .expect("compile public and private callables");
         let fragment = program.mir_program().linked.fragments.keys().next().expect("fragment");
         let public = build_lane_context(&program, fragment, &[]).expect("public closure");
@@ -1306,6 +1306,17 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             assert_eq!(status.expect("load fixture image").code(), Some(93));
         }
+
+        let ordinary_hash = super::super::evidence::semantic_closure_hash_for_groups(&groups, "x86_64");
+        assert_ne!(closure_hash, ordinary_hash);
+        let mut changed = groups.clone();
+        changed[0].sources[1].source = changed[0].sources[1].source.replace("93_i64", "94_i64");
+        let (changed_program, _, changed_hash) = compiler.compile_source_groups_with_private_callables(
+            &changed, &[], &[], std::slice::from_ref(&key), "x86_64",
+        ).expect("compile after editing the private callable dependency");
+        assert_eq!(program.surface_digest(), changed_program.surface_digest());
+        assert_eq!(ordinary_hash, super::super::evidence::semantic_closure_hash_for_groups(&changed, "x86_64"));
+        assert_ne!(closure_hash, changed_hash, "a private dependency body change invalidates delivery evidence");
 
         let missing = crate::compiler::semantic::closure::DeclarationKey { source_path: "other.v".into(), ..key };
         assert!(compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[missing], "x86_64")

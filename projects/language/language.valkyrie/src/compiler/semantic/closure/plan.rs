@@ -464,7 +464,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         });
     }
 
-    let digest = compute_closure_digest(&closure_groups, &indexed_files, arch);
+    let digest = compute_closure_digest(&closure_groups, &indexed_files, private_callables, arch);
     Ok(SemanticClosure {
         groups: closure_groups,
         declaration_index,
@@ -572,8 +572,14 @@ fn push_scoped_references(
         }
     }
 }
-fn compute_closure_digest(groups: &[GroupSemanticClosure], files: &BTreeMap<(String, String), IndexedFile>, arch: &str) -> String {
+fn compute_closure_digest(
+    groups: &[GroupSemanticClosure], files: &BTreeMap<(String, String), IndexedFile>,
+    private_callables: &[DeclarationKey], arch: &str,
+) -> String {
     let mut parts = vec![format!("planner:{CLOSURE_PLANNER_VERSION}"), format!("arch:{arch}")];
+    for key in private_callables.iter().collect::<BTreeSet<_>>() {
+        parts.push(format!("private-root:{}", key.encoded()));
+    }
     for group in groups {
         parts.push(format!("group:{}", group.dependency_key));
         for key in &group.body_lowering_declarations {
