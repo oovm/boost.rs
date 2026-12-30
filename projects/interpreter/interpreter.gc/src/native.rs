@@ -747,6 +747,14 @@ impl NativeHeap {
         self.byte_window(holder).map(|(_, range)| range.len())
     }
 
+    /// Looks up the sealed range once. A native consumer must retain a root
+    /// for the holder for the whole borrow and never write through this pointer.
+    pub fn borrow_byte_window(&self, holder: usize) -> Result<(*const u8, usize), NativeHeapError> {
+        let (backing, range) = self.byte_window(holder)?;
+        let base = backing.storage.as_ptr().wrapping_add(backing.start).cast::<u8>();
+        Ok((base.wrapping_add(backing.prefix.bytes + range.start), range.len()))
+    }
+
     /// Reads one byte relative to a receiver's published window without exporting an address.
     pub fn read_window_byte(&self, holder: usize, index: usize) -> Result<u8, NativeHeapError> {
         let (backing, range) = self.byte_window(holder)?;

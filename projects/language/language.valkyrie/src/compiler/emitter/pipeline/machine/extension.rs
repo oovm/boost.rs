@@ -329,7 +329,7 @@ pub(crate) fn build_extension_input(
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_reads)?);
+            managed.then_some(NativeRuntimeLink::InImage), &text_reads, utf8_input_constructor == Some(*instance) && managed)?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -470,7 +470,7 @@ mod tests {
     fn managed_text_reads_are_bound_to_the_constructor_input() {
         use crate::compiler::emitter::pipeline::lane::build_lane_context_with_private_callables;
         use crate::compiler::hir::{ValkyrieCompiler, lowering::{CompilerSourceFile, CompilerSourceGroup}};
-        use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image};
+        use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, X64TextInstruction as Lir, assemble_win64_managed_extension_image};
         use compiler_target::{ArtifactContract, TargetRequest};
         use compiler_types::{DeclarationKey, DeclarationKind};
         use data_checksum::sha2::Sha256;
@@ -490,6 +490,9 @@ private micro convert(input: Window) -> Utf8Text {
     if is_zero_count(n as i64, 0_i64) { return Utf8Text { count: 0_u64, byte: 0_u64 } }
     let mut index: u64 = 0_u64
     if is_zero_count(n as i64, 1_i64) { index = n }
+    if is_zero_count(n as i64, 2_i64) {
+        let _second: u8 = byte_at(input, 1_u64)
+    }
     let first: u8 = byte_at(input, index)
     return Utf8Text { count: n, byte: first as u64 }
 }
@@ -549,7 +552,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let child = depth - 1;
             source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
         }
-        let build = |source: &str| {
+        let build = |source: &str, check_input_code: bool| {
             let group = CompilerSourceGroup::from_source_files("app", "app", vec![
                 CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
                 CompilerSourceFile { path: "text.v".into(), source: source.into() },
@@ -566,17 +569,33 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let roots = canonical.linked.fragments[fragment].export_names.keys().copied().collect::<Vec<_>>();
             let ctx = build_lane_context_with_private_callables(&program, fragment, &roots, &instances).map_err(|err| err.to_string())?;
             let target = ResolvedTarget { request: TargetRequest::Node, platform: "x86_64-pc-windows-msvc".parse().unwrap(), contract: ArtifactContract::NodeApi };
+            if check_input_code {
+                let product = X64ProductTarget::from_resolved(&target).map_err(|error| error.to_string())?;
+                let X64ProductTarget::Extension { platform, .. } = product else { unreachable!() };
+                let exports = frozen_host_methods(&ctx, &product, target.contract.export_naming().unwrap(), ctx.reachable())?;
+                let reads = verify_managed_text_constructor(&ctx, instances[0], &exports)?;
+                let names = extension_symbol_names(&ctx, ctx.reachable(), &exports)?;
+                let plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
+                let layouts = resolve_physical_layouts(&plan, LayoutPolicy::X64).unwrap();
+                let body = lowerer::lower_function_for_extension(&ctx, &instances[0], ctx.reachable(), &names,
+                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, true)?;
+                let count_call = |symbol: &str| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+                assert_eq!(count_call("nyar_gc_v0_borrow_byte_window"), 1);
+                assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
+                assert_eq!(count_call("nyar_gc_v0_byte_window_len"), 0);
+                assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), 2);
+            }
             build_extension_input(&ctx, &target, true, Some(instances[0]))
         };
 
-        let input = build(&source).expect("verified text constructor");
+        let input = build(&source, true).expect("verified text constructor");
         for (changed, expected) in [
             (source.replace("length(input)", "length(Window {})"), "constructor's rooted input"),
             (source.replace("let n: u64 = length(input)", "let escaped: Escape = Escape { captured: input }\n    let n: u64 = length(input)"), "cannot be stored"),
             (source.replace("return input.count as i64", "return convert(Window {}).count as i64"), "cannot call or capture"),
             (source.replace("input: Window) -> u64", "input: Window) -> i64").replace("length(input)", "length(input) as u64"), "invalid rooted byte window read signature"),
         ] {
-            let Err(error) = build(&changed) else { panic!("accepted {changed}") };
+            let Err(error) = build(&changed, false) else { panic!("accepted {changed}") };
             assert!(error.contains(expected), "expected {expected}: {error}");
         }
         let path = |name: &str| std::path::PathBuf::from(std::env::var_os(name).expect(name));

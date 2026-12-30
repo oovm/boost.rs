@@ -289,6 +289,7 @@ struct FunctionLowerer<'a> {
     persistent_used: u16,
     managed: Option<ManagedFrame<'a>>,
     window_reads: &'a super::byte_window::VerifiedReads,
+    input_window: Option<(u16, u16)>,
 }
 
 struct ManagedFrame<'a> {
@@ -1345,27 +1346,52 @@ impl FunctionLowerer<'_> {
         self.emit_call_slots(symbol, slots)
     }
 
-    fn emit_window_read(
-        &mut self, instruction: &ValkyrieMirInstruction, operation: super::byte_window::ReadOperation, arguments: &[MirValueId],
-    ) -> Result<(), String> {
-        let runtime = self.managed.as_ref().ok_or("a rooted byte window read requires a managed frame")?.runtime;
-        let output = self.require_output_local(instruction)?;
-        let address = self.reserve_temps(1);
-        self.push(X64TextInstruction::LoadI64(0));
-        self.push(X64TextInstruction::StoreSlot(output));
-        self.push(X64TextInstruction::LoadSlotAddress(output));
-        self.push(X64TextInstruction::StoreSlot(address));
-        let mut slots = vec![self.heap_slot()];
-        for &arg in arguments { slots.push(self.value_local(arg)?); }
-        slots.push(address);
-        self.emit_integer_call_slots(operation.symbol(), &slots)?;
-        self.push(runtime.call(operation.symbol()));
+    // The host wrapper keeps the sealed holder rooted throughout the call.
+    // Only the verifier-approved constructor can enter here. The address
+    // never enters guest SSA and cannot escape or become a collection root.
+    fn borrow_input_window(&mut self) -> Result<(), String> {
+        let runtime = self.managed.as_ref().ok_or("a rooted byte window requires a managed frame")?.runtime;
+        let holder = *self.slots.block_param_locals.get(&(self.function.entry, 0)).ok_or("missing rooted byte window parameter")?;
+        let base = self.alloc_persistent_slot()?;
+        let len = self.alloc_persistent_slot()?;
+        let scratch = self.reserve_temps(2);
+        self.push(X64TextInstruction::LoadSlotAddress(base));
+        self.push(X64TextInstruction::StoreSlot(scratch));
+        self.push(X64TextInstruction::LoadSlotAddress(len));
+        self.push(X64TextInstruction::StoreSlot(scratch + 1));
+        let symbol = "nyar_gc_v0_borrow_byte_window";
+        self.emit_integer_call_slots(symbol, &[self.heap_slot(), holder, scratch, scratch + 1])?;
+        self.push(runtime.call(symbol));
         self.push(X64TextInstruction::ZeroExtend32);
         let ready = self.fresh_label();
         self.push(X64TextInstruction::JumpIfZero(ready));
         self.push(X64TextInstruction::Jump(self.failure_label));
         self.push(X64TextInstruction::Label(ready));
         self.uses_failure_exit = true;
+        self.input_window = Some((base, len));
+        Ok(())
+    }
+
+    fn emit_window_read(
+        &mut self, instruction: &ValkyrieMirInstruction, operation: super::byte_window::ReadOperation, arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        use super::byte_window::ReadOperation;
+        use X64TextInstruction as Lir;
+        let (base, len) = self.input_window.ok_or("a rooted byte window read requires its verified constructor")?;
+        let output = self.require_output_local(instruction)?;
+        match operation {
+            ReadOperation::Length => self.push(Lir::LoadSlot(len)),
+            ReadOperation::ReadByte => {
+                let index = self.value_local(arguments[1])?;
+                self.instructions.extend([
+                    Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
+                    Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(self.failure_label),
+                    Lir::LoadSlot(base), Lir::LoadSlotToRcx(index), Lir::Operator(X86_64OperatorCode::I64Add),
+                    Lir::LoadMemoryAtRax { width: 1, signed: false },
+                ]);
+            }
+        }
+        self.push(Lir::StoreSlot(output));
         Ok(())
     }
 
@@ -3977,12 +4003,13 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedReads::new())
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedReads::new(), false)
 }
 
 pub(super) fn lower_function_for_extension(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_reads: &super::byte_window::VerifiedReads,
+    is_text_constructor: bool,
 ) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
@@ -4029,9 +4056,11 @@ pub(super) fn lower_function_for_extension(
         persistent_used: 0,
         managed,
         window_reads,
+        input_window: None,
     };
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;
+    if is_text_constructor { lowerer.borrow_input_window()?; }
 
     let mut order = vec![function.entry];
     for block in collect_reachable_blocks(function) {

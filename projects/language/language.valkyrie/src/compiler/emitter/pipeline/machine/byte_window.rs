@@ -17,15 +17,6 @@ pub(super) enum ReadOperation {
     ReadByte,
 }
 
-impl ReadOperation {
-    pub(super) fn symbol(self) -> &'static str {
-        match self {
-            Self::Length => "nyar_gc_v0_byte_window_len",
-            Self::ReadByte => "nyar_gc_v0_read_window_byte",
-        }
-    }
-}
-
 pub(super) type VerifiedReads = BTreeMap<ItemInstanceId, ReadOperation>;
 
 /// The constructor's first SSA parameter is the grant. The same nominal type
@@ -38,6 +29,9 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
     let &[(window, window_type)] = body.parameters.as_slice() else {
         return Err("managed UTF-8 input constructor requires one rooted byte window parameter".into());
     };
+    if body.blocks.get(&body.entry).map(|entry| entry.parameters.as_slice()) != Some(&[(window, window_type)]) {
+        return Err("managed UTF-8 input constructor entry does not carry the verified window parameter".into());
+    }
     if !is_window_slot(ctx, window_type) {
         return Err("managed UTF-8 input constructor requires a nominal reference slot for its rooted byte window".into());
     }

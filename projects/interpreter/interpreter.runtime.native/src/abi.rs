@@ -561,6 +561,29 @@ pub unsafe extern "C" fn nyar_gc_v0_byte_window_len(heap: *mut Heap, holder: *co
     }
 }
 
+/// Borrows the receiver's sealed bytes once without collecting or allocating.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The distinct outputs
+/// must be aligned and valid for a write, disjoint from the heap. The caller
+/// must keep the holder rooted for the entire borrow and must neither publish
+/// an address into the window nor write to its backing. A zero-length borrow
+/// does not permit any access, including to the end pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_borrow_byte_window(
+    heap: *mut Heap, holder: *const u8, base: *mut *const u8, len: *mut usize,
+) -> Status {
+    if base.is_null() || len.is_null() || !base.is_aligned() || !len.is_aligned() { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    match heap.0.borrow_byte_window(holder.addr()) {
+        Ok((bytes, count)) => {
+            unsafe { base.write(bytes); len.write(count); }
+            Status::Ok
+        }
+        Err(error) => error.into(),
+    }
+}
+
 /// Reads one scalar byte relative to the receiver's published byte window.
 ///
 /// # Safety
