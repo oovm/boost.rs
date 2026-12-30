@@ -275,6 +275,50 @@ mod tests {
     }
 
     #[test]
+    fn copies_unaligned_host_subranges_into_independent_storage() {
+        let heap = Domain(nyar_gc_v0_create());
+        let scalar = |bytes| GuardedRegionV0 {
+            fixed: RegionV0 { bytes, reference_offsets: ptr::null(), reference_count: 0 },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        let contents = (0..513).map(|index| (index * 43 + 3) as u8).collect::<Vec<_>>();
+        unsafe {
+            let (mut backing, mut source) = (ptr::null_mut(), ptr::null_mut());
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, 1, &scalar(3), &scalar(1), contents.len(), &mut backing), Status::Ok);
+            ptr::copy_nonoverlapping(contents.as_ptr(), backing.add(3), contents.len());
+            assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, backing, 2, contents.len() - 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(0).fixed, ptr::null(), 0, &mut source), Status::Ok);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, source, backing, 1, contents.len() - 4), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, source), Status::Ok);
+
+            let len = contents.len() - 5;
+            for (root, start, end) in [(1, len, len), (2, 7, len)] {
+                let (mut holder, mut copied, mut count) = (ptr::null_mut(), ptr::null_mut(), 0);
+                assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(0).fixed, ptr::null(), 0, &mut holder), Status::Ok);
+                assert_eq!(nyar_gc_v0_set_root(heap.0, root, holder), Status::Ok);
+                assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, holder, source, start, end + 1), Status::InvalidArgument);
+                assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, holder, source, start, end), Status::Ok);
+                assert_eq!(nyar_gc_v0_borrow_plain_storage_view(heap.0, holder, 1, 1, &mut copied, &mut count), Status::Ok);
+                assert_eq!(slice::from_raw_parts(copied, count), &contents[(3 + start)..(3 + end)]);
+                if count != 0 {
+                    copied.write(contents[3 + start] ^ 0xff);
+                    let (mut src, mut src_len) = (ptr::null(), 0);
+                    assert_eq!(nyar_gc_v0_borrow_byte_window(heap.0, source, &mut src, &mut src_len), Status::Ok);
+                    assert_eq!(slice::from_raw_parts(src, src_len), &contents[3..3 + len]);
+                    assert_eq!(nyar_gc_v0_set_root(heap.0, 0, ptr::null()), Status::Ok);
+                    let mut swept = 0;
+                    assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                    assert_eq!(swept, 2);
+                    assert_eq!(copied.read(), contents[3 + start] ^ 0xff);
+                    assert_eq!(slice::from_raw_parts(copied.add(1), count - 1), &contents[4 + start..3 + end]);
+                }
+            }
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+        }
+    }
+
+    #[test]
     fn reachable_holders_keep_only_their_visible_storage_ranges() {
         let heap = Domain(nyar_gc_v0_create());
         let word = size_of::<usize>();
