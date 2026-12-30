@@ -10,6 +10,7 @@ pub mod host;
 pub mod input;
 pub mod runtime;
 pub mod time;
+#[cfg(feature = "dx12")]
 pub mod window;
 
 pub use frame_loop::{FrameLoop, FrameLoopConfig, StepMode};
@@ -26,4 +27,5 @@ pub use runtime::{
     RuntimeCommand, RuntimeCounters, RuntimeError, RuntimeStatus, ScriptEvent, ScriptHandler, StepContext, StepMailbox,
 };
 pub use time::{DropPolicy, FixedClock, FixedClockError, FramePlan, NANOS_PER_SECOND};
+#[cfg(feature = "dx12")]
 pub use window::{run_runtime_with, run_window_2d};
