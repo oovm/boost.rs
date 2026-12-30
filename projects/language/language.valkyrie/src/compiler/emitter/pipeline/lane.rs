@@ -1265,7 +1265,8 @@ mod tests {
             ], Vec::new()),
             CompilerSourceGroup::single_source("representation", "representation", concat!(
                 "namespace representation;\nusing adapter.auxiliary;\nusing std.primitive.i64;\n",
-                "private micro consume() -> i64 { return auxiliary() }",
+                "private micro consume() -> i64 { return auxiliary() }\n",
+                "private micro alternative() -> i64 { return auxiliary() }",
             )).with_direct_dependencies(vec!["adapter".into()]),
             CompilerSourceGroup::single_source("app", "app", "namespace app;\nusing std.primitive.i64;\n[export] micro entry() -> i64 { return 5_i64 }")
                 .with_direct_dependencies(vec!["adapter".into(), "representation".into()]).as_entry(),
@@ -1309,6 +1310,12 @@ mod tests {
 
         let ordinary_hash = super::super::evidence::semantic_closure_hash_for_groups(&groups, "x86_64");
         assert_ne!(closure_hash, ordinary_hash);
+        let replan = |sources: &[CompilerSourceGroup], key: &_| super::super::evidence::semantic_closure_hash_for_delivery(
+            sources, &[], std::slice::from_ref(key), "x86_64",
+        );
+        assert_eq!(replan(&groups, &key), closure_hash);
+        let alternative = micro_declaration_key("representation", "representation.v", &["representation".into()], "alternative");
+        assert_ne!(replan(&groups, &alternative), closure_hash, "same signature and dependency do not identify the selected entry point");
         let mut changed = groups.clone();
         changed[0].sources[1].source = changed[0].sources[1].source.replace("93_i64", "94_i64");
         let (changed_program, _, changed_hash) = compiler.compile_source_groups_with_private_callables(
@@ -1317,8 +1324,10 @@ mod tests {
         assert_eq!(program.surface_digest(), changed_program.surface_digest());
         assert_eq!(ordinary_hash, super::super::evidence::semantic_closure_hash_for_groups(&changed, "x86_64"));
         assert_ne!(closure_hash, changed_hash, "a private dependency body change invalidates delivery evidence");
+        assert_eq!(replan(&changed, &key), changed_hash);
 
         let missing = crate::compiler::semantic::closure::DeclarationKey { source_path: "other.v".into(), ..key };
+        assert_ne!(replan(&groups, &missing), closure_hash);
         assert!(compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[missing], "x86_64")
             .unwrap_err().to_string().contains("absent from the source inventory"));
     }

@@ -5,6 +5,7 @@ use compiler_types::combined_content_hash;
 use crate::compiler::valkyrie_mir::CompiledValkyrieProgram;
 
 use crate::compiler::hir::lowering::{CompilerSourceGroup, GeneratedSourceGroup};
+use crate::compiler::semantic::closure::{DeclarationKey, source_group_closure_with_private_callables};
 
 use super::context::CompilerHostProviderBinding;
 
@@ -124,8 +125,17 @@ pub fn host_provider_binding_hash_for_bindings(host_bindings: &[CompilerHostProv
 pub fn semantic_closure_hash_for_bindings(
     groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], arch: &str,
 ) -> String {
+    semantic_closure_hash_for_delivery(groups, bindings, &[], arch)
+}
+
+/// Recompute the compiler's source closure for a delivery with private guest
+/// entry points. The requested declaration keys come from the current binding,
+/// not the artifact under verification. Missing keys record a failed plan.
+pub fn semantic_closure_hash_for_delivery(
+    groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], private_callables: &[DeclarationKey], arch: &str,
+) -> String {
     // 闭包和摘要使用同一 Compiler 生产者，不能信任调用方提交的摘要。
-    let digest = match crate::compiler::semantic::closure::source_group_closure_with_host_bindings(groups, bindings, arch) {
+    let digest = match source_group_closure_with_private_callables(groups, bindings, private_callables, arch) {
         Ok(closure) => closure.digest,
         // 不可规划的入口不是一次成功闭包：摘要显式记录失败事实，供 freshness 区分。
         Err(error) => format!("closure-plan-error:{error}"),
