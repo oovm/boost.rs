@@ -288,6 +288,7 @@ struct FunctionLowerer<'a> {
     /// 已分配的持久槽数量（从 `local_count` 起）。
     persistent_used: u16,
     managed: Option<ManagedFrame<'a>>,
+    window_reads: &'a super::byte_window::VerifiedReads,
 }
 
 struct ManagedFrame<'a> {
@@ -315,6 +316,19 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
     }
 }
 
+fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType) -> Result<bool, String> {
+    let encoding = match carrier {
+        SemanticType::Utf8 => CanonicalPrimitiveType::Utf8,
+        _ => return managed_reference(ctx, carrier),
+    };
+    if ctx.linked().text_encoding_types.get(&ty) == Some(&encoding) && ctx.layout_for_type(ty)
+        .and_then(|id| ctx.aggregate_layouts().layout(id)).is_some_and(|layout| layout.storage == StorageKind::Reference)
+    {
+        return Ok(true);
+    }
+    managed_reference(ctx, carrier)
+}
+
 impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
@@ -322,7 +336,7 @@ impl<'a> ManagedFrame<'a> {
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| {
-            managed_reference(ctx, ty).map(|reference| (value, reference)).map_err(|error| {
+            managed_value_reference(ctx, function.value_types[&value], ty).map(|reference| (value, reference)).map_err(|error| {
                 format!("{error}: function={} value={value:?}", view.symbol)
             })
         })
@@ -1191,6 +1205,9 @@ impl FunctionLowerer<'_> {
             }
         };
         if let Some(import) = self.ctx.imports().get(&instance) {
+            if let Some(&operation) = self.window_reads.get(&instance) {
+                return self.emit_window_read(instruction, operation, arguments);
+            }
             // The runtime linker admits only the stable-reference identity leaf
             // here: it reads two borrowed bases, does not retain them or collect,
             // and uses the physical ABI without a hidden invocation argument.
@@ -1315,6 +1332,30 @@ impl FunctionLowerer<'_> {
     fn emit_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
         let slots = self.stage_call_arguments(symbol, parameter_types, arguments)?;
         self.emit_call_slots(symbol, slots)
+    }
+
+    fn emit_window_read(
+        &mut self, instruction: &ValkyrieMirInstruction, operation: super::byte_window::ReadOperation, arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        let runtime = self.managed.as_ref().ok_or("a rooted byte window read requires a managed frame")?.runtime;
+        let output = self.require_output_local(instruction)?;
+        let address = self.reserve_temps(1);
+        self.push(X64TextInstruction::LoadI64(0));
+        self.push(X64TextInstruction::StoreSlot(output));
+        self.push(X64TextInstruction::LoadSlotAddress(output));
+        self.push(X64TextInstruction::StoreSlot(address));
+        let mut slots = vec![self.heap_slot()];
+        for &arg in arguments { slots.push(self.value_local(arg)?); }
+        slots.push(address);
+        self.emit_integer_call_slots(operation.symbol(), &slots)?;
+        self.push(runtime.call(operation.symbol()));
+        self.push(X64TextInstruction::ZeroExtend32);
+        let ready = self.fresh_label();
+        self.push(X64TextInstruction::JumpIfZero(ready));
+        self.push(X64TextInstruction::Jump(self.failure_label));
+        self.push(X64TextInstruction::Label(ready));
+        self.uses_failure_exit = true;
+        Ok(())
     }
 
     fn emit_guest_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
@@ -3925,6 +3966,13 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedReads::new())
+}
+
+pub(super) fn lower_function_for_extension(
+    ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
+    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_reads: &super::byte_window::VerifiedReads,
+) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
     }
@@ -3969,6 +4017,7 @@ pub(super) fn lower_function_with_runtime(
         uses_failure_exit: false,
         persistent_used: 0,
         managed,
+        window_reads,
     };
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;

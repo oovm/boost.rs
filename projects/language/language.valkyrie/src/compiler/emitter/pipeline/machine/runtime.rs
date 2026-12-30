@@ -14,9 +14,18 @@ pub(super) fn link(
     ctx: &LaneContext,
     names: &mut BTreeMap<ItemInstanceId, String>,
 ) -> Result<Vec<X64ProgramFunction>, String> {
+    link_except_window_reads(ctx, names, &super::byte_window::VerifiedReads::new())
+}
+
+pub(super) fn link_except_window_reads(
+    ctx: &LaneContext,
+    names: &mut BTreeMap<ItemInstanceId, String>,
+    reads: &super::byte_window::VerifiedReads,
+) -> Result<Vec<X64ProgramFunction>, String> {
     let mut functions = Vec::new();
     let mut shared = None;
     for (&instance, import) in ctx.imports() {
+        if reads.contains_key(&instance) { continue; }
         if !import.links.iter().any(|link| link.matches_host_platform("runtime")) {
             continue;
         }

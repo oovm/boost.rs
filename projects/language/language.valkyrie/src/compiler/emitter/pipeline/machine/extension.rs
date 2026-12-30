@@ -240,7 +240,7 @@ pub(crate) fn frozen_python_module_name(target: &X64ProductTarget, host: HostMod
     })
 }
 
-fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, exports: &[ProjectedHostExport]) -> Result<()> {
+fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, exports: &[ProjectedHostExport]) -> Result<super::byte_window::VerifiedReads> {
     let function = ctx.function(&instance).ok_or("managed UTF-8 input constructor has no guest body")?;
     let bindings = &ctx.linked().text_encoding_types;
     // A folded encoding is not a physical representation. Resolve the result
@@ -264,10 +264,7 @@ fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, 
             }
         }
     }
-    // Neither a normal class reference nor an address grants a window lease.
-    // Keep this closed until the representation plan supplies the byte-window
-    // argument authority to guest code and verifies the produced owner.
-    Err("managed UTF-8 input constructor has no verified rooted byte window parameter and result ownership contract".into())
+    super::byte_window::verify_copy_input(ctx, instance)
 }
 
 /// 冻结导出面 → 目标私有宿主扩展输入（不编组宿主包装体、不编码、不写容器）。
@@ -303,6 +300,7 @@ pub(crate) fn build_extension_input(
         return Err(format!("宿主扩展 `{}` 的导出面为空：宿主扩展必须至少公开一个已冻结的导出函数", product.name()));
     }
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
+    let mut text_reads = super::byte_window::VerifiedReads::new();
     if managed {
         let first_text_input = methods.iter().find(|method| method.parameters.contains(&HostParameterKind::Utf8));
         if let Some(method) = methods.iter().find(|method| method.returns == HostValueKind::Utf8) {
@@ -311,7 +309,7 @@ pub(crate) fn build_extension_input(
         match (first_text_input, utf8_input_constructor) {
             (Some(method), None) => return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name)),
             (None, Some(_)) => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs".into()),
-            (Some(_), Some(instance)) => verify_managed_text_constructor(ctx, instance, &exports)?,
+            (Some(_), Some(instance)) => text_reads = verify_managed_text_constructor(ctx, instance, &exports)?,
             (None, None) => {}
         }
         for method in &methods {
@@ -327,11 +325,11 @@ pub(crate) fn build_extension_input(
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
-    let mut functions = super::runtime::link(ctx, &mut names)?;
+    let mut functions = super::runtime::link_except_window_reads(ctx, &mut names, &text_reads)?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
-        functions.push(lowerer::lower_function_with_runtime(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage))?);
+        functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
+            managed.then_some(NativeRuntimeLink::InImage), &text_reads)?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -430,7 +428,7 @@ pub(crate) fn build_extension_input(
     };
     // 文本载体描述按需提交：只有导出面实际编组 utf8 时，语言侧结算的布局事实
     // 才进入桥输入；不含 utf8 载体的扩展不携带，桥也不默认构造或读回。
-    let text_carrier = if methods.iter().any(HostMethod::uses_text_carrier) {
+    let text_carrier = if !managed && methods.iter().any(HostMethod::uses_text_carrier) {
         let layout = crate::compiler::valkyrie_mir::UTF8_TEXT_CARRIER_LAYOUT;
         Some(MachineTextCarrier {
             repr_field_byte_offset: layout.repr_field_byte_offset,
@@ -454,13 +452,107 @@ pub(crate) fn build_extension_input(
         text_carrier,
         int64_array,
     );
-    if managed { input.with_managed_runtime() } else { Ok(input) }
+    match (managed, utf8_input_constructor) {
+        (true, Some(instance)) => input.with_managed_text_input(names.get(&instance).ok_or("managed text constructor has no local symbol")?.clone()),
+        (true, None) => input.with_managed_runtime(),
+        (false, _) => Ok(input),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use compiler_emitter::emitter_backend_machine::X64Platform;
+
+    #[test]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[ignore = "requires the Win64 static runtime archive, MSVC tools and Node"]
+    fn managed_text_reads_are_bound_to_the_constructor_input() {
+        use crate::compiler::emitter::pipeline::lane::build_lane_context_with_private_callables;
+        use crate::compiler::hir::{ValkyrieCompiler, lowering::{CompilerSourceFile, CompilerSourceGroup}};
+        use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image};
+        use compiler_target::{ArtifactContract, TargetRequest};
+        use compiler_types::{DeclarationKey, DeclarationKind};
+        use data_checksum::sha2::Sha256;
+
+        let primitives = ["i64", "u64", "u8"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
+        let source = r#"namespace std.text;
+using std.primitive;
+[primitive(std::text::utf8)] class Utf8Text { count: u64, byte: u64 }
+type utf8 = Utf8Text;
+class Window {}
+class Escape { captured: Window }
+[x86_64_operator("long.compare_equal")] private micro is_zero_count(left: i64, right: i64) -> bool
+[runtime("readonly-byte-window/v0", "length")] private micro length(input: Window) -> u64
+[runtime("readonly-byte-window/v0", "read_byte")] private micro byte_at(input: Window, index: u64) -> u8
+private micro convert(input: Window) -> Utf8Text {
+    let n: u64 = length(input)
+    if is_zero_count(n as i64, 0_i64) { return Utf8Text { count: 0_u64, byte: 0_u64 } }
+    let mut index: u64 = 0_u64
+    if is_zero_count(n as i64, 1_i64) { index = n }
+    let first: u8 = byte_at(input, index)
+    return Utf8Text { count: n, byte: first as u64 }
+}
+[export] micro count(input: Utf8Text) -> i64 { return input.count as i64 }
+[export] micro first(input: Utf8Text) -> i64 { return input.byte as i64 }
+"#;
+        let build = |source: &str| {
+            let group = CompilerSourceGroup::from_source_files("app", "app", vec![
+                CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
+                CompilerSourceFile { path: "text.v".into(), source: source.into() },
+            ], Vec::new()).as_entry();
+            let role = DeclarationKey {
+                dependency_key: "app".into(), source_path: "text.v".into(), namespace: vec!["std".into(), "text".into()],
+                kind: DeclarationKind::Micro, owner: None, name: "convert".into(), member_selector: None,
+            };
+            let (program, instances, _) = ValkyrieCompiler::default()
+                .compile_source_groups_with_private_callables(&[group], &[], &[], &[role], "x86_64")
+                .map_err(|err| err.to_string())?;
+            let canonical = program.mir_program();
+            let fragment = canonical.linked.fragments.keys().next().unwrap();
+            let roots = canonical.linked.fragments[fragment].export_names.keys().copied().collect::<Vec<_>>();
+            let ctx = build_lane_context_with_private_callables(&program, fragment, &roots, &instances).map_err(|err| err.to_string())?;
+            let target = ResolvedTarget { request: TargetRequest::Node, platform: "x86_64-pc-windows-msvc".parse().unwrap(), contract: ArtifactContract::NodeApi };
+            build_extension_input(&ctx, &target, true, Some(instances[0]))
+        };
+
+        let input = build(source).expect("verified text constructor");
+        for (changed, expected) in [
+            (source.replace("length(input)", "length(Window {})"), "constructor's rooted input"),
+            (source.replace("let n: u64 = length(input)", "let escaped: Escape = Escape { captured: input }\n    let n: u64 = length(input)"), "cannot be stored"),
+            (source.replace("return input.count as i64", "return convert(Window {}).count as i64"), "cannot call or capture"),
+            (source.replace("input: Window) -> u64", "input: Window) -> i64").replace("length(input)", "length(input) as u64"), "invalid rooted byte window read signature"),
+        ] {
+            let Err(error) = build(&changed) else { panic!("accepted {changed}") };
+            assert!(error.contains(expected), "expected {expected}: {error}");
+        }
+        let path = |name: &str| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+        let bytes = std::fs::read(path("NYAR_GC_STATIC_ARCHIVE")).unwrap();
+        let digest = Sha256::digest(&bytes).into();
+        let archive = Win64ManagedRuntimeArchive::verify(bytes, digest).unwrap();
+        let folder = boost_fs::temp::create_folder().unwrap();
+        let image = assemble_win64_managed_extension_image(&input, &archive, Win64ManagedExtensionTools {
+            linker: &path("NYAR_WIN64_LINK"), librarian: &path("NYAR_WIN64_LIB"), kernel32: &path("NYAR_WIN64_KERNEL32"),
+        }, &folder.path().join("link")).expect("build managed image");
+        let addon = folder.path().join("text.node");
+        std::fs::write(&addon, image.executable).unwrap();
+        let output = std::process::Command::new("node.exe").args(["-e", r#"
+const assert = require('node:assert/strict');
+const addon = require(process.argv[1]);
+assert.deepEqual(Object.keys(addon).sort(), ['count', 'first']);
+for (let turn = 0; turn < 256; turn++) {
+    assert.throws(() => addon.first('x'), /native runtime .* failed/);
+    for (const text of ['', 'ab', '中🌱', '\0x']) {
+        const oracle = Buffer.from(text);
+        assert.equal(addon.count(text), BigInt(oracle.length));
+        assert.equal(addon.first(text), BigInt(oracle[0] ?? 0));
+    }
+}
+console.log('Managed source byte window: 2048 successful calls and 256 checked failures in one Node process');
+"#]).arg(addon).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    }
 
     fn instance(index: u32) -> ItemInstanceId {
         ItemInstanceId::from_index(index).expect("测试实例身份")
