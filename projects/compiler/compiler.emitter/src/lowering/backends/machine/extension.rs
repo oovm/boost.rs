@@ -283,6 +283,7 @@ const RUNTIME_SYMBOLS: &[&str] = &[
     "nyar_gc_v0_seal_byte_window", "nyar_gc_v0_retain_byte_window", "nyar_gc_v0_byte_window_len", "nyar_gc_v0_read_window_byte",
     "nyar_gc_v0_borrow_byte_window",
     "nyar_gc_v0_copy_byte_window_to_storage",
+    "nyar_gc_v0_borrow_plain_storage_view",
     "nyar_gc_v0_storage_allocate", "nyar_gc_v0_storage_view", "nyar_gc_v0_storage_truncate", "nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write",
     "nyar_gc_v0_collect", "nyar_gc_v0_stats", "nyar_gc_v0_set_root",
 ];

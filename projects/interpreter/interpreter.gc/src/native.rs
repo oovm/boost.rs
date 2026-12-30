@@ -456,7 +456,8 @@ impl NativeHeap {
     }
 
     /// Attaches an empty, writable typed storage range to an unpublished holder.
-    /// The backing has a separate lifetime and is never exposed as an address.
+    /// The backing has a separate lifetime. Allocation itself never exposes
+    /// its address; only a proven reference-free fixed view can borrow it.
     pub fn allocate_storage(
         &mut self, holder: usize, alignment: usize, element: TraceRegion, capacity: usize,
     ) -> Result<(), NativeHeapError> {
@@ -633,6 +634,25 @@ impl NativeHeap {
         self.windows.get(&slot).filter(|edge| {
             matches!(edge.access, WindowAccess::StorageOwner | WindowAccess::StorageRead | WindowAccess::StorageWrite)
         }).ok_or(NativeHeapError::InvalidElementExtent)
+    }
+
+    /// Resolves a fixed view of a reference-free element region. An owner
+    /// can shrink its range; direct access is granted only through a view.
+    /// The caller must keep that view rooted and use the exact closed type.
+    pub fn borrow_plain_storage_view(
+        &self, holder: usize, element_bytes: usize, writable: bool,
+    ) -> Result<(*mut u8, usize), NativeHeapError> {
+        let view = self.storage_window(holder)?;
+        if view.access == WindowAccess::StorageOwner || (writable && view.access != WindowAccess::StorageWrite) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let backing = self.objects[view.storage].as_ref().expect("live storage edge");
+        let (element, _) = backing.elements.as_ref().expect("typed storage layout");
+        if element.bytes != element_bytes || element.has_references() {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let base = backing.storage.as_ptr().wrapping_add(backing.start).cast::<u8>();
+        Ok((base.wrapping_add(view.elements.start * element.bytes).cast_mut(), view.elements.len()))
     }
 
     /// Copies one visible element, never an address into the backing store.

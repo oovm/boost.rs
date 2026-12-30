@@ -6,7 +6,7 @@ use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
     NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
-    Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
+    Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion, X86_64OperatorCode as Op,
     allocate_guarded_win64, allocate_untraced_bytes_win64, publish_initialized_extent_win64, replace_root_snapshot,
     allocate_typed_storage_win64, allocate_windowed_win64, clear_trace_window_win64, publish_trace_window_win64,
 };
@@ -98,6 +98,13 @@ struct Region {
     reference_count: usize,
 }
 
+#[repr(C)]
+struct GuardedRegion {
+    fixed: Region,
+    conditional: *const c_void,
+    conditional_count: usize,
+}
+
 #[test]
 #[ignore = "requires the separately built GC runtime DLL in NYAR_GC_RUNTIME_DLL"]
 fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
@@ -177,6 +184,40 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let (allocate_typed, typed_end) = allocate_typed_storage_win64(runtime_link, 0, 1, 1, element, 2, 3, 1, 0).unwrap();
     typed.extend(allocate_typed);
     typed.extend([Lir::LoadI64(1), Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
+    let direct_sum = |width: u8, writable: bool| {
+        let address = [
+            Lir::LoadSlot(6), Lir::LoadSlotToRcx(2), Lir::Operator(Op::I64Multiply),
+            Lir::LoadSlotToRcx(4), Lir::Operator(Op::I64Add),
+        ];
+        let instructions = vec![
+            Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 },
+            Lir::LoadI64(i64::from(width)), Lir::StoreSlot(2), Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(3),
+            Lir::LoadSlotToArg { slot: 0, index: 0 }, Lir::LoadSlotToArg { slot: 1, index: 1 },
+            Lir::LoadSlotToArg { slot: 2, index: 2 }, Lir::LoadSlotToArg { slot: 3, index: 3 },
+            Lir::StoreSlotAddressToStackArg { slot: 4, index: 0 }, Lir::StoreSlotAddressToStackArg { slot: 5, index: 1 },
+            runtime_link.call("nyar_gc_v0_borrow_plain_storage_view"), Lir::ZeroExtend32, Lir::JumpIfZero(1),
+            Lir::LoadI64(-1), Lir::Return, Lir::Label(1),
+            Lir::LoadI64(0), Lir::StoreSlot(6), Lir::StoreSlot(7),
+            Lir::Label(2), Lir::LoadSlot(6), Lir::LoadSlotToRcx(5), Lir::Operator(Op::I64CompareLessThanUnsigned), Lir::JumpIfZero(3),
+        ];
+        let mut instructions = instructions;
+        instructions.extend(address.iter().cloned());
+        instructions.push(Lir::LoadMemoryAtRax { width, signed: false });
+        if writable {
+            instructions.extend([Lir::AddRaxImmediate(-1), Lir::StoreSlot(8)]);
+            instructions.extend(address);
+            instructions.extend([Lir::LoadSlotToRdx(8), Lir::StoreMemoryAtRaxFromRdx { width }, Lir::LoadSlot(8)]);
+        }
+        instructions.extend([
+            Lir::LoadSlotToRcx(7), Lir::Operator(Op::I64Add), Lir::StoreSlot(7),
+            Lir::LoadSlot(6), Lir::AddRaxImmediate(1), Lir::StoreSlot(6), Lir::Jump(2),
+            Lir::Label(3), Lir::LoadSlot(7), Lir::Return,
+        ]);
+        let loop_start = instructions.iter().position(|op| *op == Lir::Label(2)).unwrap();
+        assert!(!instructions[loop_start..].iter().any(|op| matches!(op, Lir::CallImport { .. } | Lir::Call(_) | Lir::CallSlot { .. })));
+        let operation = if writable { "decrement" } else { "sum" };
+        X64ProgramFunction { name: format!("{operation}_width_{width}"), slot_count: 9, instructions }
+    };
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         X64ProgramFunction { name: "allocate_bytes".into(), slot_count: 9, instructions: allocate_bytes },
@@ -186,6 +227,9 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         X64ProgramFunction { name: "publish_window".into(), slot_count: 5, instructions: window },
         X64ProgramFunction { name: "clear_window".into(), slot_count: 2, instructions: clear },
         X64ProgramFunction { name: "attach_storage".into(), slot_count: typed_end, instructions: typed },
+        direct_sum(1, false), direct_sum(8, false), direct_sum(1, true), direct_sum(8, true),
+        make_thunk("allocate_storage", "nyar_gc_v0_storage_allocate", 5),
+        make_thunk("storage_view", "nyar_gc_v0_storage_view", 6),
         make_thunk("write_storage", "nyar_gc_v0_storage_write", 6),
         make_thunk("read_storage", "nyar_gc_v0_storage_read", 5),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
@@ -237,6 +281,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"write_storage"));
         let read_storage: unsafe extern "system" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> u32 =
             std::mem::transmute(symbol(&module, c"read_storage"));
+        let allocate_storage: unsafe extern "system" fn(*mut c_void, *const u8, usize, *const GuardedRegion, usize) -> u32 =
+            std::mem::transmute(symbol(&module, c"allocate_storage"));
+        let storage_view: unsafe extern "system" fn(*mut c_void, *const u8, *const u8, usize, usize, u32) -> u32 =
+            std::mem::transmute(symbol(&module, c"storage_view"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let collection_stats: unsafe extern "system" fn(*mut c_void, *mut NativeCollectionStats) -> u32 =
@@ -483,6 +531,40 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(count, 2);
         assert_eq!(stats(heap, &mut accounting), 0);
         assert_eq!(accounting.live_backing_bytes, 0);
+        for (width, name, write_name, values) in [
+            (1, c"sum_width_1", c"decrement_width_1", [13usize, 211, 255]),
+            (8, c"sum_width_8", c"decrement_width_8", [76_013usize, 241_211, 567_255]),
+        ] {
+            let sum: unsafe extern "system" fn(*mut c_void, *const u8) -> usize = std::mem::transmute(symbol(&module, name));
+            let decrement: unsafe extern "system" fn(*mut c_void, *const u8) -> usize = std::mem::transmute(symbol(&module, write_name));
+            let mut owner = ptr::null_mut();
+            let mut view = ptr::null_mut();
+            let mut mutable_view = ptr::null_mut();
+            for holder in [&mut owner, &mut view, &mut mutable_view] { assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, holder), 0); }
+            let layout = GuardedRegion {
+                fixed: Region { bytes: width, reference_offsets: ptr::null(), reference_count: 0 },
+                conditional: ptr::null(), conditional_count: 0,
+            };
+            assert_eq!(allocate_storage(heap, owner, width, &layout, values.len()), 0);
+            for (index, value) in values.iter().enumerate() {
+                assert_eq!(write_storage(heap, owner, index, value.to_le_bytes().as_ptr(), width, 1), 0);
+            }
+            assert_eq!(sum(heap, owner), usize::MAX);
+            assert_eq!(storage_view(heap, view, owner, 1, 3, 0), 0);
+            assert_eq!(storage_view(heap, mutable_view, owner, 1, 3, 1), 0);
+            assert_eq!(push_frame(heap, 2), 0);
+            assert_eq!(publish_two(heap, view.addr(), mutable_view.addr()), 0);
+            assert_eq!(collect(heap, &mut count), 0);
+            assert_eq!(count, 1, "only the old owner is gone");
+            assert_eq!(sum(heap, view), values[1] + values[2]);
+            assert_eq!(decrement(heap, view), usize::MAX);
+            assert_eq!(decrement(heap, mutable_view), values[1] + values[2] - 2);
+            assert_eq!(sum(heap, view), values[1] + values[2] - 2);
+            assert_eq!(pop_frame(heap), 0);
+            assert_eq!(collect(heap, &mut count), 0);
+            assert_eq!(count, 3);
+        }
+        eprintln!("Win64 fixed views: one acquisition per loop, direct 1- and 8-byte loads/stores, and no GC calls in the loop");
         destroy(foreign);
         destroy(heap);
     }

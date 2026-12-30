@@ -487,6 +487,33 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_truncate(heap: *mut Heap, holder: *c
     heap.0.truncate_storage(holder.addr(), len).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Acquires direct access to a fixed view that contains no traced references.
+/// The length is in elements; the owner, trace-only holders, and reference
+/// layouts do not grant this access. No copy or collection occurs.
+///
+/// # Safety
+/// Supply the verified closed element type, grant and physical stride. Both
+/// outputs are aligned and disjoint from each other and the heap. Keep the
+/// view rooted until the borrow ends. Only access complete slots below the
+/// returned count, and only write with a writable grant. The native mutator
+/// must serialize access; the pointer must not outlive or escape the view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_borrow_plain_storage_view(
+    heap: *mut Heap, holder: *const u8, element_bytes: usize, writable: u32, base: *mut *mut u8, len: *mut usize,
+) -> Status {
+    if writable > 1 || base.is_null() || len.is_null() || !base.is_aligned() || !len.is_aligned() {
+        return Status::InvalidArgument;
+    }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
+    match heap.0.borrow_plain_storage_view(holder.addr(), element_bytes, writable != 0) {
+        Ok((data, count)) => {
+            unsafe { base.write(data); len.write(count); }
+            Status::Ok
+        }
+        Err(error) => error.into(),
+    }
+}
+
 /// Materializes an element into a disjoint, caller-owned slot. Does not collect.
 ///
 /// # Safety
