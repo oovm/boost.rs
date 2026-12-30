@@ -308,7 +308,7 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
         | SemanticType::Integer64 { .. } | SemanticType::Float32 | SemanticType::Float64 => Ok(false),
         SemanticType::Function(_) | SemanticType::Tuple(_) => Ok(true),
         SemanticType::Apply(..) | SemanticType::Nominal { .. }
-            if ctx.linked().aggregate_layouts.frozen_layout(ty).is_some()
+            if ctx.aggregate_layouts().frozen_layout(ty).is_some()
                 || ctx.sum_layout_by_semantic_type().contains_key(ty)
                 || ctx.sum_layout_by_semantic_type().contains_key(&ty.contract_key()) => Ok(true),
         _ => Err(format!("managed Win64 representation is not established for {ty}")),
@@ -321,7 +321,11 @@ impl<'a> ManagedFrame<'a> {
         runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
-        let references = view.value_types.iter().map(|(&value, ty)| Ok((value, managed_reference(ctx, ty)?)))
+        let references = view.value_types.iter().map(|(&value, ty)| {
+            managed_reference(ctx, ty).map(|reference| (value, reference)).map_err(|error| {
+                format!("{error}: function={} value={value:?}", view.symbol)
+            })
+        })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut projected = BTreeMap::new();
         let mut sum_payloads = BTreeMap::new();
@@ -531,7 +535,9 @@ impl FunctionLowerer<'_> {
     fn traced_fields(&self, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
         let mut offsets = Vec::new();
         for (offset, width, ty) in layout_fields {
-            if managed_reference(self.ctx, ty)? {
+            if managed_reference(self.ctx, ty).map_err(|error| {
+                format!("{error}: function={} field byte offset={offset}", self.view.symbol)
+            })? {
                 if *width != 8 { return Err(format!("reference field {ty} is not a word at offset {offset}")); }
                 offsets.push(*offset);
             }
@@ -4163,6 +4169,28 @@ unite Reading {
             functions.push(lower_function_with_runtime(&ctx, instance, &reachable, &names, platform, &layouts, runtime)?);
         }
         Ok((functions, entry_name))
+    }
+
+    #[test]
+    fn managed_win64_traces_frozen_closed_generic_fields() {
+        let source = r#"namespace app;
+using std.primitive;
+
+class Cell<T> { value: T }
+structure Container { cell: Cell<i64> }
+
+[export(name: "run")]
+micro run(value: i64) -> i64 {
+    let cell = Cell::<i64> { value: value }
+    let record = Container { cell: cell }
+    return record.cell.value
+}
+"#;
+        let (functions, _) = lower_source_with_runtime(source, X64Platform::windows_x64(), Some(NativeRuntimeLink::InImage))
+            .expect("closed generic field is traced using its frozen layout");
+        assert!(functions.iter().flat_map(|function| &function.instructions).any(|instruction| {
+            matches!(instruction, X64TextInstruction::Call(target) if target == "nyar_gc_v0_allocate")
+        }));
     }
 
     #[test]
