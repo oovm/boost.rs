@@ -3,7 +3,7 @@
 
 use crate::mark;
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
-use core::{cell::Cell, mem::size_of, sync::atomic::{AtomicUsize, Ordering}};
+use core::{cell::Cell, mem::size_of, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
 
 const WORD: usize = size_of::<usize>();
 const MIN_COLLECTION_DEBT_BYTES: usize = 256 * 1024;
@@ -123,7 +123,18 @@ struct Allocation {
     requested_bytes: usize,
     prefix: TraceRegion,
     elements: Option<(TraceRegion, usize)>,
-    initialized: usize,
+    element_trace: ElementTrace,
+}
+
+#[derive(Clone, Copy)]
+enum ElementTrace {
+    Prefix(usize),
+    Windows,
+}
+
+struct TraceWindow {
+    storage: usize,
+    elements: Range<usize>,
 }
 
 impl Allocation {
@@ -131,37 +142,64 @@ impl Allocation {
         self.storage.capacity() * WORD
     }
 
-    fn visit_references(&self, mut visit: impl FnMut(usize)) {
-        let mut region = |shape: &TraceRegion, base: usize| {
-            let read = |offset: usize| self.storage[self.start + (base + offset) / WORD].get();
-            for offset in shape.reference_offsets.iter() {
-                visit(read(*offset));
-            }
-            for reference in shape.conditional.iter() {
-                if reference.guards.iter().all(|test| {
-                    let word = read(test.offset);
-                    match test.value {
-                        Discriminant::Word(expected) => word == expected,
-                        Discriminant::U32(expected) => {
-                            let bytes = word.to_ne_bytes();
-                            let start = test.offset % WORD;
-                            u32::from_ne_bytes(bytes[start..start + size_of::<u32>()].try_into().unwrap()) == expected
-                        }
+    fn visit_region(&self, shape: &TraceRegion, base: usize, mut visit: impl FnMut(usize)) {
+        let read = |offset: usize| self.storage[self.start + (base + offset) / WORD].get();
+        for offset in shape.reference_offsets.iter() {
+            visit(read(*offset));
+        }
+        for reference in shape.conditional.iter() {
+            if reference.guards.iter().all(|test| {
+                let word = read(test.offset);
+                match test.value {
+                    Discriminant::Word(expected) => word == expected,
+                    Discriminant::U32(expected) => {
+                        let bytes = word.to_ne_bytes();
+                        let start = test.offset % WORD;
+                        u32::from_ne_bytes(bytes[start..start + size_of::<u32>()].try_into().unwrap()) == expected
                     }
-                }) {
-                    visit(read(reference.offset));
                 }
-            }
-        };
-        region(&self.prefix, 0);
-        if let Some((element, _)) = &self.elements
-            && element.has_references()
-        {
-            for index in 0..self.initialized {
-                region(element, self.prefix.bytes + index * element.bytes);
+            }) {
+                visit(read(reference.offset));
             }
         }
     }
+
+    fn visit_elements(&self, elements: Range<usize>, mut visit: impl FnMut(usize)) {
+        if let Some((element, _)) = &self.elements
+            && element.has_references()
+        {
+            for index in elements {
+                self.visit_region(element, self.prefix.bytes + index * element.bytes, &mut visit);
+            }
+        }
+    }
+}
+
+/// Scan each element at most once across all discovered windows on a storage
+/// slot. Keep only the disjoint scanned intervals, independent of capacity.
+fn visit_new_elements(
+    scanned: &mut BTreeMap<(usize, usize), usize>, storage: usize, elements: Range<usize>, mut visit: impl FnMut(Range<usize>),
+) {
+    if elements.is_empty() { return; }
+    let mut start = elements.start;
+    let mut cursor = start;
+    let end = elements.end;
+    if let Some((&key, &previous_end)) = scanned.range((storage, 0)..=(storage, start)).next_back()
+        && previous_end >= start
+    {
+        if previous_end >= end { return; }
+        scanned.remove(&key);
+        start = key.1;
+        cursor = previous_end;
+    }
+    while let Some((&key, &next_end)) = scanned.range((storage, cursor)..=(storage, end)).next() {
+        if cursor < key.1 { visit(cursor..key.1); }
+        scanned.remove(&key);
+        cursor = next_end;
+        if cursor >= end { break; }
+    }
+    if cursor < end { visit(cursor..end); }
+    scanned.insert((storage, start), cursor.max(end));
 }
 
 /// Per-domain payload accounting. Backing bytes include alignment padding and
@@ -195,6 +233,7 @@ pub struct NativeHeapStats {
 pub struct NativeHeap {
     objects: Vec<Option<Allocation>>,
     by_address: BTreeMap<usize, usize>,
+    windows: BTreeMap<usize, TraceWindow>,
     free: Vec<usize>,
     marked: Vec<bool>,
     pending: Vec<usize>,
@@ -335,11 +374,34 @@ impl NativeHeap {
         elements: Option<(TraceRegion, usize)>,
         initialized: usize,
     ) -> Result<*mut u8, NativeHeapError> {
-        if !alignment.is_power_of_two() {
-            return Err(NativeHeapError::InvalidAlignment);
-        }
         if initialized > elements.as_ref().map_or(0, |(_, count)| *count) {
             return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.allocate_object(alignment, prefix, elements, ElementTrace::Prefix(initialized))
+    }
+
+    /// Allocates trailing storage whose initialized elements are traced only
+    /// through reachable holders. Rooting the backing object alone keeps its
+    /// bytes and fixed prefix alive, but does not expose trailing elements.
+    pub fn allocate_windowed(
+        &mut self,
+        alignment: usize,
+        prefix: TraceRegion,
+        element: TraceRegion,
+        count: usize,
+    ) -> Result<*mut u8, NativeHeapError> {
+        self.allocate_object(alignment, prefix, Some((element, count)), ElementTrace::Windows)
+    }
+
+    fn allocate_object(
+        &mut self,
+        alignment: usize,
+        prefix: TraceRegion,
+        elements: Option<(TraceRegion, usize)>,
+        element_trace: ElementTrace,
+    ) -> Result<*mut u8, NativeHeapError> {
+        if !alignment.is_power_of_two() {
+            return Err(NativeHeapError::InvalidAlignment);
         }
         let mut bytes = prefix.bytes;
         if let Some((element, count)) = &elements {
@@ -366,12 +428,13 @@ impl NativeHeap {
             return Err(NativeHeapError::InvalidAlignment);
         }
         let pointer = storage.as_mut_ptr().wrapping_add(start).cast::<u8>();
-        let object = Allocation { storage, start, requested_bytes: bytes, prefix, elements, initialized };
+        let object = Allocation { storage, start, requested_bytes: bytes, prefix, elements, element_trace };
         let backing_bytes = object.backing_bytes();
         let slot = if let Some(slot) = self.free.pop() {
             self.objects[slot] = Some(object);
             slot
         } else {
+            self.objects.try_reserve(1).map_err(|_| NativeHeapError::AllocationTooLarge)?;
             self.objects.push(Some(object));
             self.objects.len() - 1
         };
@@ -396,10 +459,40 @@ impl NativeHeap {
     pub fn set_initialized(&mut self, base: usize, initialized: usize) -> Result<(), NativeHeapError> {
         let slot = *self.by_address.get(&base).ok_or(NativeHeapError::UnknownReference(base))?;
         let object = self.objects[slot].as_mut().expect("mapped native slot must be live");
-        if !object.elements.as_ref().is_some_and(|(_, count)| initialized <= *count) {
+        if !matches!(object.element_trace, ElementTrace::Prefix(_))
+            || !object.elements.as_ref().is_some_and(|(_, count)| initialized <= *count)
+        {
             return Err(NativeHeapError::InvalidElementExtent);
         }
-        object.initialized = initialized;
+        object.element_trace = ElementTrace::Prefix(initialized);
+        Ok(())
+    }
+
+    /// Replaces the holder's single visible range of windowed storage. An empty
+    /// range still keeps the backing object live. The caller must finish writing
+    /// all active reference words before exposing them at a safepoint. Bytes
+    /// outside a live window can contain stale references and must not be
+    /// republished without establishing their liveness again.
+    /// Rejected bounds, foreign objects and prefix-traced allocations leave the
+    /// old edge intact. Multiple holders may refer to the same storage.
+    pub fn set_trace_window(&mut self, holder: usize, base: usize, elements: Range<usize>) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        let storage = *self.by_address.get(&base).ok_or(NativeHeapError::UnknownReference(base))?;
+        let object = self.objects[storage].as_ref().expect("mapped native slot must be live");
+        if !matches!(object.element_trace, ElementTrace::Windows) || elements.start > elements.end
+            || !object.elements.as_ref().is_some_and(|(_, count)| elements.end <= *count)
+        {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.windows.insert(holder, TraceWindow { storage, elements });
+        Ok(())
+    }
+
+    /// Removes a holder's edge once it no longer exposes the backing object.
+    /// A caller with other live holders must leave their edges unchanged.
+    pub fn clear_trace_window(&mut self, holder: usize) -> Result<(), NativeHeapError> {
+        let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        self.windows.remove(&slot);
         Ok(())
     }
 
@@ -424,9 +517,12 @@ impl NativeHeap {
     /// An unknown root or a reachable invalid edge aborts before sweeping. A pointer
     /// into an object body cannot serve as a root: callers must publish the base.
     pub fn collect(&mut self) -> Result<usize, NativeHeapError> {
+        let slots = self.objects.len();
+        self.marked.try_reserve(slots.saturating_sub(self.marked.len())).map_err(|_| NativeHeapError::AllocationTooLarge)?;
+        self.pending.clear();
+        self.pending.try_reserve(self.live_count()).map_err(|_| NativeHeapError::AllocationTooLarge)?;
         self.marked.resize(self.objects.len(), false);
         self.marked.fill(false);
-        self.pending.clear();
 
         for address in self.root_slots.iter().chain(self.host_roots.values()).copied().filter(|address| *address != 0) {
             let slot = self.by_address.get(&address).copied().ok_or(NativeHeapError::UnknownReference(address))?;
@@ -434,16 +530,30 @@ impl NativeHeap {
         }
 
         let mut invalid = None;
+        let mut scanned = BTreeMap::new();
         while mark::scan_next(&mut self.marked, &mut self.pending, |slot, visit| {
             let object = self.objects[slot].as_ref().expect("mapped native slot must be live");
-            object.visit_references(|address| {
+            let mut edge = |address| {
                 if address != 0 {
                     match self.by_address.get(&address) {
                         Some(&child) => visit(child),
                         None => { invalid.get_or_insert(address); }
                     }
                 }
-            });
+            };
+            object.visit_region(&object.prefix, 0, &mut edge);
+            if let ElementTrace::Prefix(initialized) = object.element_trace {
+                object.visit_elements(0..initialized, &mut edge);
+            }
+            if let Some(window) = self.windows.get(&slot) {
+                let storage = self.objects[window.storage].as_ref().expect("live window must refer to live storage");
+                if storage.elements.as_ref().is_some_and(|(element, _)| element.has_references()) {
+                    visit_new_elements(&mut scanned, window.storage, window.elements.clone(), |range| {
+                        storage.visit_elements(range, &mut edge);
+                    });
+                }
+                visit(window.storage);
+            }
         }) {
             if let Some(address) = invalid {
                 return Err(NativeHeapError::UnknownReference(address));
@@ -451,11 +561,14 @@ impl NativeHeap {
         }
 
         let before = self.live_count();
+        let dead = self.by_address.values().filter(|&&slot| !self.marked[slot]).count();
+        self.free.try_reserve(dead).map_err(|_| NativeHeapError::AllocationTooLarge)?;
         self.by_address.retain(|_, slot| {
             if self.marked[*slot] {
                 true
             } else {
                 let object = self.objects[*slot].take().expect("mapped native slot must be live");
+                self.windows.remove(slot);
                 let backing_bytes = object.backing_bytes();
                 self.stats.live_requested_bytes -= object.requested_bytes;
                 self.stats.live_backing_bytes -= backing_bytes;
@@ -485,6 +598,20 @@ mod tests {
 
     fn region(words: usize, refs: &[usize]) -> TraceRegion {
         TraceRegion::new(words * WORD, refs.iter().map(|index| index * WORD).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn late_discovered_and_overlapping_windows_scan_each_visible_element_once() {
+        use alloc::collections::BTreeMap;
+        let mut scanned = BTreeMap::new();
+        let mut visits = [0; 16];
+        for range in [2..5, 10..12, 3..4, 6..8, 4..11, 1..3, 12..13, 15..16, 14..14] {
+            super::visit_new_elements(&mut scanned, 3, range, |fresh| {
+                visits[fresh].iter_mut().for_each(|count| *count += 1);
+            });
+        }
+        assert_eq!(visits, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1]);
+        super::visit_new_elements(&mut scanned, 4, 2..3, |fresh| assert_eq!(fresh, 2..3));
     }
 
     #[test]

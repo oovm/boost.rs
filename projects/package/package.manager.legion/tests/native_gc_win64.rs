@@ -8,6 +8,7 @@ use compiler_emitter::emitter_backend_machine::{
     NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
     Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
     allocate_guarded_win64, allocate_untraced_bytes_win64, publish_initialized_extent_win64, replace_root_snapshot,
+    allocate_windowed_win64, clear_trace_window_win64, publish_trace_window_win64,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -156,6 +157,17 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let (allocation, scratch_end) = allocate_guarded_win64(runtime_link, 0, layout, 2, 1, 0).unwrap();
     allocate_elements.extend(allocation);
     allocate_elements.extend([Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
+    let mut allocate_windowed = vec![Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }];
+    let (allocation, window_scratch_end) = allocate_windowed_win64(runtime_link, 0, layout, 2, 1, 0).unwrap();
+    allocate_windowed.extend(allocation);
+    allocate_windowed.extend([Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
+    let mut window: Vec<_> = (0u8..4).map(|index| Lir::LoadParam { index, slot: u16::from(index) }).collect();
+    window.push(Lir::LoadStackParam { index: 0, slot: 4 });
+    window.extend(publish_trace_window_win64(runtime_link, 0, 1, 2, 3, 4));
+    window.push(Lir::Return);
+    let mut clear = vec![Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }];
+    clear.extend(clear_trace_window_win64(runtime_link, 0, 1));
+    clear.push(Lir::Return);
     let mut extent: Vec<_> = (0..3).map(|index| Lir::LoadParam { index, slot: u16::from(index) }).collect();
     extent.extend(publish_initialized_extent_win64(runtime_link, 0, 1, 2));
     extent.push(Lir::Return);
@@ -163,7 +175,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         X64ProgramFunction { name: "allocate_bytes".into(), slot_count: 9, instructions: allocate_bytes },
         X64ProgramFunction { name: "allocate_elements".into(), slot_count: scratch_end, instructions: allocate_elements },
+        X64ProgramFunction { name: "allocate_windowed".into(), slot_count: window_scratch_end, instructions: allocate_windowed },
         X64ProgramFunction { name: "publish_extent".into(), slot_count: 3, instructions: extent },
+        X64ProgramFunction { name: "publish_window".into(), slot_count: 5, instructions: window },
+        X64ProgramFunction { name: "clear_window".into(), slot_count: 2, instructions: clear },
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
@@ -200,6 +215,12 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"allocate_elements"));
         let publish_extent: unsafe extern "system" fn(*mut c_void, *mut u8, usize) -> u32 =
             std::mem::transmute(symbol(&module, c"publish_extent"));
+        let allocate_windowed: unsafe extern "system" fn(*mut c_void, usize) -> *mut u8 =
+            std::mem::transmute(symbol(&module, c"allocate_windowed"));
+        let publish_window: unsafe extern "system" fn(*mut c_void, *mut u8, *mut u8, usize, usize) -> u32 =
+            std::mem::transmute(symbol(&module, c"publish_window"));
+        let clear_window: unsafe extern "system" fn(*mut c_void, *mut u8) -> u32 =
+            std::mem::transmute(symbol(&module, c"clear_window"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
@@ -380,6 +401,31 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 2);
+
+        let backing = allocate_windowed(heap, 3);
+        assert!(!backing.is_null());
+        assert!(allocate_windowed(heap, usize::MAX).is_null());
+        let (mut view, mut value) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut view), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut value), 0);
+        value.cast::<usize>().write(829);
+        let inside = backing.add(8 + 2 * 24);
+        inside.add(4).cast::<u32>().write(7);
+        inside.add(8).cast::<usize>().write(91);
+        inside.add(16).cast::<usize>().write(value.addr());
+        assert_eq!(push_frame(heap, 1), 0);
+        assert_eq!(publish_one(heap, view.addr()), 0);
+        assert_eq!(publish_window(heap, view, backing, 2, 3), 0);
+        assert_eq!(publish_window(heap, view, backing, 2, 4), 1);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 0);
+        assert_eq!(value.cast::<usize>().read(), 829);
+        assert_eq!(clear_window(heap, view), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 2);
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 1);
         destroy(foreign);
         destroy(heap);
     }

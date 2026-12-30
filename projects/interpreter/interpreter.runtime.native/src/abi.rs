@@ -299,7 +299,7 @@ pub unsafe extern "C" fn nyar_gc_v0_allocate(
     count: usize,
     out: *mut *mut u8,
 ) -> Status {
-    unsafe { allocate_with(heap, alignment, prefix, element, count, count, out, copy_region) }
+    unsafe { allocate_with(heap, alignment, prefix, element, count, Some(count), out, copy_region) }
 }
 
 /// Allocates a zeroed object with conditionally traced reference words.
@@ -319,7 +319,29 @@ pub unsafe extern "C" fn nyar_gc_v0_allocate_guarded(
     count: usize,
     out: *mut *mut u8,
 ) -> Status {
-    unsafe { allocate_with(heap, alignment, prefix, element, count, 0, out, copy_guarded_region) }
+    unsafe { allocate_with(heap, alignment, prefix, element, count, Some(0), out, copy_guarded_region) }
+}
+
+/// Allocates zeroed storage whose trailing elements are traced only through
+/// ranges published by reachable holders. Fixed fields are always traced.
+/// The element descriptor is required even when the capacity is zero.
+///
+/// # Safety
+/// Same requirements as `nyar_gc_v0_allocate_guarded`. The caller must publish
+/// a trace window before depending on any reference in the trailing storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_allocate_windowed(
+    heap: *mut Heap,
+    alignment: usize,
+    prefix: *const GuardedRegionV0,
+    element: *const GuardedRegionV0,
+    count: usize,
+    out: *mut *mut u8,
+) -> Status {
+    if element.is_null() {
+        return Status::InvalidArgument;
+    }
+    unsafe { allocate_with(heap, alignment, prefix, element, count, None, out, copy_guarded_region) }
 }
 
 unsafe fn allocate_with<T>(
@@ -328,7 +350,7 @@ unsafe fn allocate_with<T>(
     prefix: *const T,
     element: *const T,
     count: usize,
-    initialized: usize,
+    initialized: Option<usize>,
     out: *mut *mut u8,
     copy: unsafe fn(&T) -> Result<TraceRegion, Status>,
 ) -> Status {
@@ -351,7 +373,14 @@ unsafe fn allocate_with<T>(
         Ok(region) => region.map(|region| (region, count)),
         Err(status) => return status,
     };
-    match heap.0.allocate_with_extent(alignment, prefix, elements, initialized) {
+    let allocation = if let Some(initialized) = initialized {
+        heap.0.allocate_with_extent(alignment, prefix, elements, initialized)
+    } else if let Some((element, count)) = elements {
+        heap.0.allocate_windowed(alignment, prefix, element, count)
+    } else {
+        return Status::InvalidArgument;
+    };
+    match allocation {
         Ok(base) => {
             unsafe { ptr::write(out, base) };
             Status::Ok
@@ -374,6 +403,33 @@ pub unsafe extern "C" fn nyar_gc_v0_set_initialized(heap: *mut Heap, base: *cons
         return Status::InvalidArgument;
     };
     heap.0.set_initialized(base.addr(), count).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Publishes or replaces the trailing element range held by an object. The
+/// half-open range may be empty; the holder still keeps the backing object live.
+/// The old edge remains in place on rejection. This does not collect.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. The selected active
+/// reference words must be initialized to null or live objects in the heap.
+/// The caller must also update its guest representation before the next safepoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_set_trace_window(
+    heap: *mut Heap, holder: *const u8, backing: *const u8, start: usize, end: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.set_trace_window(holder.addr(), backing.addr(), start..end).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Removes the trailing storage edge held by a live object. This does not collect.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. After removal, the
+/// holder must no longer rely on the edge to keep any storage or value live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_clear_trace_window(heap: *mut Heap, holder: *const u8) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.clear_trace_window(holder.addr()).map_or_else(Status::from, |()| Status::Ok)
 }
 
 /// Collects after all live roots have been published; reports the number of swept objects.

@@ -230,6 +230,24 @@ pub fn allocate_guarded_win64(
     runtime: NativeRuntimeLink<'_>, heap: u16, layout: Win64GuardedAllocation<'_>, scratch: u16,
     success: u32, failure: u32,
 ) -> Result<(Vec<X64TextInstruction>, u16), String> {
+    emit_guarded_allocation_win64(runtime, "nyar_gc_v0_allocate_guarded", heap, layout, scratch, success, failure)
+}
+
+/// Allocates trailing storage traced through explicitly published holder
+/// windows. A trailing region is required. Scratch, result and failure
+/// follow allocate_guarded_win64. This operation cannot collect.
+pub fn allocate_windowed_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, layout: Win64GuardedAllocation<'_>, scratch: u16,
+    success: u32, failure: u32,
+) -> Result<(Vec<X64TextInstruction>, u16), String> {
+    if layout.tail.is_none() { return Err("Win64 windowed storage requires an element layout".into()); }
+    emit_guarded_allocation_win64(runtime, "nyar_gc_v0_allocate_windowed", heap, layout, scratch, success, failure)
+}
+
+fn emit_guarded_allocation_win64(
+    runtime: NativeRuntimeLink<'_>, symbol: &str, heap: u16, layout: Win64GuardedAllocation<'_>, scratch: u16,
+    success: u32, failure: u32,
+) -> Result<(Vec<X64TextInstruction>, u16), String> {
     if !layout.alignment.is_power_of_two() || layout.tail.is_some_and(|(tail, _)| tail.bytes == 0) {
         return Err("invalid Win64 guarded allocation layout".into());
     }
@@ -250,7 +268,7 @@ pub fn allocate_guarded_win64(
         LoadSlotToArg { slot: args, index: 2 }, LoadSlotToArg { slot: args - 1, index: 3 },
         capacity.map_or(ZeroStackArg(0), |slot| StoreSlotToStackArg { slot, index: 0 }),
         StoreSlotAddressToStackArg { slot: args - 3, index: 1 },
-        runtime.call("nyar_gc_v0_allocate_guarded"),
+        runtime.call(symbol),
         ZeroExtend32, JumpIfZero(success), Jump(failure), Label(success), LoadSlot(args - 3),
     ]);
     Ok((writer.instructions, end))
@@ -262,6 +280,24 @@ pub fn allocate_guarded_win64(
 pub fn publish_initialized_extent_win64(runtime: NativeRuntimeLink<'_>, heap: u16, base: u16, count: u16) -> [X64TextInstruction; 5] {
     [LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: base, index: 1 },
         LoadSlotToArg { slot: count, index: 2 }, runtime.call("nyar_gc_v0_set_initialized"), ZeroExtend32]
+}
+
+/// Replaces the holder's edge to the backing allocation and publishes the
+/// half-open element range. The adapter must prove initialization and ownership.
+/// This cannot collect and returns a zero-extended ABI status in rax.
+pub fn publish_trace_window_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, holder: u16, backing: u16, start: u16, end: u16,
+) -> [X64TextInstruction; 7] {
+    [LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: holder, index: 1 },
+        LoadSlotToArg { slot: backing, index: 2 }, LoadSlotToArg { slot: start, index: 3 },
+        StoreSlotToStackArg { slot: end, index: 0 }, runtime.call("nyar_gc_v0_set_trace_window"), ZeroExtend32]
+}
+
+/// Removes a holder's edge after its guest representation stops using it.
+/// This cannot collect and returns a zero-extended ABI status in rax.
+pub fn clear_trace_window_win64(runtime: NativeRuntimeLink<'_>, heap: u16, holder: u16) -> [X64TextInstruction; 4] {
+    [LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: holder, index: 1 },
+        runtime.call("nyar_gc_v0_clear_trace_window"), ZeroExtend32]
 }
 
 fn emit_region_allocation_win64(

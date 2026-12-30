@@ -163,6 +163,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reachable_holders_keep_only_their_visible_storage_ranges() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let fixed = GuardedRegionV0 { fixed: RegionV0 { ..plain }, conditional: ptr::null(), conditional_count: 0 };
+        let tags = [TagTestV0 { offset: 0, width: word, expected: 1 }];
+        let references = [ConditionalReferenceV0 { offset: word, tests: tags.as_ptr(), test_count: tags.len() }];
+        let element = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: 2 * word, ..plain },
+            conditional: references.as_ptr(), conditional_count: references.len(),
+        };
+        let offsets = [0];
+        let traced = RegionV0 { bytes: word, reference_offsets: offsets.as_ptr(), reference_count: offsets.len() };
+        let prefix = GuardedRegionV0 { fixed: RegionV0 { ..traced }, ..fixed };
+        // The storage prefix and an element both link back to a holder. Use
+        // explicit safe points while constructing, rebinding and dropping views.
+        unsafe {
+            let (mut list, mut left, mut right, mut backing, mut replacement, mut swept) =
+                (ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), 0);
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 3), Status::Ok);
+            for holder in [&mut list, &mut left, &mut right] {
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, holder), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, list), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 1, left), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 2, right), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, word, &prefix, &element, 6, &mut backing), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, list, backing, 0, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 0);
+
+            let mut payloads = [ptr::null_mut(); 4];
+            for (index, payload) in payloads.iter_mut().enumerate() {
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &traced, ptr::null(), 0, payload), Status::Ok);
+                let marker = backing.cast::<usize>().add(1 + (index + 1) * 2);
+                marker.write(1);
+                marker.add(1).write(payload.addr());
+            }
+            let [first, gap, last, inactive] = payloads;
+            first.cast::<usize>().write(left.addr());
+            backing.cast::<usize>().write(first.addr());
+            let inactive_tag = backing.cast::<usize>().add(9);
+            inactive_tag.write(0);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, list, backing, 1, 5), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, left, backing, 1, 2), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, right, backing, 3, 5), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, right, backing, 3, 7), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, right, backing, 5, 3), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, right, first, 0, 0), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_set_initialized(heap.0, backing, 6), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_clear_trace_window(heap.0, list), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, word, &fixed, &element, 10, &mut replacement), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, list, replacement, 0, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 2, "the gap and inactive variant must be swept");
+            for address in [gap, inactive] {
+                let mut rejected = core::mem::MaybeUninit::uninit();
+                assert_eq!(nyar_gc_v0_hold_host_root(heap.0, address, rejected.as_mut_ptr()), Status::UnknownReference);
+            }
+            let mut retained = core::mem::MaybeUninit::uninit();
+            assert_eq!(nyar_gc_v0_hold_host_root(heap.0, last, retained.as_mut_ptr()), Status::Ok);
+            assert_eq!(nyar_gc_v0_release_host_root(heap.0, retained.as_ptr()), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 2, ptr::null()), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 2, "dropping the right view also drops its last payload");
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 1, ptr::null()), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 3, "the backing, the remaining view and the payload cycle are dead");
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 2);
+        }
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn packed_tags_keep_only_the_active_payload() {
