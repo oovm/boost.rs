@@ -3784,24 +3784,50 @@ impl ResidentScene {
         if material.rgba.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
             return Err(map_backend_err(BackendError(format!("scene material {} rgba must be finite in 0..=1", material.id))));
         }
+        let old_material = self.materials.get(&material.id).cloned();
+        let albedo_changed = old_material.as_ref().is_none_or(|old| old.texture != material.texture);
+        let lightmap_changed = old_material.as_ref().is_none_or(|old| old.lightmap != material.lightmap);
         let device = self.device.clone();
         let queue = self.queue.clone();
         let allocator = self.allocator.clone();
         let fence = self.fence.clone();
         let fence_event = self.fence_event;
         let mut fence_value = self.fence_value;
-        let albedo = match &material.texture {
-            Some(texture) => Some(unsafe {
-                scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
-            }),
-            None => None,
+        let albedo = if albedo_changed {
+            match &material.texture {
+                Some(texture) => Some(unsafe {
+                    scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
+                }),
+                None => None,
+            }
+        } else {
+            None
         };
-        let lightmap = match &material.lightmap {
-            Some(texture) => Some(unsafe {
-                scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
-            }),
-            None => None,
+        let lightmap = if lightmap_changed {
+            match &material.lightmap {
+                Some(texture) => Some(unsafe {
+                    scene_upload_texture(&device, &queue, &allocator, &fence, &mut fence_value, fence_event, texture)?
+                }),
+                None => None,
+            }
+        } else {
+            None
         };
+        if albedo_changed {
+            if let Some(texture) = &material.texture {
+                self.stats.texture_uploads += 1;
+                self.stats.texture_upload_bytes += texture.rgba.len() as u64;
+            }
+        }
+        if lightmap_changed {
+            if let Some(texture) = &material.lightmap {
+                let bytes = texture.rgba.len() as u64;
+                self.stats.texture_uploads += 1;
+                self.stats.texture_upload_bytes += bytes;
+                self.stats.lightmap_update_bytes += bytes;
+            }
+        }
+        self.stats.material_updates += 1;
         self.fence_value = fence_value;
         self.materials.insert(material.id, material.clone());
         if let Some(gpu) = self.gpu.as_mut() {
@@ -3836,8 +3862,12 @@ impl ResidentScene {
                     }
                 }
             };
-            bind(0, slot, albedo);
-            bind(1, slot + 1, lightmap);
+            if albedo_changed {
+                bind(0, slot, albedo);
+            }
+            if lightmap_changed {
+                bind(1, slot + 1, lightmap);
+            }
         }
         Ok(())
     }
@@ -3869,6 +3899,7 @@ impl ResidentScene {
             let index_host: Vec<u8> = geometry.indices.iter().flat_map(|index| index.to_le_bytes()).collect();
             let (vertices, indices) = unsafe { (scene_upload(&self.device, &vertex_host)?, scene_upload(&self.device, &index_host)?) };
             self.stats.geometry_uploads += 1;
+            self.stats.resident_geometry_bytes += (vertex_host.len() + index_host.len()) as u64;
             geometry_gpu.insert(
                 *id,
                 SceneGpuGeometry {
@@ -3938,6 +3969,7 @@ impl ResidentScene {
                     self.device.CreateShaderResourceView(&resource, Some(&view_desc), albedo_handle);
                 }
                 textures.insert((*id, 0), resource);
+                self.stats.resident_texture_bytes += texture.rgba.len() as u64;
             }
             else {
                 unsafe {
@@ -3961,6 +3993,7 @@ impl ResidentScene {
                     self.device.CreateShaderResourceView(&resource, Some(&view_desc), lightmap_handle);
                 }
                 textures.insert((*id, 1), resource);
+                self.stats.resident_texture_bytes += lightmap.rgba.len() as u64;
             }
             else {
                 unsafe {

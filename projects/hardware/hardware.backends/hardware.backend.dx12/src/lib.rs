@@ -333,6 +333,18 @@ pub struct SceneStats {
     pub region_readbacks: u64,
     /// Times GPU resources were rebuilt from CPU descriptions after loss.
     pub device_rebuilds: u32,
+    /// Albedo/lightmap texture uploads after initial creation.
+    pub texture_uploads: u64,
+    /// Bytes uploaded by albedo/lightmap texture updates.
+    pub texture_upload_bytes: u64,
+    /// Material records updated in place.
+    pub material_updates: u64,
+    /// Lightmap-only bytes uploaded by material updates.
+    pub lightmap_update_bytes: u64,
+    /// Geometry buffer bytes currently resident.
+    pub resident_geometry_bytes: u64,
+    /// Texture bytes currently resident (excluding the 1x1 default texture).
+    pub resident_texture_bytes: u64,
 }
 
 /// One step that stays on the CPU (or a host responsibility), with its owner

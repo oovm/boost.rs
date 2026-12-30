@@ -559,6 +559,11 @@ impl Dx12Scene3dRenderer {
         self.swapchain.is_some()
     }
 
+    /// 常驻 GPU 场景的分配与增量上传统计。
+    pub fn resident_stats(&self) -> Option<hardware_backend_dx12::SceneStats> {
+        self.resident.as_ref().map(|resident| resident.stats())
+    }
+
     /// 截至目前的整帧颜色/对象 ID/深度读回次数。
     pub fn readback_count(&self) -> u64 {
         self.readbacks
