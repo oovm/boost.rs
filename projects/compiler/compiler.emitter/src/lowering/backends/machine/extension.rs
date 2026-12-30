@@ -96,6 +96,7 @@ pub struct X64ExtensionProgramInput {
     text_carrier: Option<MachineTextCarrier>,
     int64_array: Option<ArrayObjectLayout>,
     managed: bool,
+    managed_text_input: Option<String>,
 }
 
 impl X64ExtensionProgramInput {
@@ -114,24 +115,50 @@ impl X64ExtensionProgramInput {
         text_carrier: Option<MachineTextCarrier>,
         int64_array: Option<ArrayObjectLayout>,
     ) -> Self {
-        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier, int64_array, managed: false }
+        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier, int64_array, managed: false, managed_text_input: None }
     }
 
     /// Select the native invocation ABI for all guest methods. The product
     /// must supply the matching local runtime definitions in its function set.
-    pub fn with_managed_runtime(mut self) -> Result<Self> {
+    pub fn with_managed_runtime(self) -> Result<Self> {
+        self.select_managed_runtime(None)
+    }
+
+    /// Selects the managed guest ABI and binds the representation's text input constructor.
+    /// The local constructor receives (invocation context, rooted byte allocation base,
+    /// initialized UTF-8 byte length), and returns a managed base in the same domain or
+    /// sets the invocation failure word. The producer must verify this physical signature
+    /// and the returned representation. The constructor may adopt the base through a
+    /// traced reference; the bridge does not know the guest's private fields.
+    pub fn with_managed_text_input(self, constructor: String) -> Result<Self> {
+        self.select_managed_runtime(Some(constructor))
+    }
+
+    fn select_managed_runtime(mut self, text_input: Option<String>) -> Result<Self> {
         if self.host != HostModule::Node || !self.platform.is_windows() {
             return Err("managed extension invocation currently requires Win64 Node-API".into());
         }
         if self.methods.is_empty() {
             return Err("managed Node-API extension requires at least one method".into());
         }
+        let needs_text = self.methods.iter().any(|method| method.parameters.contains(&HostParameterKind::Utf8));
+        if needs_text != text_input.is_some() {
+            return Err("managed Node-API text arguments require a bound guest constructor".into());
+        }
+        if let Some(symbol) = &text_input {
+            if is_runtime_symbol(symbol) || self.methods.iter().any(|method| method.symbol == *symbol)
+                || self.functions.iter().filter(|function| function.name == *symbol).count() != 1
+            {
+                return Err(format!("managed text input constructor must bind a distinct local function: {symbol}"));
+            }
+        }
         for method in &self.methods {
-            if !method.supports_managed_node_boundary() {
+            if !method.supports_managed_node_boundary(text_input.is_some()) {
                 return Err(format!("managed Node-API method '{}' has unsupported host carriers or arity", method.name));
             }
         }
         self.managed = true;
+        self.managed_text_input = text_input;
         Ok(self)
     }
 
@@ -246,7 +273,7 @@ pub fn assemble_win64_managed_extension_object(input: &X64ExtensionProgramInput)
 const RUNTIME_SYMBOLS: &[&str] = &[
     "nyar_gc_v0_create", "nyar_gc_v0_destroy", "nyar_gc_v0_push_frame", "nyar_gc_v0_pop_frame",
     "nyar_gc_v0_safepoint", "nyar_gc_v0_allocate", "nyar_gc_v0_allocate_guarded", "nyar_gc_v0_set_initialized",
-    "nyar_gc_v0_collect", "nyar_gc_v0_stats",
+    "nyar_gc_v0_collect", "nyar_gc_v0_stats", "nyar_gc_v0_set_root",
 ];
 
 fn is_runtime_symbol(name: &str) -> bool { RUNTIME_SYMBOLS.contains(&name) }
@@ -258,7 +285,7 @@ fn encode_extension(input: &X64ExtensionProgramInput, link_archive: bool) -> Res
     let mut functions = input.functions.clone();
     // 文本载体描述按需校验：导出面含 utf8 载体却没有显式描述时，在编码前
     // 结构化失败；桥不默认构造布局事实，也不允许静默省略。
-    if input.methods.iter().any(HostMethod::uses_text_carrier) && input.text_carrier.is_none() {
+    if !input.managed && input.methods.iter().any(HostMethod::uses_text_carrier) && input.text_carrier.is_none() {
         return Err("宿主导出面含 utf8 载体但未提供显式文本载体描述：语言适配器必须按需提交载体布局事实，桥不默认构造".to_string());
     }
     let text_carrier = input.text_carrier;
@@ -311,7 +338,8 @@ fn encode_extension(input: &X64ExtensionProgramInput, link_archive: bool) -> Res
                     environment_offset,
                     int64_array,
                     input.managed,
-                ));
+                    input.managed_text_input.as_deref(),
+                )?);
             }
             functions.push(node_addon_registration_with_runtime(
                 properties,
@@ -327,7 +355,9 @@ fn encode_extension(input: &X64ExtensionProgramInput, link_archive: bool) -> Res
             let mut imports = node_imports(&input.methods, bool_exports, &input.host_library);
             if input.managed {
                 for symbol in ["napi_add_env_cleanup_hook", "napi_throw_error"] {
-                    imports.push((input.host_library.clone(), symbol.to_string()));
+                    if !imports.iter().any(|(_, field)| field == symbol) {
+                        imports.push((input.host_library.clone(), symbol.to_string()));
+                    }
                 }
             }
             if link_archive {

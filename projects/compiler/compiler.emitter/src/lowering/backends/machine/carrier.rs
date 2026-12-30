@@ -151,9 +151,10 @@ impl HostMethod {
         self.returns == HostValueKind::Utf8 || self.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Utf8))
     }
 
-    pub(super) fn supports_managed_node_boundary(&self) -> bool {
+    pub(super) fn supports_managed_node_boundary(&self, text_input: bool) -> bool {
         self.parameters.len() <= NODE_METHOD_MAX_PARAMETERS
-            && self.parameters.iter().all(|kind| matches!(kind, HostParameterKind::Int64 | HostParameterKind::Bool))
+            && self.parameters.iter().all(|kind| matches!(kind, HostParameterKind::Int64 | HostParameterKind::Bool)
+                || text_input && *kind == HostParameterKind::Utf8)
             && matches!(self.returns, HostValueKind::Int64 | HostValueKind::Bool | HostValueKind::Unit)
     }
 }
@@ -983,7 +984,8 @@ pub fn node_method_wrapper(
     environment_offset: Option<u32>,
     int64_array: Option<ArrayObjectLayout>,
 ) -> X64ProgramFunction {
-    node_method_wrapper_with_runtime(method, error_message_offset, range_error_offset, allocation_error_offset, platform, dll, arena, text_carrier, environment_offset, int64_array, false)
+    node_method_wrapper_with_runtime(method, error_message_offset, range_error_offset, allocation_error_offset, platform, dll, arena, text_carrier, environment_offset, int64_array, false, None)
+        .expect("unmanaged wrapper does not allocate managed ABI slots")
 }
 
 pub(super) fn node_method_wrapper_with_runtime(
@@ -998,7 +1000,8 @@ pub(super) fn node_method_wrapper_with_runtime(
     environment_offset: Option<u32>,
     int64_array: Option<ArrayObjectLayout>,
     managed: bool,
-) -> X64ProgramFunction {
+    managed_text_input: Option<&str>,
+) -> Result<X64ProgramFunction, String> {
     use X64TextInstruction as Lir;
     // 文本载体布局是语言按需提交的显式描述（同 CPython 路径）：桥不默认构造，
     // 只在方法实际编组 utf8 时消费。
@@ -1111,10 +1114,39 @@ pub(super) fn node_method_wrapper_with_runtime(
     let heap_slot = failure_slot + 1;
     let context_slot = heap_slot + 1;
     let swept_slot = context_slot + 1;
-    let slot_count = slot_count + if managed { 4 } else { 0 };
+    let input_frame_slot = swept_slot + 1;
+    let byte_alloc_scratch = input_frame_slot + 1;
+    let roots_text = managed && text_param_count != 0;
+    let slot_count = slot_count + if roots_text { 12 } else if managed { 4 } else { 0 };
     const COLLECTED: u32 = 602;
     const BOXED: u32 = 603;
     const GUEST_SUCCEEDED: u32 = 604;
+    const INPUT_FRAME_ENTERED: u32 = 605;
+    let runtime = super::NativeRuntimeLink::InImage;
+    let pop_input_frame = |instructions: &mut Vec<Lir>, label: u32| {
+        instructions.extend([
+            Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, runtime.call("nyar_gc_v0_pop_frame"),
+            Lir::ZeroExtend32, Lir::JumpIfZero(label), Lir::Trap, Lir::Label(label),
+            Lir::LoadI64(0), Lir::StoreSlot(input_frame_slot),
+        ]);
+    };
+    let write_collect = |instructions: &mut Vec<Lir>| {
+        instructions.extend([
+            Lir::LoadSlotToArg { slot: heap_slot, index: 0 },
+            Lir::LoadSlotAddress(swept_slot), Lir::StoreSlot(TEMP_SLOT),
+            Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 1 }, runtime.call("nyar_gc_v0_collect"),
+        ]);
+    };
+    let discard_partial_input = |instructions: &mut Vec<Lir>, label: u32| {
+        if roots_text {
+            instructions.extend([Lir::LoadSlot(input_frame_slot), Lir::JumpIfZero(label + 1)]);
+            pop_input_frame(instructions, label);
+            // No input is published on this path. Keep the original exception
+            // category even if collection reports an invalid guest graph.
+            write_collect(instructions);
+            instructions.push(Lir::Label(label + 1));
+        }
+    };
 
     // 失败清理：只释放本次调用真正分配成功过的镜像副本（标记在分配后置 1），
     // 因此部分编组失败不会泄漏，也不会写回半成品。
@@ -1132,6 +1164,7 @@ pub(super) fn node_method_wrapper_with_runtime(
     // 文本实参的桥侧临时副本：暂存缓冲、字节数组、`Utf8Text` 对象块，各自按
     // 分配标记释放。返回与失败出口共用这一段，避免部分编组泄漏。
     let emit_free_text_temporaries = |instructions: &mut Vec<Lir>, seed: u32| {
+        if managed { return; }
         for (index, kind) in method.parameters.iter().enumerate() {
             if !matches!(kind, HostParameterKind::Utf8) {
                 continue;
@@ -1169,6 +1202,9 @@ pub(super) fn node_method_wrapper_with_runtime(
         Lir::LoadI64(0),
         Lir::StoreSlot(ZERO_SLOT),
     ];
+    if roots_text {
+        instructions.push(Lir::StoreSlot(input_frame_slot));
+    }
     if let Some(offset) = environment_offset {
         instructions.extend([
             Lir::LoadDataAddress(offset),
@@ -1182,7 +1218,7 @@ pub(super) fn node_method_wrapper_with_runtime(
             instructions.push(Lir::LoadI64(0));
             instructions.push(Lir::StoreSlot(array_slot(index, ARRAY_ALLOCATED)));
         }
-        if matches!(kind, HostParameterKind::Utf8) {
+        if !managed && matches!(kind, HostParameterKind::Utf8) {
             for flag in [TP_SCRATCH_FLAG, TP_ARRAY_FLAG, TP_OBJECT_FLAG] {
                 instructions.push(Lir::LoadI64(0));
                 instructions.push(Lir::StoreSlot(text_param_slot(index, flag)));
@@ -1236,6 +1272,15 @@ pub(super) fn node_method_wrapper_with_runtime(
             Lir::LoadSlotAddress(heap_slot),
             Lir::StoreSlot(context_slot),
         ]);
+    }
+    if roots_text {
+        instructions.extend([
+            Lir::LoadI64(text_param_count as i64), Lir::StoreSlot(TEMP_SLOT),
+            Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 1 },
+            runtime.call("nyar_gc_v0_push_frame"),
+        ]);
+        node_checked_status(&mut instructions, allocation_failure_label, INPUT_FRAME_ENTERED);
+        instructions.extend([Lir::LoadI64(1), Lir::StoreSlot(input_frame_slot)]);
     }
     for (index, kind) in method.parameters.iter().enumerate() {
         match kind {
@@ -1399,6 +1444,50 @@ pub(super) fn node_method_wrapper_with_runtime(
                     Lir::Jump(fill_loop),
                     Lir::Label(fill_end),
                 ]);
+            }
+            HostParameterKind::Utf8 if managed => {
+                let constructor = managed_text_input.ok_or("managed text argument has no constructor")?;
+                let ordinal = text_param_ordinal(index);
+                let label = 700 + u32::from(ordinal) * 10;
+                let length = text_param_slot(index, TP_LEN);
+                let capacity = text_param_slot(index, TP_SCRATCH_COUNT);
+                let count_written = text_param_slot(index, TP_INDEX);
+                let base = text_param_slot(index, TP_ARRAY_BASE);
+                let object = text_param_slot(index, TP_OBJECT);
+                let root_index = text_param_slot(index, TP_ELEMENT);
+                let import = || Lir::CallImport { module: dll.into(), field: "napi_get_value_string_utf8".into() };
+                instructions.extend([
+                    Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 }, Lir::LoadSlotToArg { slot: argv_slot(index), index: 1 },
+                    Lir::LoadSlotToArg { slot: ZERO_SLOT, index: 2 }, Lir::LoadSlotToArg { slot: ZERO_SLOT, index: 3 },
+                    Lir::StoreSlotAddressToStackArg { slot: length, index: 0 }, import(),
+                ]);
+                node_checked_status(&mut instructions, FAIL_LABEL, label);
+                instructions.extend([
+                    Lir::LoadSlot(length), Lir::AddRaxImmediate(1), Lir::JumpIfZero(allocation_failure_label), Lir::StoreSlot(capacity),
+                ]);
+                instructions.extend(super::allocate_untraced_bytes_win64(runtime, heap_slot, capacity, 1, byte_alloc_scratch, label + 1, allocation_failure_label)?);
+                instructions.extend([
+                    Lir::StoreSlot(base), Lir::LoadI64(i64::from(ordinal)), Lir::StoreSlot(root_index),
+                    Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: root_index, index: 1 },
+                    Lir::LoadSlotToArg { slot: base, index: 2 }, runtime.call("nyar_gc_v0_set_root"),
+                ]);
+                node_checked_status(&mut instructions, allocation_failure_label, label + 2);
+                instructions.extend([
+                    Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 }, Lir::LoadSlotToArg { slot: argv_slot(index), index: 1 },
+                    Lir::LoadSlotToArg { slot: base, index: 2 }, Lir::LoadSlotToArg { slot: capacity, index: 3 },
+                    Lir::StoreSlotAddressToStackArg { slot: count_written, index: 0 }, import(),
+                ]);
+                node_checked_status(&mut instructions, allocation_failure_label, label + 3);
+                instructions.extend([
+                    Lir::LoadSlot(count_written), Lir::LoadSlotToRcx(length), Lir::Eq, Lir::JumpIfZero(allocation_failure_label),
+                    Lir::LoadSlotToArg { slot: context_slot, index: 0 }, Lir::LoadSlotToArg { slot: base, index: 1 },
+                    Lir::LoadSlotToArg { slot: length, index: 2 }, Lir::Call(constructor.into()), Lir::StoreSlot(object),
+                    Lir::LoadSlot(failure_slot), Lir::JumpIfZero(label + 4), Lir::Jump(allocation_failure_label), Lir::Label(label + 4),
+                    Lir::LoadSlot(object), Lir::JumpIfZero(allocation_failure_label),
+                    Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: root_index, index: 1 },
+                    Lir::LoadSlotToArg { slot: object, index: 2 }, runtime.call("nyar_gc_v0_set_root"),
+                ]);
+                node_checked_status(&mut instructions, allocation_failure_label, label + 5);
             }
             HostParameterKind::Utf8 => {
                 // 字符串 → `Utf8Text` 对象：与编译期文本常量同一载体
@@ -1579,15 +1668,9 @@ pub(super) fn node_method_wrapper_with_runtime(
         instructions.push(Lir::StoreSlot(RESULT_SLOT));
     }
     if managed {
-        // The guest has withdrawn its frames on both exits. No reference
-        // crosses this scalar host boundary, including on the failure path.
-        instructions.extend([
-            Lir::LoadSlotToArg { slot: heap_slot, index: 0 },
-            Lir::LoadSlotAddress(swept_slot),
-            Lir::StoreSlot(TEMP_SLOT),
-            Lir::LoadSlotToArg { slot: TEMP_SLOT, index: 1 },
-            super::NativeRuntimeLink::InImage.call("nyar_gc_v0_collect"),
-        ]);
+        if roots_text { pop_input_frame(&mut instructions, 606); }
+        // Only the scalar result survives the guest and input frames.
+        write_collect(&mut instructions);
         node_checked_status(&mut instructions, allocation_failure_label, COLLECTED);
         instructions.extend([
             Lir::LoadSlot(failure_slot),
@@ -1852,6 +1935,7 @@ pub(super) fn node_method_wrapper_with_runtime(
     ]);
     // 类型错误出口：先释放本次调用已分配的镜像副本，再 `napi_throw_type_error`。
     instructions.push(Lir::Label(FAIL_LABEL));
+    discard_partial_input(&mut instructions, 900);
     emit_free_allocated(&mut instructions, 300);
     emit_free_text_temporaries(&mut instructions, 810);
     instructions.extend([
@@ -1866,6 +1950,7 @@ pub(super) fn node_method_wrapper_with_runtime(
     ]);
     // `bigint` 超出 `i64` 域：释放副本后抛 `RangeError`。
     instructions.push(Lir::Label(range_failure_label));
+    discard_partial_input(&mut instructions, 902);
     emit_free_allocated(&mut instructions, 400);
     emit_free_text_temporaries(&mut instructions, 820);
     instructions.extend([
@@ -1882,6 +1967,7 @@ pub(super) fn node_method_wrapper_with_runtime(
         // 宿主载体分配失败（容量溢出或分配实现报错）走宿主 error，而不是 Type 错误；
         // 仍先释放此前已分配成功的镜像副本。
         instructions.push(Lir::Label(allocation_failure_label));
+        discard_partial_input(&mut instructions, 904);
         emit_free_allocated(&mut instructions, 500);
         emit_free_text_temporaries(&mut instructions, 830);
         instructions.extend([
@@ -1896,7 +1982,7 @@ pub(super) fn node_method_wrapper_with_runtime(
         ]);
     }
 
-    X64ProgramFunction { name: node_wrapper_name(&method.symbol), slot_count, instructions }
+    Ok(X64ProgramFunction { name: node_wrapper_name(&method.symbol), slot_count, instructions })
 }
 
 #[cfg(test)]

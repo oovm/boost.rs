@@ -4419,7 +4419,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             Vec::new(), None, ".node".into(), None, None,
         ).with_managed_runtime();
         let unsupported = HostMethod { parameters: vec![Param::Utf8], ..method.clone() };
-        assert!(image(Vec::new(), vec![unsupported]).is_err(), "text does not have a managed ownership agreement");
+        assert!(image(Vec::new(), vec![unsupported]).err().unwrap().contains("bound guest constructor"));
         let without_runtime = image(functions.iter().filter(|f| f.name != "nyar_gc_v0_collect").cloned().collect(), vec![method.clone()]).unwrap();
         assert!(assemble_x64_extension_image(&without_runtime).unwrap_err().contains("nyar_gc_v0_collect"));
 
@@ -4436,7 +4436,62 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                     *op = NativeRuntimeLink::InImage.call("nyar_gc_v0_stats");
                 }
             }
-            let input = image(guest, vec![method.clone(), counter.clone()]).unwrap();
+            use compiler_emitter::emitter_backend_machine::allocate_traced_object_win64;
+            // This adapter owns a deliberately different representation: the byte
+            // allocation is referenced at offset 16 and the length is at offset 8.
+            // Collect on every conversion to test both the current buffer and all
+            // already converted arguments through the same shadow stack.
+            let runtime = NativeRuntimeLink::InImage;
+            let verify_collect = |heap, swept, ready| vec![
+                Lir::LoadSlotToArg { slot: heap, index: 0 },
+                Lir::LoadSlotAddress(swept), Lir::StoreSlot(swept), Lir::LoadSlotToArg { slot: swept, index: 1 },
+                runtime.call("nyar_gc_v0_collect"), Lir::ZeroExtend32, Lir::JumpIfZero(ready), Lir::Trap, Lir::Label(ready),
+            ];
+            let mut construct = vec![
+                Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }, Lir::LoadParam { index: 2, slot: 2 },
+                Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(3),
+            ];
+            construct.extend(verify_collect(3, 4, 0));
+            construct.extend([
+                Lir::LoadI64(13), Lir::LoadSlotToRcx(2), Lir::Eq, Lir::JumpIfZero(1),
+                Lir::LoadI64(1), Lir::StoreSlot(4), Lir::LoadSlot(0), Lir::LoadSlotToRcx(4), Lir::StoreRcxToRaxDisplacement(8),
+                Lir::LoadI64(0), Lir::Return, Lir::Label(1),
+            ]);
+            construct.extend(allocate_traced_object_win64(runtime, 3, 24, 8, &[16], 5, 2, 3).unwrap());
+            construct.extend([
+                Lir::LoadSlotToRcx(2), Lir::StoreRcxToRaxDisplacement(8),
+                Lir::LoadSlotToRcx(1), Lir::StoreRcxToRaxDisplacement(16), Lir::Return, Lir::Label(3), Lir::Trap,
+            ]);
+            guest.push(X64ProgramFunction { name: "fixture_convert_text".into(), slot_count: 13, instructions: construct });
+
+            // Exercise the fourth visible argument on the Win64 stack. Read
+            // initialized byte length and first byte after forcing collection.
+            let mut inspect = vec![
+                Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }, Lir::LoadParam { index: 2, slot: 2 },
+                Lir::LoadParam { index: 3, slot: 3 }, Lir::LoadStackParam { index: 0, slot: 4 },
+                Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(5),
+            ];
+            inspect.extend(verify_collect(5, 6, 0));
+            use compiler_emitter::emitter_backend_machine::X86_64OperatorCode as Op;
+            inspect.extend([Lir::LoadI64(0), Lir::StoreSlot(7)]);
+            for slot in 1..=4 {
+                inspect.extend([
+                    Lir::LoadSlot(slot), Lir::LoadFromRaxDisplacement(8), Lir::StoreSlot(8),
+                    Lir::LoadSlot(slot), Lir::LoadFromRaxDisplacement(16), Lir::LoadMemoryAtRax { width: 1, signed: false },
+                    Lir::LoadSlotToRcx(8), Lir::Operator(Op::I64Add), Lir::StoreSlot(8),
+                    Lir::LoadI64(257), Lir::LoadSlotToRcx(7), Lir::Operator(Op::I64Multiply),
+                    Lir::LoadSlotToRcx(8), Lir::Operator(Op::I64Add), Lir::StoreSlot(7),
+                ]);
+            }
+            inspect.extend([Lir::LoadSlot(7), Lir::Return]);
+            guest.push(X64ProgramFunction { name: "fixture_inspect_text".into(), slot_count: 9, instructions: inspect });
+            let inspect_text = HostMethod {
+                name: "inspectText".into(), symbol: "fixture_inspect_text".into(), parameters: vec![Param::Utf8; 4], returns: HostValueKind::Int64,
+            };
+            let input = X64ExtensionProgramInput::new(
+                X64Platform::windows_x64(), HostModule::Node, "node.exe".into(), Vec::new(), guest,
+                vec![method.clone(), counter.clone(), inspect_text], Vec::new(), None, ".node".into(), None, None,
+            ).with_managed_text_input("fixture_convert_text".into()).unwrap();
             let object = assemble_win64_managed_extension_object(&input).expect("encode managed COFF");
             let path = folder.join("managed.obj");
             std::fs::write(&path, object.object).expect("write COFF");
@@ -4475,7 +4530,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let static_script = folder.join("probe-static.cjs");
             std::fs::write(&static_script, r#"
 const assert = require('node:assert/strict');
-const { run, heapCounter } = require('./managed_static.node');
+const { run, heapCounter, inspectText } = require('./managed_static.node');
 assert.equal(heapCounter(false), 0n);
 for (let i = 1n; i <= 1024n; ++i) {
     assert.equal(run(33n, true, false, i, false), i);
@@ -4484,6 +4539,22 @@ for (let i = 1n; i <= 1024n; ++i) {
 assert.equal(run(9223372036854775806n, true, true, 9223372036854775805n, true), 9223372036854775805n);
 assert.ok(heapCounter(false) > 1024n);
 console.log('managed single image: 1024 successful calls; zero live backing after each call');
+function expected(args) {
+    return args.reduce((acc, value) => {
+        const bytes = Buffer.from(value);
+        return acc * 257n + BigInt(bytes.length + (bytes[0] ?? 0));
+    }, 0n);
+}
+for (let i = 0; i < 256; ++i) {
+    const args = ['🌱中', '', '\u0000text', 'tail' + i];
+    assert.equal(inspectText(...args), expected(args));
+    assert.equal(heapCounter(true), 0n);
+    assert.throws(() => inspectText('retained', 1, 'later', ''), TypeError);
+    assert.equal(heapCounter(true), 0n);
+    assert.throws(() => inspectText('retained', '', 'x'.repeat(13), ''), /native runtime .* failed/);
+    assert.equal(heapCounter(true), 0n);
+}
+console.log('managed text input: four arguments, 256 successful calls and 512 partial conversion failures; zero live backing after each');
 "#).expect("write single image verification");
             let output = std::process::Command::new("node.exe").arg(static_script).output().expect("start single image fixture");
             assert!(output.status.success(), "managed single image failed: {}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
