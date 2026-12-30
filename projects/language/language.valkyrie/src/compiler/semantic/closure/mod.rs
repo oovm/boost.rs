@@ -107,6 +107,8 @@ pub enum SemanticClosureError {
         /// 绑定中的 provider 稳定符号。
         symbol: String,
     },
+    /// A requested private callable is outside the frozen source inventory.
+    PrivateCallableNotFound(DeclarationKey),
     /// 同一 provider 符号命中多个声明身份：不得择一继续。
     HostProviderAmbiguous {
         /// 绑定中的 provider 稳定符号。
@@ -176,6 +178,9 @@ impl std::fmt::Display for SemanticClosureError {
             Self::HostProviderNotResolved { symbol } => {
                 write!(formatter, "host provider `{symbol}` 未在语义源码闭包中解析到唯一声明身份")
             }
+            Self::PrivateCallableNotFound(key) => {
+                write!(formatter, "private callable `{}` is absent from the source inventory", key.encoded())
+            }
             Self::HostProviderAmbiguous { symbol, declarations } => {
                 write!(formatter, "host provider `{symbol}` 在语义源码闭包中命中多个声明身份: {declarations:?}")
             }
@@ -219,4 +224,5 @@ pub use plan::{
     micro_declaration_key, plan_semantic_closure, plan_semantic_closure_with_host_bindings, source_group_closure,
     source_group_closure_selecting_host_providers, source_group_closure_with_host_bindings,
 };
+pub(crate) use plan::source_group_closure_with_private_callables;
 pub use retain::retain_demanded_declarations;

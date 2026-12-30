@@ -524,6 +524,38 @@ fn namespace_parts(namespace: &crate::compiler::types::NamePath) -> Vec<String> 
     namespace.parts().iter().map(|part| part.as_str().to_string()).collect()
 }
 
+/// Resolve private adapter entry points to closed guest bodies. This proves
+/// identity and materializability; the adapter must still prove its ABI.
+pub(crate) fn resolve_private_callables(
+    modules: &[HirModule], keys: &[DeclarationKey],
+) -> Result<Vec<(ItemId, ItemInstanceId)>, ParseError> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut matches = BTreeMap::<_, Vec<_>>::new();
+    for module in modules {
+        for function in &module.functions {
+            let key = declaration_key(module, DeclarationKind::Micro, &namespace_parts(&function.declaring_namespace), None,
+                function.name.as_str(), &function.span, None);
+            if keys.contains(&key) {
+                matches.entry(key).or_default().push(function);
+            }
+        }
+    }
+    keys.iter().map(|key| {
+        let reject = |reason| ParseError::Invalid {
+            message: format!("private callable `{}` {reason}", key.encoded()), span: None,
+        };
+        let Some([function]) = matches.get(key).map(Vec::as_slice) else {
+            return Err(reject("does not resolve to exactly one top-level declaration"));
+        };
+        if !function.generics.is_empty() || function.is_abstract || host_signature_is_open(&host_callable_signature(function, None)) {
+            return Err(reject("must have a closed guest body"));
+        }
+        function.declaration.zip(function.instance).ok_or_else(|| reject("has no frozen instance identity"))
+    }).collect()
+}
+
 /// `imply` 目标类型的聚合短名：与闭包 `imply_owner_name` 保持同一事实来源。
 ///
 /// 声明绑定阶段会把可解析的目标冻结为 `Nominal { declaration }`（`bind_declared_nominal_types`），

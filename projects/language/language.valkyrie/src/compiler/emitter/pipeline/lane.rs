@@ -372,11 +372,20 @@ pub(crate) fn build_lane_context<'a>(
     fragment_id: &compiler_target::Identifier,
     roots: &[ItemInstanceId],
 ) -> std::result::Result<LaneContext<'a>, TargetPlanError> {
+    build_lane_context_with_private_callables(program, fragment_id, roots, &[])
+}
+
+pub(crate) fn build_lane_context_with_private_callables<'a>(
+    program: &'a CompiledValkyrieProgram,
+    fragment_id: &compiler_target::Identifier,
+    roots: &[ItemInstanceId],
+    private_callables: &[ItemInstanceId],
+) -> std::result::Result<LaneContext<'a>, TargetPlanError> {
     let canonical = program.mir_program();
     if !canonical.linked.fragments.contains_key(fragment_id) {
         return Err(TargetPlanError::UnknownFragment { fragment: fragment_id.to_string() });
     }
-    for root in roots {
+    for root in roots.iter().chain(private_callables) {
         if !canonical.mir.functions.contains_key(root) {
             return Err(TargetPlanError::UnknownRoot { instance: *root });
         }
@@ -412,6 +421,7 @@ pub(crate) fn build_lane_context<'a>(
         .export_names
         .keys()
         .chain(fragment.exported_operations.iter())
+        .chain(private_callables)
         .copied()
         .collect();
     if let Some(entry) = fragment.entry_operation {
@@ -1243,6 +1253,63 @@ mod tests {
 
     fn type_id(index: u32) -> compiler_types::TypeId {
         compiler_types::TypeId::from_index(index).expect("测试类型身份")
+    }
+
+    #[test]
+    fn private_delivery_callable_links_its_body_without_changing_the_surface() {
+        use crate::compiler::{hir::lowering::{CompilerSourceFile, CompilerSourceGroup, ValkyrieCompiler}, semantic::closure::micro_declaration_key};
+        let groups = [
+            CompilerSourceGroup::from_source_files("adapter", "adapter", vec![
+                CompilerSourceFile { path: "primitive.v".into(), source: "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 {}".into() },
+                CompilerSourceFile { path: "adapter.v".into(), source: "namespace adapter;\nusing std.primitive.i64;\nmicro auxiliary() -> i64 { return 93_i64 }".into() },
+            ], Vec::new()),
+            CompilerSourceGroup::single_source("representation", "representation", concat!(
+                "namespace representation;\nusing adapter.auxiliary;\nusing std.primitive.i64;\n",
+                "private micro consume() -> i64 { return auxiliary() }",
+            )).with_direct_dependencies(vec!["adapter".into()]),
+            CompilerSourceGroup::single_source("app", "app", "namespace app;\nusing std.primitive.i64;\n[export] micro entry() -> i64 { return 5_i64 }")
+                .with_direct_dependencies(vec!["adapter".into(), "representation".into()]).as_entry(),
+        ];
+        let compiler = ValkyrieCompiler::default();
+        let key = micro_declaration_key("representation", "representation.v", &["representation".into()], "consume");
+        let baseline = compiler.compile_source_groups_to_program(&groups).expect("compile public surface");
+        let (program, roots) = compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[key.clone()], "x86_64")
+            .expect("compile public and private callables");
+        let fragment = program.mir_program().linked.fragments.keys().next().expect("fragment");
+        let public = build_lane_context(&program, fragment, &[]).expect("public closure");
+        let delivery = build_lane_context_with_private_callables(&program, fragment, &[], &roots).expect("delivery closure");
+        assert_eq!(public.reachable().len(), 1);
+        assert_eq!(delivery.reachable().len(), 3, "selected body and its dependency");
+        assert!(delivery.reachable().contains(&roots[0]));
+        assert!(!public.reachable().contains(&roots[0]));
+        assert!(!delivery.fragment().export_names.contains_key(&roots[0]));
+        assert!(!delivery.fragment().exported_operations.contains(&roots[0]));
+        assert_eq!(baseline.mir_program().mir.functions.len(), 1);
+
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use compiler_emitter::emitter_backend_machine::{LayoutPolicy, X64Platform, X64ProgramInput, assemble_x64_program_image, resolve_physical_layouts};
+            let platform = X64Platform::windows_x64();
+            let plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&delivery.linked().aggregate_layouts);
+            let layouts = resolve_physical_layouts(&plan, LayoutPolicy::X64).expect("guest layouts");
+            let names: BTreeMap<_, _> = delivery.reachable().iter().map(|&id| (id, format!("function_{}", id.index()))).collect();
+            let functions = delivery.reachable().iter().map(|id| {
+                crate::compiler::emitter::pipeline::machine::lowerer::lower_function(&delivery, id, delivery.reachable(), &names, platform, &layouts)
+                    .expect("lower a reachable function")
+            }).collect();
+            // The test image launcher plays the adapter: no source-level export
+            // or guest call makes this callable reachable.
+            let image = assemble_x64_program_image(&X64ProgramInput::new(platform, functions, names[&roots[0]].clone())).expect("link delivery callable");
+            let path = std::env::temp_dir().join(format!("valkyrie-private-callable-{}.exe", std::process::id()));
+            std::fs::write(&path, image.executable).expect("write fixture image");
+            let status = std::process::Command::new(&path).status();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(status.expect("load fixture image").code(), Some(93));
+        }
+
+        let missing = crate::compiler::semantic::closure::DeclarationKey { source_path: "other.v".into(), ..key };
+        assert!(compiler.compile_source_groups_with_private_callables(&groups, &[], &[], &[missing], "x86_64")
+            .unwrap_err().to_string().contains("absent from the source inventory"));
     }
 
     fn program_with_types(rows: Vec<(compiler_types::TypeId, CanonicalTypeKind)>) -> ValkyrieMirProgram {

@@ -47,6 +47,8 @@ pub use host_bindings::{
     host_provider_root_declarations, prune_unselected_host_provider_external_calls, resolve_host_provider_bindings,
 };
 pub use lane::{AdapterStage, TargetPlanError};
+pub(crate) use host_bindings::resolve_private_callables;
+pub(crate) use link::link_reachable_dependency_mir_with_private_callables;
 pub use link::{link_reachable_dependency_mir, link_reachable_dependency_mir_with_hir, merge_aggregate_layouts, merge_entry_group_surface};
 pub use representation::CanonicalRepresentationPlanner;
 

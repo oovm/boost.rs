@@ -160,6 +160,14 @@ pub fn compute_hir_materialization_gate(
     modules: &[HirModule],
     host_bindings: &[CompilerHostProviderBinding],
 ) -> Result<HirMaterializationGate, ParseError> {
+    compute_hir_materialization_gate_with_private_callables(modules, host_bindings, &[])
+}
+
+pub(crate) fn compute_hir_materialization_gate_with_private_callables(
+    modules: &[HirModule],
+    host_bindings: &[CompilerHostProviderBinding],
+    private_callables: &[(ItemId, ItemInstanceId)],
+) -> Result<HirMaterializationGate, ParseError> {
     let mut callables = Vec::new();
     for module in modules {
         collect_module_callables(module, &mut callables);
@@ -179,6 +187,9 @@ pub fn compute_hir_materialization_gate(
     // 根 3：singleton 成员（生命周期直通义务）。
     for module in modules {
         collect_singleton_roots(module, &mut walker);
+    }
+    for &(declaration, _) in private_callables {
+        walker.mark(Some(declaration));
     }
     walker.index_callables(&callables);
     walker.run();

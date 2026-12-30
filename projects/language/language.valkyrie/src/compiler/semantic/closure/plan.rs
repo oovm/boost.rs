@@ -29,7 +29,16 @@ pub fn source_group_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
-    plan_source_groups(groups, host_bindings, arch, |_| Ok(Vec::new()))
+    source_group_closure_with_private_callables(groups, host_bindings, &[], arch)
+}
+
+pub(crate) fn source_group_closure_with_private_callables(
+    groups: &[crate::compiler::input::CompilerSourceGroup],
+    host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    private_callables: &[DeclarationKey],
+    arch: &str,
+) -> Result<SemanticClosure, SemanticClosureError> {
+    plan_source_groups(groups, host_bindings, private_callables, arch, |_| Ok(Vec::new()))
 }
 
 /// Extend language demand with target-selected providers without rebuilding the source inventory.
@@ -39,12 +48,13 @@ pub fn source_group_closure_selecting_host_providers<Error: From<SemanticClosure
     arch: &str,
     select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
 ) -> Result<SemanticClosure, Error> {
-    plan_source_groups(groups, &[], arch, select_providers)
+    plan_source_groups(groups, &[], &[], arch, select_providers)
 }
 
 fn plan_source_groups<Error: From<SemanticClosureError>>(
     groups: &[crate::compiler::input::CompilerSourceGroup],
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    private_callables: &[DeclarationKey],
     arch: &str,
     select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
 ) -> Result<SemanticClosure, Error> {
@@ -61,7 +71,7 @@ fn plan_source_groups<Error: From<SemanticClosureError>>(
             files: &group.sources,
         })
         .collect::<Vec<_>>();
-    plan_semantic_closure_selecting_host_providers(&inputs, host_bindings, arch, select_providers)
+    plan_semantic_closure_selecting_host_providers(&inputs, host_bindings, private_callables, arch, select_providers)
 }
 
 /// 从入口组与其依赖 inventory 规划完整语义闭包；`arch` 决定 TGrammar 模板分支。
@@ -75,12 +85,13 @@ pub fn plan_semantic_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
-    plan_semantic_closure_selecting_host_providers(groups, host_bindings, arch, |_| Ok(Vec::new()))
+    plan_semantic_closure_selecting_host_providers(groups, host_bindings, &[], arch, |_| Ok(Vec::new()))
 }
 
 fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureError>>(
     groups: &[ClosureGroupInput<'_>],
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+    private_callables: &[DeclarationKey],
     arch: &str,
     mut select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
 ) -> Result<SemanticClosure, Error> {
@@ -273,6 +284,12 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
     // 才能把 provider 引用的类型、成员与辅助函数纳入闭包。若在固定点之后才插入 demanded，
     // provider 的引用永远不被遍历，被引用的聚合不会进入依赖组 HIR，随后类型绑定必然失败。
     enqueue_selected_host_providers(host_bindings, &declaration_index, &mut queue)?;
+    for key in private_callables {
+        if !declaration_index.contains_key(key) {
+            return Err(SemanticClosureError::PrivateCallableNotFound(key.clone()).into());
+        }
+        queue.push_back(key.clone());
+    }
 
     let mut traits_by_impl = BTreeMap::<&DeclarationKey, BTreeSet<DeclarationKey>>::new();
     loop {

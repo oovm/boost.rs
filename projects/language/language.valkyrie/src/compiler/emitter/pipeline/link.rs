@@ -42,6 +42,15 @@ pub fn link_reachable_dependency_mir_with_hir(
     _hirs: &[&HirModule],
     host_binding_remaps: &BTreeMap<ItemInstanceId, ItemInstanceId>,
 ) -> Result<(), crate::compiler::syntax::surface::ParseError> {
+    link_reachable_dependency_mir_with_private_callables(consumer, dependency_mirs, host_binding_remaps, &[])
+}
+
+pub(crate) fn link_reachable_dependency_mir_with_private_callables(
+    consumer: &mut MirModule,
+    dependency_mirs: &[MirModule],
+    host_binding_remaps: &BTreeMap<ItemInstanceId, ItemInstanceId>,
+    private_callables: &[ItemInstanceId],
+) -> Result<(), ParseError> {
     if dependency_mirs.is_empty() {
         return Ok(());
     }
@@ -135,6 +144,7 @@ pub fn link_reachable_dependency_mir_with_hir(
     if pending.is_empty() {
         pending = consumer.functions.iter().filter_map(|function| function.instance).collect();
     }
+    pending.extend_from_slice(private_callables);
     // 消费模块自身发射的函数体里已冻结的调用目标同样是必须闭合的引用：
     // 出口可达链之外的声明体（如泛型种子声明）引用依赖侧铸造的开放克隆时，
     // 该实例必须随链接迁入消费模块，否则 `validate_static_call_resolution` 报 SMIR003。

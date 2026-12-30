@@ -15,7 +15,7 @@ use crate::compiler::{
     },
     mir::{SINGLETON_CONSTRUCTOR_NAME, SINGLETON_FINALIZER_NAME},
     semantic::{
-        closure::{GroupSemanticClosure, retain_demanded_declarations, source_group_closure_with_host_bindings},
+        closure::{DeclarationKey, GroupSemanticClosure, retain_demanded_declarations, source_group_closure_with_private_callables},
         operator_members,
     },
     syntax::surface::{self as frontend, ValkyrieRoot},
@@ -300,8 +300,21 @@ impl ValkyrieCompiler {
         gated_out_host_providers: &[crate::compiler::emitter::pipeline::CompilerGatedOutHostProvider],
         arch: &str,
     ) -> Result<crate::compiler::valkyrie_mir::CompiledValkyrieProgram, HirError> {
+        self.compile_source_groups_with_private_callables(groups, host_bindings, gated_out_host_providers, &[], arch)
+            .map(|(program, _)| program)
+    }
+
+    /// Compile additional adapter-owned roots without promoting them to the artifact surface.
+    pub(crate) fn compile_source_groups_with_private_callables(
+        &self,
+        groups: &[CompilerSourceGroup],
+        host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+        gated_out_host_providers: &[crate::compiler::emitter::pipeline::CompilerGatedOutHostProvider],
+        private_callables: &[DeclarationKey],
+        arch: &str,
+    ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>), HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
-        let (mut hir_groups, gate) = self.resolve_source_groups_with_materialization_gate(groups, host_bindings, arch)?;
+        let (mut hir_groups, gate, private_instances) = self.resolve_source_groups_with_private_callables(groups, host_bindings, private_callables, arch)?;
         if hir_groups.is_empty() {
             return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
         }
@@ -357,11 +370,11 @@ impl ValkyrieCompiler {
             host_bindings,
         )?;
         if !mir_groups.is_empty() {
-            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_hir(
+            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_private_callables(
                 &mut final_mir,
                 &mir_groups,
-                &all_hirs,
                 &std::collections::BTreeMap::new(),
+                &private_instances,
             )?;
         }
         let resolved_host_bindings = crate::compiler::emitter::pipeline::resolve_host_provider_bindings(&all_hirs, host_bindings)?;
@@ -377,11 +390,11 @@ impl ValkyrieCompiler {
         // 首轮链接迁入消费模块的依赖体副本已被同一改写表重写，二次链接必须携带该事实
         // 才能把依赖原件规范化到绑定后状态并核对冻结身份下的唯一副本。
         if !mir_groups.is_empty() && !resolved_host_bindings.is_empty() {
-            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_hir(
+            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_private_callables(
                 &mut final_mir,
                 &mir_groups,
-                &all_hirs,
                 &host_binding_remaps,
+                &private_instances,
             )?;
         }
         // 链接迁入的 provider 闭包函数带来首轮表外的类型事实（如 `Option<bool>` 实例）：
@@ -409,7 +422,15 @@ impl ValkyrieCompiler {
         for module in &mir_groups {
             final_mir.diagnostics.extend(module.diagnostics.iter().cloned());
         }
-        crate::compiler::emitter::pipeline::compile_linked_semantic_mir(&final_mir).map_err(pipeline_rejected)
+        let program = crate::compiler::emitter::pipeline::compile_linked_semantic_mir(&final_mir).map_err(pipeline_rejected)?;
+        for instance in &private_instances {
+            if !program.mir_program().mir.functions.contains_key(instance) {
+                return Err(frontend::ParseError::Invalid {
+                    message: format!("private callable instance `{instance}` has no linked guest body"), span: None,
+                }.into());
+            }
+        }
+        Ok((program, private_instances))
     }
 
     #[doc(hidden)]
@@ -448,8 +469,19 @@ impl ValkyrieCompiler {
         host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
         arch: &str,
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate), HirError> {
+        self.resolve_source_groups_with_private_callables(groups, host_bindings, &[], arch)
+            .map(|(modules, gate, _)| (modules, gate))
+    }
+
+    fn resolve_source_groups_with_private_callables(
+        &self,
+        groups: &[CompilerSourceGroup],
+        host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+        private_callables: &[DeclarationKey],
+        arch: &str,
+    ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate, Vec<compiler_types::ItemInstanceId>), HirError> {
         validate_source_groups(groups)?;
-        let closure = source_group_closure_with_host_bindings(groups, host_bindings, arch)?;
+        let closure = source_group_closure_with_private_callables(groups, host_bindings, private_callables, arch)?;
         // 闭包索引解析是批处理编译的第一阶段边界：解析恢复丢弃的项必须在此收口。
         // 索引覆盖闭包内全部库存文件，任何文件的丢项都意味着声明索引缺事实；
         // 不允许缺项事实进入 HIR 物化而演变成下游误导性级联错误。
@@ -536,7 +568,10 @@ impl ValkyrieCompiler {
         // 单态化固定点必须在全部源码组的调用解析之后、语义合同校验与 MIR 之前运行。
         // 物化可达性门在冻结调用图上先求声明闭包，单态化只按门内 callable 的调用点
         // 与导出面 glue 种子铸造实例；实例集合在单态化回填完成后收口。
-        let mut gate = crate::compiler::hir::reachability::compute_hir_materialization_gate(&hir_groups, host_bindings)?;
+        let private_callables = crate::compiler::emitter::pipeline::resolve_private_callables(&hir_groups, private_callables)?;
+        let mut gate = crate::compiler::hir::reachability::compute_hir_materialization_gate_with_private_callables(
+            &hir_groups, host_bindings, &private_callables,
+        )?;
         // Resolver 绑定先给出泛型 provider 的播种映射：合同调用点的具体代入
         // 在固定点内同时铸造 provider 闭合副本，绑定配对才有同签名实现可指。
         let provider_seeds = crate::compiler::emitter::pipeline::host_provider_instantiation_seeds(&hir_groups, host_bindings)?;
@@ -571,7 +606,7 @@ impl ValkyrieCompiler {
             validate_extractor_patterns(hir)?;
             self.validate_hir_semantic_contract(hir)?;
         }
-        Ok((hir_groups, gate))
+        Ok((hir_groups, gate, private_callables.into_iter().map(|(_, instance)| instance).collect()))
     }
 
     fn parse_source_files_without_call_resolution(
