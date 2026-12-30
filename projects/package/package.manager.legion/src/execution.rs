@@ -13,7 +13,7 @@ use crate::legion::{
             collect_execution_input_digests, expected_resolver_compile_evidence,
         },
     },
-    resolve_platform_only_target,
+    ArtifactContract, ResolvedTarget, resolve_platform_target,
     workspace::{
         manifest::ProjectArtifactKind,
         planner::{BuildRequest, WorkspaceResolver},
@@ -131,11 +131,34 @@ pub fn check_artifact_fresh(output_dir: &Path, expected_target: &str, project_di
         Ok(Some(manifest)) => manifest,
         Ok(None) | Err(_) => return stale("failed to parse run-contracts.txt".into()),
     };
-    if manifest.target != expected_target {
-        return stale(format!("manifest target `{}` != expected `{}`", manifest.target, expected_target));
+    // Replan with the build's authoring target, including its host contract.
+    let resolved = match resolve_platform_target(expected_target) {
+        Ok(target) => target,
+        Err(error) => return stale(format!("invalid expected target: {error}")),
+    };
+    let platform = resolved.platform.to_string();
+    if manifest.target != platform {
+        return stale(format!("manifest target `{}` != expected `{platform}`", manifest.target));
+    }
+    let requested_host = match &resolved.contract {
+        ArtifactContract::NodeApi => Some("node-api"),
+        ArtifactContract::Cpython(_) => Some("cpython"),
+        _ => None,
+    };
+    if manifest.library_exports.iter().any(|entry| {
+        let artifact_host = match entry.abi.as_str() {
+            abi @ ("node-api" | "cpython") => Some(abi),
+            _ => None,
+        };
+        artifact_host != requested_host
+    }) {
+        return stale("manifest export ABI differs from the requested host contract".into());
+    }
+    if requested_host.is_some() && manifest.library_exports.is_empty() {
+        return stale("manifest missing host extension exports".into());
     }
     let verdict = match project_dir {
-        Some(dir) => verify_against_project(&manifest, output_dir, expected_target, dir),
+        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir),
         None => manifest.verify_against_output_dir(output_dir),
     };
     verdict_to_freshness(verdict)
@@ -144,11 +167,9 @@ pub fn check_artifact_fresh(output_dir: &Path, expected_target: &str, project_di
 fn verify_against_project(
     manifest: &ExecutionManifest,
     output_dir: &Path,
-    expected_target: &str,
+    target: ResolvedTarget,
     project_dir: &Path,
 ) -> LegionResult<ManifestVerdict> {
-    let target = resolve_platform_only_target(expected_target)
-        .map_err(|error| crate::legion::LegionError::msg(format!("invalid expected target `{expected_target}`: {error}")))?;
     let workspace = WorkspaceResolver::discover_for_project(project_dir)
         .map_err(|error| crate::legion::LegionError::msg(format!("workspace discovery failed for `{}`: {error}", project_dir.display())))?;
     let request = BuildRequest {
