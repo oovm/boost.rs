@@ -369,4 +369,16 @@ using core.{Payload};
     fs::write(root.join("app/source/main.v"), app.replace("return core::observe(copy)", "return copy.fallback")).unwrap();
     let rejected = build("fallback-access");
     assert!(!rejected.ok && rejected.artifacts.is_empty(), "fallback access published an artifact");
+
+    // This type is in the selected callable's signature and is therefore
+    // materialized, but it is not the representation selected for Payload.
+    fs::write(root.join("app/source/main.v"), app).unwrap();
+    fs::write(root.join("adapter/source/main.v"), providers.replace(
+        "[host_provider(core::observe)] micro observe(value: Representation) -> i64 { return value.second }",
+        r#"[host_provider(core::Payload)] [gate(feature = "alternate")] structure Alternate { value: i64 }
+[host_provider(core::observe)] micro observe(value: Alternate) -> i64 { return value.value }"#,
+    )).unwrap();
+    let rejected = build("unselected-type");
+    assert!(!rejected.ok && rejected.artifacts.is_empty(), "unselected representation published an artifact");
+    assert!(rejected.error.as_deref().is_some_and(|message| message.contains("no same-signature closed instance")), "{:?}", rejected.error);
 }

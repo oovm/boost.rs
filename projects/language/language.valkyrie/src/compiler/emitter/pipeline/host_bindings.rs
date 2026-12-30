@@ -13,7 +13,7 @@ use crate::compiler::{
     mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
     semantic::{closure::{DeclarationKey, DeclarationKind}, operator_members::MemberSelector},
     syntax::surface::ParseError,
-    types::hir::{HirExprKind, HirFunction, HirModule, ValkyrieType},
+    types::hir::{HirFunction, HirModule, ValkyrieType},
 };
 
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
@@ -195,11 +195,25 @@ struct PlannedBinding {
 pub fn resolve_host_provider_bindings(
     hirs: &[&HirModule],
     bindings: &[CompilerHostProviderBinding],
+    selected_type_bindings: &BTreeMap<ItemId, ItemId>,
 ) -> Result<Vec<ResolvedHostProviderBinding>, ParseError> {
     if bindings.is_empty() {
         return Ok(Vec::new());
     }
-    let instances = host_callable_instances(hirs)?;
+    let mut instances = host_callable_instances(hirs)?;
+    // Normalize only the declaration pairs selected for this build. A type
+    // provider can be present in HIR because ordinary code uses its type, even
+    // if it was gated out of the representation selection.
+    if !selected_type_bindings.is_empty() {
+        for family in instances.values_mut() {
+            for (parameters, result) in family.signatures.values_mut() {
+                for parameter in parameters {
+                    *parameter = normalize_host_provider_type(parameter, selected_type_bindings);
+                }
+                *result = normalize_host_provider_type(result, selected_type_bindings);
+            }
+        }
+    }
     let mut resolved = Vec::new();
     for binding in bindings {
         // 精确匹配：两侧声明键同源于声明所在文件，不存在丢弃源码身份的回退。
@@ -427,64 +441,7 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
             }
         }
     }
-    let type_aliases = host_type_provider_aliases(hirs);
-    for family in instances.values_mut() {
-        for signature in family.signatures.values_mut() {
-            signature.0 = signature.0.iter().map(|ty| normalize_host_provider_type(ty, &type_aliases)).collect();
-            signature.1 = normalize_host_provider_type(&signature.1, &type_aliases);
-        }
-    }
     Ok(instances)
-}
-
-/// `[host_provider(ContractType)] structure Repr` 声明的类型提供关系：
-/// `Repr` 的名义声明身份视作 `ContractType` 的宿主表示，用于主 callable provider
-/// 签名与合同签名逐项配对（如 `FileHandle` ↔ `NativeFileHandle`）。
-fn host_type_provider_aliases(hirs: &[&HirModule]) -> BTreeMap<ItemId, ItemId> {
-    let mut declarations_by_name = BTreeMap::<String, ItemId>::new();
-    let mut providers = Vec::<(ItemId, String)>::new();
-    fn visit(module: &HirModule, declarations_by_name: &mut BTreeMap<String, ItemId>, providers: &mut Vec<(ItemId, String)>) {
-        for structure in &module.structs {
-            let Some(declaration) = structure.constructor_declaration
-            else {
-                continue;
-            };
-            let namespace: Vec<&str> = structure.namespace.iter().map(|part| part.as_str()).collect();
-            let mut qualified = namespace;
-            qualified.push(structure.name.as_str());
-            declarations_by_name.entry(qualified.join("::")).or_insert(declaration);
-            for attribute in &structure.annotations {
-                let is_host_provider = attribute.name.parts().last().is_some_and(|part| part.as_str() == "host_provider");
-                if !is_host_provider {
-                    continue;
-                }
-                let Some(argument) = attribute.arguments.first()
-                else {
-                    continue;
-                };
-                let target = match &argument.value.kind {
-                    HirExprKind::Path(path) => path.parts().iter().map(|part| part.as_str()).collect::<Vec<_>>().join("::"),
-                    _ => continue,
-                };
-                if !target.is_empty() {
-                    providers.push((declaration, target));
-                }
-            }
-        }
-        for submodule in &module.submodules {
-            visit(submodule, declarations_by_name, providers);
-        }
-    }
-    for module in hirs {
-        visit(module, &mut declarations_by_name, &mut providers);
-    }
-    let mut aliases = BTreeMap::new();
-    for (provider, target_name) in providers {
-        if let Some(&contract) = declarations_by_name.get(&target_name) {
-            aliases.insert(provider, contract);
-        }
-    }
-    aliases
 }
 
 fn normalize_host_provider_type(ty: &ValkyrieType, aliases: &BTreeMap<ItemId, ItemId>) -> ValkyrieType {

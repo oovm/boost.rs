@@ -378,7 +378,8 @@ impl ValkyrieCompiler {
                 &private_instances,
             )?;
         }
-        let resolved_host_bindings = crate::compiler::emitter::pipeline::resolve_host_provider_bindings(&all_hirs, host_bindings)?;
+        let resolved_host_bindings =
+            crate::compiler::emitter::pipeline::resolve_host_provider_bindings(&all_hirs, host_bindings, &selected_host_types)?;
         let host_binding_remaps = crate::compiler::emitter::pipeline::apply_host_provider_bindings(
             &mut final_mir,
             &mir_groups,
