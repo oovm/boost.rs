@@ -171,6 +171,16 @@ impl X64ExtensionProgramInput {
     pub fn host_module(&self) -> HostModule {
         self.host
     }
+
+    pub(super) fn lowered_image(&self, executable: Vec<u8>, entry_symbol: String) -> X64LoweredExtension {
+        X64LoweredExtension {
+            executable,
+            entry_symbol,
+            host_exports: self.host_exports.clone(),
+            artifact_extension: self.artifact_extension.clone(),
+            module_name: self.module_name.clone(),
+        }
+    }
 }
 
 /// 目标私有宿主扩展输入 → 共享库镜像（宿主包装体编组 + 编码 + 容器 + 自检）。
@@ -184,13 +194,7 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
     let executable = compile_shared_container(input.platform, &image)?;
     verify_shared_image(&executable, input.platform)?;
 
-    Ok(X64LoweredExtension {
-        executable,
-        entry_symbol,
-        host_exports: input.host_exports.clone(),
-        artifact_extension: input.artifact_extension.clone(),
-        module_name: input.module_name.clone(),
-    })
+    Ok(input.lowered_image(executable, entry_symbol))
 }
 
 /// Win64 object and its link receipt. The linker must resolve the named

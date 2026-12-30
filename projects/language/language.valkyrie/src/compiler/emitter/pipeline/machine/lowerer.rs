@@ -4364,7 +4364,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
     ) {
         use compiler_emitter::emitter_backend_machine::{
             HostMethod, HostModule, HostParameterKind as Param, HostValueKind, X64ExtensionProgramInput, assemble_x64_extension_image,
-            assemble_win64_managed_extension_object,
+            Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image,
         };
         use X64TextInstruction as Lir;
 
@@ -4492,32 +4492,23 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 X64Platform::windows_x64(), HostModule::Node, "node.exe".into(), Vec::new(), guest,
                 vec![method.clone(), counter.clone(), inspect_text], Vec::new(), None, ".node".into(), None, None,
             ).with_managed_text_input("fixture_convert_text".into()).unwrap();
-            let object = assemble_win64_managed_extension_object(&input).expect("encode managed COFF");
-            let path = folder.join("managed.obj");
-            std::fs::write(&path, object.object).expect("write COFF");
-            assert!(object.imports.iter().all(|(dll, _)| dll == "node.exe"));
-            let definition = folder.join("node.def");
-            let mut exports = String::from("LIBRARY node.exe\nEXPORTS\n");
-            for (_, symbol) in &object.imports {
-                exports.push_str(&format!("    {symbol}\n"));
-            }
-            std::fs::write(&definition, exports).expect("write Node-API import names");
-            let run = |tool: &std::ffi::OsStr, arguments: &[&std::ffi::OsStr]| {
-                let result = std::process::Command::new(tool).args(arguments).current_dir(folder).output().expect("start link tool");
-                assert!(result.status.success(), "{:?} failed: {}\n{}\n{}", tool, result.status,
-                    String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
-            };
-            use std::ffi::OsStr;
-            let args = |values: &[&'static str]| values.iter().map(|value| OsStr::new(*value)).collect::<Vec<_>>();
-            run(librarian, &args(&["/nologo", "/machine:x64", "/def:node.def", "/out:node.lib"]));
-            let mut link_args = args(&[
-                "/nologo", "/dll", "/noentry", "/nodefaultlib", "/machine:x64", "/out:managed_static.node",
-                "/export:napi_register_module_v1", "managed.obj", "node.lib",
-            ]);
-            link_args.extend([archive.as_os_str(), kernel32.as_os_str()]);
-            run(link, &link_args);
+            use std::path::Path;
+            let archive = std::fs::read(archive).expect("read selected runtime archive");
+            let digest: [u8; 32] = data_checksum::sha2::Sha256::digest(&archive).into();
+            let mut wrong_digest = digest;
+            wrong_digest[0] ^= 1;
+            assert!(Win64ManagedRuntimeArchive::verify(archive.clone(), wrong_digest).is_err());
+            let runtime = Win64ManagedRuntimeArchive::verify(archive, digest).expect("bind selected runtime archive");
+            let linked = assemble_win64_managed_extension_image(&input, &runtime, Win64ManagedExtensionTools {
+                linker: Path::new(link), librarian: Path::new(librarian), kernel32: Path::new(kernel32),
+            }, &folder.join("managed-link")).expect("link and verify single image");
+            let bytes = linked.executable;
+            let rebuilt = assemble_win64_managed_extension_image(&input, &runtime, Win64ManagedExtensionTools {
+                linker: Path::new(link), librarian: Path::new(librarian), kernel32: Path::new(kernel32),
+            }, &folder.join("managed-link-rebuilt")).expect("rebuild single image in a fresh directory");
+            assert_eq!(bytes, rebuilt.executable, "managed link depends on its scratch directory");
+            std::fs::write(folder.join("managed_static.node"), &bytes).expect("write single image");
             use data_binary_pe::pe::{parse_pe, read_delay_imports, read_exports, read_imports};
-            let bytes = std::fs::read(folder.join("managed_static.node")).expect("read single image");
             let pe = parse_pe(&bytes).expect("parse single image");
             let imports = read_imports(&pe, &bytes).expect("single image imports");
             let libraries = imports.iter().map(|import| import.library.to_ascii_lowercase()).collect::<std::collections::BTreeSet<_>>();

@@ -26,6 +26,7 @@ mod extension;
 mod host;
 mod library;
 mod managed_runtime;
+mod win64_link;
 mod x64_lir;
 mod x64_program;
 pub mod x86_64;
@@ -40,6 +41,7 @@ pub use array_runtime::{
 pub use extension::{MachineHostExport, Win64ManagedExtensionObject, X64ExtensionProgramInput, X64LoweredExtension, assemble_win64_managed_extension_object};
 pub use library::{MachineLibraryExport, X64LibraryProgramInput, X64LoweredLibrary};
 pub use managed_runtime::{NativeRuntimeLink, allocate_traced_object_win64, allocate_untraced_bytes_win64, publish_safepoint, replace_root_snapshot};
+pub use win64_link::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image};
 
 pub use carrier::{
     HostMethod, HostParameterKind, HostProperty, HostValueKind, MachineTextCarrier, PYTHON_EXEC_NAME, X64_TEXT_ARENA_CAPACITY, any_returns_bool,
