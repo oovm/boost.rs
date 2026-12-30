@@ -2924,7 +2924,7 @@ unsafe fn scene_pso(device: &ID3D12Device, additive: bool) -> Result<(ID3D12Root
             DepthStencilState: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: if additive { D3D12_DEPTH_WRITE_MASK_ZERO } else { D3D12_DEPTH_WRITE_MASK_ALL },
-                DepthFunc: if additive { D3D12_COMPARISON_FUNC_LESS_EQUAL } else { D3D12_COMPARISON_FUNC_LESS },
+                DepthFunc: if additive { windows::Win32::Graphics::Direct3D12::D3D12_COMPARISON_FUNC_LESS_EQUAL } else { D3D12_COMPARISON_FUNC_LESS },
                 ..Default::default()
             },
             InputLayout: input_layout,
