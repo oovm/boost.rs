@@ -1,11 +1,11 @@
 //! TR-3A：窗口泵入口与无头入口共用唯一 Runtime 内核，多逻辑步结果必须一致。
 
 use sparkle_ecs::World;
-use sparkle_input::Input;
+use sparkle_input::{Input, Key};
 use sparkle_renderer::{FrameCtx, WindowPump2d};
 use sparkle_runtime::{
-    FrameLoopConfig, FrameReport, InputEventKind, InputSnapshot, KEY_SPACE, Runtime, RuntimeHost2d, RustPhase,
-    SparkRuntime, StepContext,
+    FrameLoopConfig, FrameReport, FrameSnapshot, InputEventKind, InputSnapshot, KEY_SPACE, Runtime, RuntimeHost2d,
+    RustPhase, SparkRuntime, StepContext,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,4 +119,40 @@ fn window_pump_and_headless_entry_share_committed_steps_inputs_and_state() {
     assert_eq!(a.inputs_delivered, b.inputs_delivered);
     assert_eq!(a.inputs_delivered, 5);
     assert_eq!(headless_state.steps, a.steps_committed);
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct BridgeCounts {
+    pressed: u64,
+    down_steps: u64,
+    released: u64,
+}
+
+#[test]
+fn core_driven_runtime_bridges_key_edges_into_product_frame_input() {
+    let config = FrameLoopConfig::fixed_hz(60, 5);
+    let runtime = SparkRuntime::new().with_loop_config(config);
+    let mut core = runtime.into_core_runtime();
+    core.world_mut().resources.insert(BridgeCounts::default());
+    core.world_mut().resources.insert(FrameSnapshot::empty());
+    core.add_system_fn("bridge_counter", |world| {
+        let input = world.resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty).input;
+        let counts = world.resources.get_mut::<BridgeCounts>().expect("bridge counts");
+        if input.key_pressed(Key::D) {
+            counts.pressed += 1;
+        }
+        if input.key_down(Key::D) {
+            counts.down_steps += 1;
+        }
+        if input.key_released(Key::D) {
+            counts.released += 1;
+        }
+    });
+    core.push_input_at_step(10, InputEventKind::Key { code: Key::D.code() as u32, pressed: true }).unwrap();
+    core.push_input_at_step(13, InputEventKind::Key { code: Key::D.code() as u32, pressed: false }).unwrap();
+    for _ in 0..15 {
+        core.frame(16_666_667).unwrap();
+    }
+    let counts = core.world().resources.get::<BridgeCounts>().cloned().expect("bridge counts");
+    assert_eq!(counts, BridgeCounts { pressed: 1, down_steps: 3, released: 1 });
 }

@@ -10,12 +10,13 @@ use std::{
 };
 
 use sparkle_ecs::{Component, Entity, World};
-use sparkle_input::Input;
+use sparkle_input::{ButtonState, Input, Key, MouseBtn};
 use sparkle_renderer::{Camera2d, DrawList, FrameCtx, UiRenderBatch, WindowPump2d};
 use sparkle_types::Color;
 
 use crate::{
     frame_loop::{FrameLoop, FrameLoopConfig},
+    input::InputSnapshot,
     runtime::{Advance, FrameReport, Phase, Runtime, RuntimeError, StepTime},
 };
 
@@ -151,6 +152,9 @@ pub struct FrameSnapshot {
     pub screen_h: f32,
     /// 窗口 DPI 缩放。
     pub dpi_scale: f32,
+    /// 本帧输入快照是否由宿主窗口/无头帧上下文直接提供。
+    /// 为 false 时（核心直驱路径）由运行时按逻辑步输入快照构造。
+    pub input_from_host: bool,
     /// 本帧输入快照。
     pub input: Input,
 }
@@ -158,8 +162,69 @@ pub struct FrameSnapshot {
 impl FrameSnapshot {
     /// 构造空输入、零尺寸与零步长的默认快照。
     pub fn empty() -> Self {
-        Self { dt: 0.0, dt_ns: 0, screen_w: 0.0, screen_h: 0.0, dpi_scale: 1.0, input: Input::default() }
+        Self {
+            dt: 0.0,
+            dt_ns: 0,
+            screen_w: 0.0,
+            screen_h: 0.0,
+            dpi_scale: 1.0,
+            input_from_host: false,
+            input: Input::default(),
+        }
     }
+}
+
+fn mouse_button(code: u8) -> Option<MouseBtn> {
+    match code {
+        0 => Some(MouseBtn::Left),
+        1 => Some(MouseBtn::Right),
+        2 => Some(MouseBtn::Middle),
+        _ => None,
+    }
+}
+
+/// 把运行时按步输入快照转换为产品框架使用的帧输入对象。
+fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {
+    let pressed_keys: Vec<Key> = snapshot.pressed.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
+    let released_keys: Vec<Key> = snapshot.released.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
+    let held_keys: Vec<Key> = snapshot.held.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
+    let mut input = Input::default();
+
+    for key in held_keys.iter().filter(|key| !pressed_keys.contains(key)) {
+        input.on_key(*key, ButtonState::Pressed);
+    }
+    for key in released_keys.iter().filter(|key| !pressed_keys.contains(key)) {
+        input.on_key(*key, ButtonState::Pressed);
+    }
+    for code in snapshot.pointer_down.iter().filter(|code| !snapshot.pointer_pressed.contains(code)) {
+        if let Some(button) = mouse_button(*code) {
+            input.on_mouse_button(button, ButtonState::Pressed);
+        }
+    }
+    for code in snapshot.pointer_released.iter().filter(|code| !snapshot.pointer_pressed.contains(code)) {
+        if let Some(button) = mouse_button(*code) {
+            input.on_mouse_button(button, ButtonState::Pressed);
+        }
+    }
+    input.begin_frame();
+    for key in &pressed_keys {
+        input.on_key(*key, ButtonState::Pressed);
+    }
+    for key in &released_keys {
+        input.on_key(*key, ButtonState::Released);
+    }
+    for code in &snapshot.pointer_pressed {
+        if let Some(button) = mouse_button(*code) {
+            input.on_mouse_button(button, ButtonState::Pressed);
+        }
+    }
+    for code in &snapshot.pointer_released {
+        if let Some(button) = mouse_button(*code) {
+            input.on_mouse_button(button, ButtonState::Released);
+        }
+    }
+    input.on_cursor(snapshot.pointer_x, snapshot.pointer_y);
+    input
 }
 
 /// 进程退出请求（游戏系统写入，窗口泵在 `should_exit` 读取）。
@@ -459,6 +524,10 @@ impl SparkRuntime {
                 snapshot.dt = step_time.dt;
                 snapshot.dt_ns = step_time.dt_ns;
             }
+            if !snapshot.input_from_host {
+                let runtime_input = world.resources.get::<InputSnapshot>().cloned().unwrap_or_default();
+                snapshot.input = bridge_runtime_input(&runtime_input);
+            }
             world.resources.insert(snapshot.clone());
             let mut guard = match adapter.lock() {
                 Ok(guard) => guard,
@@ -589,6 +658,7 @@ impl SparkRuntime {
             screen_w: frame.screen_w,
             screen_h: frame.screen_h,
             dpi_scale: frame.dpi_scale,
+            input_from_host: true,
             input: frame.input.clone(),
         });
     }

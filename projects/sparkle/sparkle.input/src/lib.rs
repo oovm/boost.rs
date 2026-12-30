@@ -152,6 +152,85 @@ pub enum Key {
     RCtrl,
 }
 
+impl Key {
+    /// 稳定整数键码（用于运行时输入队列与跨层输入桥接）。
+    pub fn code(self) -> u16 {
+        self as u16
+    }
+
+    /// 由整数键码恢复物理键。
+    pub fn from_code(code: u16) -> Option<Self> {
+        Some(match code {
+            0 => Self::Escape,
+            1 => Self::Enter,
+            2 => Self::Space,
+            3 => Self::Tab,
+            4 => Self::Backspace,
+            5 => Self::Delete,
+            6 => Self::Home,
+            7 => Self::End,
+            8 => Self::Left,
+            9 => Self::Right,
+            10 => Self::Up,
+            11 => Self::Down,
+            12 => Self::A,
+            13 => Self::B,
+            14 => Self::C,
+            15 => Self::D,
+            16 => Self::E,
+            17 => Self::F,
+            18 => Self::G,
+            19 => Self::H,
+            20 => Self::I,
+            21 => Self::J,
+            22 => Self::K,
+            23 => Self::L,
+            24 => Self::M,
+            25 => Self::N,
+            26 => Self::O,
+            27 => Self::P,
+            28 => Self::Q,
+            29 => Self::R,
+            30 => Self::S,
+            31 => Self::T,
+            32 => Self::U,
+            33 => Self::V,
+            34 => Self::W,
+            35 => Self::X,
+            36 => Self::Y,
+            37 => Self::Z,
+            38 => Self::Digit0,
+            39 => Self::Digit1,
+            40 => Self::Digit2,
+            41 => Self::Digit3,
+            42 => Self::Digit4,
+            43 => Self::Digit5,
+            44 => Self::Digit6,
+            45 => Self::Digit7,
+            46 => Self::Digit8,
+            47 => Self::Digit9,
+            48 => Self::F1,
+            49 => Self::F2,
+            50 => Self::F3,
+            51 => Self::F4,
+            52 => Self::F5,
+            53 => Self::F6,
+            54 => Self::F7,
+            55 => Self::F8,
+            56 => Self::F9,
+            57 => Self::F10,
+            58 => Self::F11,
+            59 => Self::F12,
+            60 => Self::LShift,
+            61 => Self::RShift,
+            62 => Self::LCtrl,
+            63 => Self::RCtrl,
+            _ => return None,
+        })
+    }
+}
+
+
 /// 鼠标按键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseBtn {

@@ -185,6 +185,12 @@ pub struct InputSnapshot {
     pub held: Vec<KeyCode>,
     /// 本步按下的指针按键。
     pub pointer_down: Vec<u8>,
+    /// 本步按下的指针按键沿。
+    pub pointer_pressed: Vec<u8>,
+    /// 本步释放的指针按键沿。
+    pub pointer_released: Vec<u8>,
+    /// 本步是否交付过指针移动事件。
+    pub pointer_moved: bool,
     /// 指针逻辑横坐标。
     pub pointer_x: f32,
     /// 指针逻辑纵坐标。
@@ -199,6 +205,21 @@ impl InputSnapshot {
     /// 某键当前是否按住。
     pub fn is_held(&self, code: KeyCode) -> bool {
         self.held.binary_search(&code).is_ok()
+    }
+
+    /// 本步输入快照是否携带活动（供宿主/Core 直驱输入桥判断）。
+    pub fn has_activity(&self) -> bool {
+        !self.pressed.is_empty()
+            || !self.released.is_empty()
+            || !self.held.is_empty()
+            || !self.pointer_down.is_empty()
+            || !self.pointer_pressed.is_empty()
+            || !self.pointer_released.is_empty()
+            || self.pointer_moved
+            || self.pointer_x != 0.0
+            || self.pointer_y != 0.0
+            || !self.axes.is_empty()
+            || !self.commands.is_empty()
     }
 }
 
@@ -224,6 +245,9 @@ impl InputState {
         let mut pressed = Vec::new();
         let mut released = Vec::new();
         let mut commands = Vec::new();
+        let mut pointer_pressed = Vec::new();
+        let mut pointer_released = Vec::new();
+        let mut pointer_moved = false;
         for event in events {
             match &event.kind {
                 InputEventKind::Key { code, pressed: down } => {
@@ -238,15 +262,18 @@ impl InputState {
                 }
                 InputEventKind::PointerButton { button, pressed: down } => {
                     if *down {
-                        self.pointers.insert(*button);
+                        if self.pointers.insert(*button) && !pointer_pressed.contains(button) {
+                            pointer_pressed.push(*button);
+                        }
                     }
-                    else {
-                        self.pointers.remove(button);
+                    else if self.pointers.remove(button) && !pointer_released.contains(button) {
+                        pointer_released.push(*button);
                     }
                 }
                 InputEventKind::PointerMove { x, y } => {
                     self.pointer_x = *x;
                     self.pointer_y = *y;
+                    pointer_moved = true;
                 }
                 InputEventKind::Axis { axis, value } => {
                     self.axes.insert(*axis, *value);
@@ -258,11 +285,16 @@ impl InputState {
         }
         pressed.sort_unstable();
         released.sort_unstable();
+        pointer_pressed.sort_unstable();
+        pointer_released.sort_unstable();
         self.snapshot = InputSnapshot {
             pressed,
             released,
             held: self.keys.iter().copied().collect(),
             pointer_down: self.pointers.iter().copied().collect(),
+            pointer_pressed,
+            pointer_released,
+            pointer_moved,
             pointer_x: self.pointer_x,
             pointer_y: self.pointer_y,
             axes: self.axes.clone(),
