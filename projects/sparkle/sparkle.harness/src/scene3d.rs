@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub use sparkle_renderer::scene3d::{Scene3d, Scene3dFrame, Scene3dRenderer};
 use sparkle_runtime::{Advance, RuntimeError};
 
-pub use sparkle_renderer::scene3d::{Scene3dBlend, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dPresented, Scene3dTexture, Scene3dView};
+pub use sparkle_renderer::scene3d::{Scene3dBlend, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dPresented, Scene3dSky, Scene3dTexture, Scene3dView};
 #[cfg(feature = "dx12")]
 pub use sparkle_renderer::scene3d::{Dx12Scene3dRenderer, default_scene3d_renderer};
 
