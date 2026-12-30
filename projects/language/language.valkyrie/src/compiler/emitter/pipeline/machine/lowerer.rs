@@ -51,6 +51,7 @@ pub(crate) struct SlotPlan {
     value_locals: BTreeMap<MirValueId, u16>,
     block_param_locals: BTreeMap<(ValkyrieMirBlockId, usize), u16>,
     direct_tuple_fields: BTreeMap<MirValueId, Vec<u16>>,
+    direct_sum_fields: BTreeMap<MirValueId, [u16; 2]>,
 }
 
 impl SlotPlan {
@@ -99,40 +100,73 @@ impl SlotPlan {
             }
             visit_block(*block_id, block)?;
         }
-        let direct_tuple_fields = Self::plan_direct_tuple_fields(function, &mut local_types);
-        Ok(Self { local_types, value_locals, block_param_locals, direct_tuple_fields })
+        let mut plan = Self { local_types, value_locals, block_param_locals, direct_tuple_fields: BTreeMap::new(), direct_sum_fields: BTreeMap::new() };
+        plan.plan_direct_projections(function);
+        Ok(plan)
     }
 
-    // Replace the box only if every use is a projection in the defining
-    // block. Passing the value on an edge would allow an earlier iteration's
-    // value to observe the current iteration's slots.
-    fn plan_direct_tuple_fields(function: &ValkyrieMirFunction, locals: &mut Vec<SemanticType>) -> BTreeMap<MirValueId, Vec<u16>> {
+    // A carrier is never observed if all uses project its SSA definition.
+    // Sum projections can span dominated match arms. Passing the carrier on
+    // an edge is different: it could let a previous iteration's value observe
+    // slots overwritten by the next construction.
+    fn plan_direct_projections(&mut self, function: &ValkyrieMirFunction) {
         use ValkyrieMirOperation as Op;
         use ValkyrieMirTerminator as Term;
+        #[derive(Clone, Copy)]
+        enum Carrier {
+            Tuple(ValkyrieMirBlockId, usize),
+            Sum(ValkyrieMirBlockId),
+        }
         let mut candidates = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
         for block in function.blocks.values() {
             for instruction in &block.instructions {
-                if let (Op::TupleNew { fields, .. }, [output]) = (&instruction.operation, instruction.results.as_slice()) {
-                    candidates.insert(*output, (block.id, fields.len()));
+                if let [output] = instruction.results.as_slice() {
+                    let carrier = match &instruction.operation {
+                        Op::TupleNew { fields, .. } => Carrier::Tuple(block.id, fields.len()),
+                        Op::SumNew { .. } => Carrier::Sum(block.id),
+                        Op::Copy { source } | Op::StoreVar { value: source, .. } => {
+                            let origin = aliases.get(source).copied().unwrap_or(*source);
+                            if matches!(candidates.get(&origin), Some(Carrier::Sum(owner)) if *owner == block.id)
+                                && function.value_types.get(source) == function.value_types.get(output)
+                            {
+                                aliases.insert(*output, origin);
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    candidates.insert(*output, carrier);
                 }
             }
         }
         if candidates.is_empty() {
-            return BTreeMap::new();
+            return;
         }
+        let origin = |value: &MirValueId| aliases.get(value).copied().unwrap_or(*value);
         for block in function.blocks.values() {
             for instruction in &block.instructions {
+                if matches!(instruction.results.as_slice(), [output] if aliases.contains_key(output)) {
+                    continue;
+                }
                 if let Op::TupleGet { object, .. } = &instruction.operation {
-                    if candidates.get(object).is_some_and(|(owner, _)| *owner != block.id) {
-                        candidates.remove(object);
+                    if !matches!(candidates.get(object), Some(Carrier::Tuple(owner, _)) if *owner == block.id) {
+                        candidates.remove(&origin(object));
+                    }
+                    continue;
+                }
+                if let Op::SumPayloadGet { object, .. } | Op::SumVariantIs { object, .. } = &instruction.operation {
+                    let root = origin(object);
+                    if !matches!(candidates.get(&root), Some(Carrier::Sum(_))) {
+                        candidates.remove(&root);
                     }
                     continue;
                 }
                 let mut reject = |value: &MirValueId| {
-                    candidates.remove(value);
+                    candidates.remove(&origin(value));
                 };
                 match &instruction.operation {
-                    Op::TupleGet { .. } => unreachable!(),
+                    Op::TupleGet { .. } | Op::SumPayloadGet { .. } | Op::SumVariantIs { .. } => unreachable!(),
                     Op::Copy { source } | Op::Cast { source, .. } => reject(source),
                     Op::StoreVar { value, .. } if !instruction.results.is_empty() => reject(value),
                     Op::StoreVar { .. } | Op::LoadConstant { .. } => (),
@@ -152,7 +186,7 @@ impl SlotPlan {
                         }
                     }
                     Op::SumNew { payload, .. } => payload.iter().for_each(reject),
-                    Op::SumPayloadGet { object, .. } | Op::SumVariantIs { object, .. } | Op::FieldGet { object, .. } => reject(object),
+                    Op::FieldGet { object, .. } => reject(object),
                     Op::StructNew { fields, .. } => fields.iter().for_each(|(_, value)| reject(value)),
                     Op::FieldSet { object, value, .. } => {
                         reject(object);
@@ -184,7 +218,7 @@ impl SlotPlan {
                 }
             }
             let mut reject = |value: &MirValueId| {
-                candidates.remove(value);
+                candidates.remove(&origin(value));
             };
             match &block.terminator {
                 Term::Return { value } | Term::PerformEffect { payload: value, .. } | Term::YieldToRuntime { payload: value, .. } => {
@@ -197,16 +231,27 @@ impl SlotPlan {
             }
         }
         // Bound additional frame space; larger functions keep the boxed ABI.
-        let mut selected = BTreeMap::new();
-        let limit = (locals.len() + 32).min(256);
-        for (output, (_, count)) in candidates {
-            if locals.len() + count <= limit {
-                let first = locals.len();
-                locals.resize(first + count, SemanticType::Integer64 { signed: false });
-                selected.insert(output, (first..first + count).map(|slot| slot as u16).collect());
+        let limit = (self.local_types.len() + 32).min(256);
+        for (output, carrier) in candidates {
+            let count = match carrier { Carrier::Tuple(_, count) => count, Carrier::Sum(_) => 2 };
+            let first = self.local_types.len();
+            if first + count <= limit {
+                self.local_types.resize(first + count, SemanticType::Integer64 { signed: false });
+                match carrier {
+                    Carrier::Tuple(..) => {
+                        self.direct_tuple_fields.insert(output, (first..first + count).map(|slot| slot as u16).collect());
+                    }
+                    Carrier::Sum(_) => {
+                        self.direct_sum_fields.insert(output, [first as u16, first as u16 + 1]);
+                    }
+                }
             }
         }
-        selected
+        for (alias, root) in aliases {
+            if let Some(slots) = self.direct_sum_fields.get(&root).copied() {
+                self.direct_sum_fields.insert(alias, slots);
+            }
+        }
     }
 
     fn instruction_output(&self, instruction: &ValkyrieMirInstruction) -> Option<MirValueId> {
@@ -429,12 +474,18 @@ impl FunctionLowerer<'_> {
                 Ok(())
             }
             ValkyrieMirOperation::Copy { source } => {
+                if instruction.results.first().is_some_and(|output| self.slots.direct_sum_fields.contains_key(output)) {
+                    return Ok(());
+                }
                 let local = self.require_output_local(instruction)?;
                 self.emit_operand_to_rax(*source)?;
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
             ValkyrieMirOperation::StoreVar { value, .. } => {
+                if instruction.results.first().is_some_and(|output| self.slots.direct_sum_fields.contains_key(output)) {
+                    return Ok(());
+                }
                 if self.output_local(instruction)?.is_none() {
                     // 具名局部不在 native 后端物化；操作数本身是纯值，丢弃不产生副作用。
                     return Ok(());
@@ -2843,6 +2894,19 @@ impl FunctionLowerer<'_> {
                 self.view.symbol
             ));
         }
+        if let Some([tag_slot, payload_slot]) = self.slots.direct_sum_fields.get(&instruction.results[0]).copied() {
+            // Only tag and payload projections can observe this definition.
+            // No copy, edge argument, call or other use can retain its carrier.
+            self.push(X64TextInstruction::LoadI64(tag as i64));
+            self.push(X64TextInstruction::StoreSlot(tag_slot));
+            if let Some(value) = payload {
+                self.emit_operand_to_rax(*value)?;
+            } else {
+                self.push(X64TextInstruction::LoadI64(0));
+            }
+            self.push(X64TextInstruction::StoreSlot(payload_slot));
+            return Ok(());
+        }
         let base = self.reserve_temps(4);
         let pointer_slot = self.temp_slot(base, 0)?;
         let size_slot = self.temp_slot(base, 1)?;
@@ -2882,8 +2946,12 @@ impl FunctionLowerer<'_> {
         let base = self.reserve_temps(2);
         let value_slot = self.temp_slot(base, 0)?;
         let expected_slot = self.temp_slot(base, 1)?;
-        self.emit_operand_to_rax(object)?;
-        self.push(X64TextInstruction::LoadDwordFromRax);
+        if let Some([tag, _]) = self.slots.direct_sum_fields.get(&object).copied() {
+            self.push(X64TextInstruction::LoadSlot(tag));
+        } else {
+            self.emit_operand_to_rax(object)?;
+            self.push(X64TextInstruction::LoadDwordFromRax);
+        }
         self.push(X64TextInstruction::StoreSlot(value_slot));
         self.push(X64TextInstruction::LoadI64(tag as i64));
         self.push(X64TextInstruction::StoreSlot(expected_slot));
@@ -2910,8 +2978,12 @@ impl FunctionLowerer<'_> {
                 self.view.symbol
             ));
         }
-        self.emit_operand_to_rax(object)?;
-        self.push(X64TextInstruction::LoadFromRaxDisplacement(SUM_PAYLOAD_OFFSET));
+        if let Some([_, payload]) = self.slots.direct_sum_fields.get(&object).copied() {
+            self.push(X64TextInstruction::LoadSlot(payload));
+        } else {
+            self.emit_operand_to_rax(object)?;
+            self.push(X64TextInstruction::LoadFromRaxDisplacement(SUM_PAYLOAD_OFFSET));
+        }
         self.push(X64TextInstruction::StoreSlot(local));
         Ok(())
     }
@@ -3730,6 +3802,41 @@ micro run() -> i64 { return pair().1 }
             let path = std::env::temp_dir().join(format!("valkyrie-tuple-{label}-{}.exe", std::process::id()));
             std::fs::write(&path, &lowered.executable).expect("write tuple probe");
             let status = std::process::Command::new(&path).status().expect("execute tuple probe");
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(status.code(), Some(23), "{label}");
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn projected_sum_elides_box_but_returned_sum_retains_carrier() {
+        use compiler_emitter::emitter_backend_machine::{X64ProgramInput, assemble_x64_program_image};
+
+        let declaration = r#"namespace app;
+unite Reading {
+    [constructor]
+    Found { value: i64 }
+    Missing
+}
+"#;
+        for (label, maker, expression, should_allocate) in [
+            ("local", "", "Reading::Found { value: 23_i64 }", false),
+            ("returned", "micro read() -> Reading { return Reading::Found { value: 23_i64 } }", "read()", true),
+        ] {
+            let source = format!("{declaration}\n{maker}\n[export(name: \"run\")]\nmicro run() -> i64 {{
+                let reading: Reading = {expression}
+                return match reading {{
+                    case Found(value): value
+                    case Missing: 1_i64
+                }}
+            }}");
+            let (functions, entry) = lower_source_with_entry(&source).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let lowered = assemble_x64_program_image(&X64ProgramInput::new(X64Platform::windows_x64(), functions, entry))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(lowered.executable.windows(10).any(|bytes| bytes == b"HeapAlloc\0"), should_allocate, "{label}");
+            let path = std::env::temp_dir().join(format!("valkyrie-sum-{label}-{}.exe", std::process::id()));
+            std::fs::write(&path, &lowered.executable).expect("write sum probe");
+            let status = std::process::Command::new(&path).status().expect("execute sum probe");
             let _ = std::fs::remove_file(&path);
             assert_eq!(status.code(), Some(23), "{label}");
         }
