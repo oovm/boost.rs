@@ -447,6 +447,17 @@ impl Scene3dFrame {
     }
 }
 
+/// 写出 RGBA8 图像；供正式捕获与证据输出使用，产品不直接依赖底层 PNG 包。
+#[cfg(feature = "png")]
+pub fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), OffscreenError> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| OffscreenError::Io(format!("create `{}`: {error}", parent.display())))?;
+    }
+    data_binary_png::write_png(path, width, height, rgba)
+        .map_err(|error| OffscreenError::Io(format!("write `{}`: {error}", path.display())))
+}
+
 /// 可注入的正式三维离屏渲染后端。
 pub trait Scene3dRenderer {
     /// 后端稳定名称。
