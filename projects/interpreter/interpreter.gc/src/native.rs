@@ -75,11 +75,16 @@ impl TraceRegion {
 struct Allocation {
     storage: Vec<Cell<usize>>,
     start: usize,
+    requested_bytes: usize,
     prefix: TraceRegion,
     elements: Option<(TraceRegion, usize)>,
 }
 
 impl Allocation {
+    fn backing_bytes(&self) -> usize {
+        self.storage.capacity() * WORD
+    }
+
     fn visit_references(&self, mut visit: impl FnMut(usize)) {
         let mut region = |shape: &TraceRegion, base: usize| {
             for offset in shape.reference_offsets.iter() {
@@ -97,6 +102,32 @@ impl Allocation {
     }
 }
 
+/// Per-domain payload accounting. Backing bytes include alignment padding and
+/// word rounding, but exclude collector metadata and system allocator retention.
+/// Cumulative counters saturate. The live counts describe allocations awaiting
+/// collection as well as reachable objects; after a successful collection they
+/// describe the reachable set.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeHeapStats {
+    /// Successful allocations since creation.
+    pub allocations: u64,
+    /// Payload bytes requested by successful allocations.
+    pub requested_bytes: u64,
+    /// Backing bytes acquired by successful allocations.
+    pub acquired_bytes: u64,
+    /// Objects swept by successful collections.
+    pub reclaimed_objects: u64,
+    /// Backing bytes dropped by successful collections.
+    pub reclaimed_bytes: u64,
+    /// Payload bytes still tracked by the heap.
+    pub live_requested_bytes: usize,
+    /// Backing bytes still tracked by the heap.
+    pub live_backing_bytes: usize,
+    /// Objects still tracked by the heap.
+    pub live_objects: usize,
+}
+
 /// Native storage owned by one mutator. Separate domains cannot share object pointers.
 #[derive(Default)]
 pub struct NativeHeap {
@@ -110,6 +141,7 @@ pub struct NativeHeap {
     root_frames: Vec<PublishedFrame>,
     root_slots: Vec<usize>,
     host_roots: BTreeMap<NativeHostRoot, usize>,
+    stats: NativeHeapStats,
 }
 
 impl NativeHeap {
@@ -223,7 +255,8 @@ impl NativeHeap {
             return Err(NativeHeapError::InvalidAlignment);
         }
         let pointer = storage.as_mut_ptr().wrapping_add(start).cast::<u8>();
-        let object = Allocation { storage, start, prefix, elements };
+        let object = Allocation { storage, start, requested_bytes: bytes, prefix, elements };
+        let backing_bytes = object.backing_bytes();
         let slot = if let Some(slot) = self.free.pop() {
             self.objects[slot] = Some(object);
             slot
@@ -232,12 +265,22 @@ impl NativeHeap {
             self.objects.len() - 1
         };
         self.by_address.insert(pointer.addr(), slot);
+        self.stats.allocations = self.stats.allocations.saturating_add(1);
+        self.stats.requested_bytes = self.stats.requested_bytes.saturating_add(bytes as u64);
+        self.stats.acquired_bytes = self.stats.acquired_bytes.saturating_add(backing_bytes as u64);
+        self.stats.live_requested_bytes += bytes;
+        self.stats.live_backing_bytes += backing_bytes;
         Ok(pointer)
     }
 
     /// Counts tracked live allocations.
     pub fn live_count(&self) -> usize {
         self.by_address.len()
+    }
+
+    /// Reads the current counters without collecting or walking the object graph.
+    pub fn stats(&self) -> NativeHeapStats {
+        NativeHeapStats { live_objects: self.live_count(), ..self.stats }
     }
 
     /// Collects from every shadow frame and persistent host root in this heap.
@@ -276,12 +319,18 @@ impl NativeHeap {
             if self.marked[*slot] {
                 true
             } else {
-                self.objects[*slot] = None;
+                let object = self.objects[*slot].take().expect("mapped native slot must be live");
+                let backing_bytes = object.backing_bytes();
+                self.stats.live_requested_bytes -= object.requested_bytes;
+                self.stats.live_backing_bytes -= backing_bytes;
+                self.stats.reclaimed_bytes = self.stats.reclaimed_bytes.saturating_add(backing_bytes as u64);
                 self.free.push(*slot);
                 false
             }
         });
-        Ok(before - self.live_count())
+        let swept = before - self.live_count();
+        self.stats.reclaimed_objects = self.stats.reclaimed_objects.saturating_add(swept as u64);
+        Ok(swept)
     }
 
     #[cfg(test)]

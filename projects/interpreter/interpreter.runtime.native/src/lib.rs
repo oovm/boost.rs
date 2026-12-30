@@ -7,7 +7,7 @@
 pub mod file;
 
 use interpreter_gc::native::{NativeHeap, NativeHeapError, TraceRegion};
-pub use interpreter_gc::native::NativeHostRoot as HostRootV0;
+pub use interpreter_gc::native::{NativeHeapStats as HeapStatsV0, NativeHostRoot as HostRootV0};
 use std::{mem::size_of, ptr, slice};
 
 /// Opaque heap domain. Only pass the pointer across the ABI.
@@ -241,6 +241,25 @@ pub unsafe extern "C" fn nyar_gc_v0_collect(heap: *mut Heap, swept: *mut usize) 
     }
 }
 
+/// Reads payload allocation and reclamation counters without collecting.
+/// These counters exclude collector metadata and process allocator retention.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. The non-null out
+/// pointer must be valid for an aligned stats write and disjoint from the heap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_stats(heap: *mut Heap, out: *mut HeapStatsV0) -> Status {
+    if out.is_null() {
+        return Status::InvalidArgument;
+    }
+    let Some(heap) = (unsafe { heap.as_ref() })
+    else {
+        return Status::InvalidArgument;
+    };
+    unsafe { ptr::write(out, heap.0.stats()) };
+    Status::Ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +313,46 @@ mod tests {
         let status = unsafe { nyar_gc_v0_allocate(heap.0, 1, &invalid, ptr::null(), 0, &mut output) };
         assert_eq!(status, Status::InvalidLayout);
         assert_eq!(output, ptr::dangling_mut());
+    }
+
+    #[test]
+    fn accounting_distinguishes_retained_objects_and_repeated_temporary_allocations() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let scalar = RegionV0 { bytes: 1, reference_offsets: ptr::null(), reference_count: 0 };
+        let mut stats = HeapStatsV0::default();
+        let (mut held, mut scratch, mut swept) = (ptr::null_mut(), ptr::null_mut(), 0);
+        // One mutator. Separate out slots and an active frame across collections.
+        unsafe {
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate(heap.0, word, &scalar, ptr::null(), 0, &mut held), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, held), Status::Ok);
+            held.write(23);
+            for batch in 1..=10 {
+                for _ in 0..100 {
+                    assert_eq!(nyar_gc_v0_allocate(heap.0, word, &scalar, ptr::null(), 0, &mut scratch), Status::Ok);
+                }
+                assert_eq!(nyar_gc_v0_stats(heap.0, &mut stats), Status::Ok);
+                assert_eq!(stats.live_objects, 101);
+                assert_eq!(stats.live_requested_bytes, 101);
+                assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                assert_eq!(swept, 100);
+                assert_eq!(nyar_gc_v0_stats(heap.0, &mut stats), Status::Ok);
+                assert_eq!(stats.allocations, batch * 100 + 1);
+                assert_eq!(stats.requested_bytes, stats.allocations);
+                assert_eq!(stats.reclaimed_objects, batch * 100);
+                assert_eq!(stats.acquired_bytes - stats.reclaimed_bytes, stats.live_backing_bytes as u64);
+                assert_eq!(stats.live_objects, 1);
+                assert_eq!(stats.live_requested_bytes, 1);
+                assert_eq!(held.read(), 23);
+            }
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1);
+            assert_eq!(nyar_gc_v0_stats(heap.0, &mut stats), Status::Ok);
+            assert_eq!(stats.live_backing_bytes, 0);
+            assert_eq!(stats.acquired_bytes, stats.reclaimed_bytes);
+        }
     }
 
     #[test]
