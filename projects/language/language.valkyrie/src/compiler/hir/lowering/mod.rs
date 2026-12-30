@@ -327,6 +327,10 @@ impl ValkyrieCompiler {
             &final_hir, Some(&host_runtime), true, &dispatch, Some(&gate), Some(&declaration_layouts),
         );
         final_mir.diagnostics.append(&mut layout_diagnostics);
+        final_mir.link_sources = groups
+            .iter()
+            .flat_map(|group| group.link_sources.iter().map(|source| crate::compiler::mir::MirLinkSource { path: source.path.clone(), source: source.source.clone() }))
+            .collect();
         for index in entry_indices {
             if index != final_index {
                 // `final_hir` 已从 `hir_groups` 摘除：其后各组在依赖序列中的下标前移一位。

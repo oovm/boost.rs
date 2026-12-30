@@ -9,16 +9,16 @@
 //! （`[rbp - 8 * (slot + 1)]`）；块参数与实参周转使用局部槽之后的临时帧槽。
 //! 未冻结或超出边界的形状一律结构化失败。
 
-use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
+use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, CanonicalTypeKind};
 use std::collections::BTreeMap;
 
 use compiler_emitter::{
     emitter_backend_machine::{
-        ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator,
-        ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv, X64ConsoleOperation, X64FloatCast, X64Platform,
-        X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode, array_allocate, array_bounds_check,
-        PackedArrayElementWidth, array_failure_exit, array_free, narrow_normalize, object_allocate, pack_array_bytes,
-        pack_array_elements, select_unique_target, unpack_array_elements,
+        ARRAY_ELEMENT_BYTES, ARRAY_ELEMENT_OFFSET, SUM_CARRIER_BYTES, SUM_PAYLOAD_OFFSET, ArrayAllocationSlots, ArrayAllocator, ArrayObjectLayout,
+        ArrayObjectSlots, ResolvedLayoutPlan, X64ArgumentAllocator, X64ArgumentPlacement, X64ArrayOperation, X64ArrayOperatorPlan, X64CallConv,
+        X64ConsoleOperation, X64FloatCast, X64Platform, X64ProgramFunction, X64TextInstruction, X86OperatorBinding, X86_64OperatorCode,
+        array_allocate, array_bounds_check, array_object_allocate, PackedArrayElementWidth, array_failure_exit, array_free, narrow_normalize,
+        object_allocate, pack_array_bytes, pack_array_elements, select_unique_target, unpack_array_elements,
     },
     target_operator::TargetOperatorRecipe,
 };
@@ -111,6 +111,58 @@ impl SlotPlan {
 /// 这些槽不参与临时槽复用，因此临时槽区从 `local_count + BRIDGE_PERSISTENT_SLOTS`
 /// 开始，保证已发射的访存指令引用稳定。
 const BRIDGE_PERSISTENT_SLOTS: u16 = 16;
+
+/// 单个堆数组元素类的冻结物理事实：`Array<T>` / `Storage<T>` 布局与元素存储形状。
+#[derive(Debug, Clone, Copy)]
+struct ArrayRep {
+    array_storage_offset: i32,
+    storage_base_offset: i32,
+    storage_capacity_offset: i32,
+    storage_stride_offset: i32,
+    storage_alignment_offset: i32,
+    array_object_bytes: i64,
+    storage_object_bytes: i64,
+    element_stride: i64,
+    element_alignment: i64,
+    element_size: u64,
+}
+
+/// 宿主桥按需结算数组元素存储形状；当前只覆盖标量与引用载体。
+pub(crate) fn host_array_element_shape(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<(u64, u64), String> {
+    Ok(match ty {
+        SemanticType::Unit => (0, 1),
+        SemanticType::Boolean | SemanticType::Integer8 { .. } => (1, 1),
+        SemanticType::Integer16 { .. } => (2, 2),
+        SemanticType::Integer32 { .. } | SemanticType::Character | SemanticType::Float32 => (4, 4),
+        SemanticType::Integer64 { .. } | SemanticType::Float64 | SemanticType::RawPointer { .. } => (8, 8),
+        SemanticType::Utf8 | SemanticType::Utf16 | SemanticType::Array(_) | SemanticType::Any | SemanticType::TraitObject(_) => (8, 8),
+        SemanticType::Nominal { layout, .. } => {
+            let def = ctx.linked().aggregate_layouts.layout(*layout).ok_or_else(|| format!("布局 `{layout:?}` 不存在"))?;
+            if def.storage == StorageKind::Reference {
+                (8, 8)
+            } else {
+                return Err(format!("宿主桥数组元素 `{ty}` 不是标量或引用载体"));
+            }
+        }
+        other => return Err(format!("宿主桥数组元素 `{other}` 不是标量或引用载体")),
+    })
+}
+
+impl ArrayRep {
+    fn object_layout(&self) -> ArrayObjectLayout {
+        ArrayObjectLayout {
+            array_storage_offset: self.array_storage_offset,
+            storage_base_offset: self.storage_base_offset,
+            storage_capacity_offset: self.storage_capacity_offset,
+            storage_stride_offset: self.storage_stride_offset,
+            storage_alignment_offset: self.storage_alignment_offset,
+            array_object_bytes: self.array_object_bytes,
+            storage_object_bytes: self.storage_object_bytes,
+            element_stride: self.element_stride,
+            element_alignment: self.element_alignment,
+        }
+    }
+}
 
 /// 单函数降低器：把 MIR 事实转成文本 LIR，不产生任何字节。
 struct FunctionLowerer<'a> {
@@ -320,7 +372,7 @@ impl FunctionLowerer<'_> {
                 }
                 match initialization {
                     ValkyrieMirArrayInitialization::Default => {
-                        // `HeapAlloc(HEAP_ZERO_MEMORY)` 已把元素槽置零；标量元素的
+                        // `HeapAlloc(HEAP_ZERO_MEMORY)` 已把元素缓冲置零；标量元素的
                         // 语言默认值就是零，无需第二遍填充。
                     }
                     ValkyrieMirArrayInitialization::Fill(_) => {
@@ -330,8 +382,10 @@ impl FunctionLowerer<'_> {
                         ));
                     }
                 }
+                let rep = self.array_rep(element)?;
                 let local = self.require_output_local(instruction)?;
-                self.emit_array_allocation(*length)?;
+                self.emit_operand_to_rax(*length)?;
+                self.emit_array_object_allocation(&rep)?;
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
@@ -340,56 +394,86 @@ impl FunctionLowerer<'_> {
                     .ctx
                     .lower_type(*array_type)
                     .map_err(|reason| format!("x86_64 lowering：`ArrayFromElements` 类型投影失败：{reason}：function={}", self.view.symbol))?;
-                let element = heap_array_element_type(&array_type).ok_or_else(|| {
+                let element_type = heap_array_element_type(&array_type).ok_or_else(|| {
                     format!(
                         "x86_64 lowering：`ArrayFromElements` 的类型 `{array_type}` 不是堆数组 `[T]`：function={}",
                         self.view.symbol
                     )
                 })?;
-                if !self.is_local_carrier(element) {
-                    return Err(format!(
-                        "x86_64 lowering：数组元素类型 `{element}` 没有 8 字节槽载体：function={}",
-                        self.view.symbol
-                    ));
-                }
+                let rep = self.array_rep(element_type)?;
+                let (width, _) = self.element_memory_shape(element_type, &rep)?;
                 let count = i64::try_from(elements.len())
                     .map_err(|_| format!("x86_64 lowering：数组字面量长度超出 `i64`：function={}", self.view.symbol))?;
                 let local = self.require_output_local(instruction)?;
-                self.emit_array_allocation_constant(count)?;
+                self.emit_array_allocation_constant(count, &rep)?;
                 self.push(X64TextInstruction::StoreSlot(local));
-                // 逐元素写入：值先落临时槽，避免常量求值借用 `rax` 覆盖数组指针。
-                // 下标是编译期常量且恒小于刚分配的元素个数，范围证明成立，无需运行时检查。
-                let base = self.reserve_temps(2);
-                let value_slot = self.temp_slot(base, 0)?;
-                let index_slot = self.temp_slot(base, 1)?;
+                // 逐元素写入元素缓冲：值先落临时槽，地址由基址 + index*stride 求得。
+                let base = self.reserve_temps(4);
+                let base_slot = self.temp_slot(base, 0)?;
+                let value_slot = self.temp_slot(base, 1)?;
+                self.push(X64TextInstruction::LoadSlot(local));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+                self.push(X64TextInstruction::StoreSlot(base_slot));
                 for (index, element) in elements.iter().enumerate() {
                     self.emit_operand_to_rax(*element)?;
                     self.push(X64TextInstruction::StoreSlot(value_slot));
-                    self.push(X64TextInstruction::LoadI64(index as i64));
-                    self.push(X64TextInstruction::StoreSlot(index_slot));
-                    self.push(X64TextInstruction::LoadSlot(local));
-                    self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
+                    self.push(X64TextInstruction::LoadSlot(base_slot));
+                    let offset = i64::try_from(index)
+                        .ok()
+                        .and_then(|index| index.checked_mul(rep.element_stride))
+                        .and_then(|offset| i32::try_from(offset).ok());
+                    match offset {
+                        Some(0) => {}
+                        Some(offset) => self.push(X64TextInstruction::AddRaxImmediate(offset)),
+                        None => {
+                            let offset_slot = self.temp_slot(base, 2)?;
+                            let offset = i64::try_from(index)
+                                .ok()
+                                .and_then(|index| index.checked_mul(rep.element_stride))
+                                .ok_or_else(|| format!("数组字面量元素 {index} 的字节偏移溢出 i64：function={}", self.view.symbol))?;
+                            self.push(X64TextInstruction::LoadSlot(base_slot));
+                            self.push(X64TextInstruction::LoadI64(offset));
+                            self.push(X64TextInstruction::StoreSlot(offset_slot));
+                            self.push(X64TextInstruction::LoadSlotToRcx(offset_slot));
+                            self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                        }
+                    }
                     self.push(X64TextInstruction::LoadSlotToRdx(value_slot));
-                    self.push(X64TextInstruction::StoreIndexedRdxToRaxRcx);
+                    self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width });
                 }
                 Ok(())
             }
             ValkyrieMirOperation::ArrayLength { array } => {
                 let local = self.require_output_local(instruction)?;
                 self.require_heap_array_operand(*array)?;
+                let array_type = self.operand_semantic_type(*array)?;
+                let element = heap_array_element_type(&array_type)
+                    .ok_or_else(|| format!("x86_64 lowering：数组长度操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
+                let rep = self.array_rep(&element)?;
                 self.emit_operand_to_rax(*array)?;
-                self.push(X64TextInstruction::LoadFromRax);
+                self.emit_array_length_from_rax(&rep);
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
             ValkyrieMirOperation::ArrayGet { array, index } => {
                 let local = self.require_output_local(instruction)?;
                 self.require_heap_array_operand(*array)?;
-                self.emit_array_bounds_check(*array, *index)?;
-                // 下标先装载：常量下标会借用 `rax` 作暂存，数组指针必须最后装入。
-                self.emit_operand_to_rcx(*index)?;
+                let array_type = self.operand_semantic_type(*array)?;
+                let element = heap_array_element_type(&array_type)
+                    .ok_or_else(|| format!("x86_64 lowering：数组读取操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
+                let rep = self.array_rep(&element)?;
+                let (width, signed) = self.element_memory_shape(&element, &rep)?;
+                self.emit_array_bounds_check_rep(*array, *index, &rep)?;
+                let base = self.reserve_temps(4);
+                let array_slot = self.temp_slot(base, 0)?;
+                let index_slot = self.temp_slot(base, 1)?;
                 self.emit_operand_to_rax(*array)?;
-                self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.emit_operand_to_rax(*index)?;
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.emit_array_element_address(array_slot, index_slot, &rep, self.temp_slot(base, 2)?)?;
+                self.push(X64TextInstruction::LoadMemoryAtRax { width, signed });
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
@@ -398,11 +482,25 @@ impl FunctionLowerer<'_> {
                     return Err(format!("x86_64 lowering：`ArraySet` 不得绑定结果槽：function={}", self.view.symbol));
                 }
                 self.require_heap_array_operand(*array)?;
-                self.emit_array_bounds_check(*array, *index)?;
-                self.emit_operand_to_rcx(*index)?;
-                self.emit_operand_to_rdx(*value)?;
+                let array_type = self.operand_semantic_type(*array)?;
+                let element = heap_array_element_type(&array_type)
+                    .ok_or_else(|| format!("x86_64 lowering：数组写入操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
+                let rep = self.array_rep(&element)?;
+                let (width, _) = self.element_memory_shape(&element, &rep)?;
+                self.emit_array_bounds_check_rep(*array, *index, &rep)?;
+                let base = self.reserve_temps(5);
+                let array_slot = self.temp_slot(base, 0)?;
+                let index_slot = self.temp_slot(base, 1)?;
+                let value_slot = self.temp_slot(base, 2)?;
                 self.emit_operand_to_rax(*array)?;
-                self.push(X64TextInstruction::StoreIndexedRdxToRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.emit_operand_to_rax(*index)?;
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.emit_operand_to_rax(*value)?;
+                self.push(X64TextInstruction::StoreSlot(value_slot));
+                self.emit_array_element_address(array_slot, index_slot, &rep, self.temp_slot(base, 3)?)?;
+                self.push(X64TextInstruction::LoadSlotToRdx(value_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width });
                 Ok(())
             }
             ValkyrieMirOperation::StructNew { nominal, fields } => self.emit_struct_new(instruction, *nominal, fields),
@@ -429,20 +527,14 @@ impl FunctionLowerer<'_> {
                 }
                 let layout_id = self
                     .ctx
-                    .linked()
-                    .aggregate_layout_by_type
-                    .get(&result_type)
-                    .copied()
+                    .layout_for_type(result_type)
                     .ok_or_else(|| format!("x86_64 lowering：TupleNew 缺少编译器绑定的布局身份: {result_type:?}: function={}", self.view.symbol))?;
                 self.emit_tuple_new(instruction, layout_id, fields)
             }
             ValkyrieMirOperation::TupleGet { object, tuple_type, index } => {
                 let layout_id = self
                     .ctx
-                    .linked()
-                    .aggregate_layout_by_type
-                    .get(tuple_type)
-                    .copied()
+                    .layout_for_type(*tuple_type)
                     .ok_or_else(|| format!("x86_64 lowering：TupleGet 缺少编译器绑定的布局身份: {tuple_type:?}: function={}", self.view.symbol))?;
                 self.emit_tuple_get(instruction, *object, layout_id, *index)
             }
@@ -467,10 +559,7 @@ impl FunctionLowerer<'_> {
                 }
                 let layout_id = self
                     .ctx
-                    .linked()
-                    .aggregate_layout_by_type
-                    .get(&source_type)
-                    .copied()
+                    .layout_for_type(source_type)
                     .ok_or_else(|| format!("x86_64 lowering：AggregateCopy 缺少编译器绑定的布局身份: {source_type:?}: function={}", self.view.symbol))?;
                 self.emit_aggregate_copy(instruction, layout_id, *source, *destination)
             }
@@ -494,7 +583,11 @@ impl FunctionLowerer<'_> {
                     .ctx
                     .lower_type(*pointee)
                     .map_err(|reason| format!("x86_64 lowering：PointerDeref 被指类型投影失败：{reason}：function={}", self.view.symbol))?;
-                let (width, signed) = pointer_memory_shape(&pointee_ty)
+                let (width, signed) = pointer_memory_shape(
+                    &pointee_ty,
+                    &self.ctx.linked().aggregate_layouts,
+                    self.ctx.sum_layout_by_semantic_type(),
+                )
                     .map_err(|reason| format!("x86_64 lowering：PointerDeref {reason}：function={}", self.view.symbol))?;
                 self.emit_operand_to_rax(*pointer)?;
                 self.push(X64TextInstruction::LoadMemoryAtRax { width, signed });
@@ -523,7 +616,11 @@ impl FunctionLowerer<'_> {
                     .ctx
                     .lower_type(*pointee)
                     .map_err(|reason| format!("x86_64 lowering：PointerStore 被指类型投影失败：{reason}：function={}", self.view.symbol))?;
-                let (width, _) = pointer_memory_shape(&pointee_ty)
+                let (width, _) = pointer_memory_shape(
+                    &pointee_ty,
+                    &self.ctx.linked().aggregate_layouts,
+                    self.ctx.sum_layout_by_semantic_type(),
+                )
                     .map_err(|reason| format!("x86_64 lowering：PointerStore {reason}：function={}", self.view.symbol))?;
                 self.emit_operand_to_rdx(*value)?;
                 self.emit_operand_to_rax(*pointer)?;
@@ -921,6 +1018,10 @@ impl FunctionLowerer<'_> {
             return Ok(());
         }
         let local = self.require_output_local(instruction)?;
+        if matches!(return_type, SemanticType::Boolean) {
+            // C `_Bool` / Win64 只保证返回寄存器低字节为 0/1；进入语言槽前统一规范成布尔。
+            self.push(X64TextInstruction::ToBool);
+        }
         if matches!(return_type, SemanticType::Float32 | SemanticType::Float64) {
             let single = matches!(return_type, SemanticType::Float32);
             self.push(X64TextInstruction::StoreXmm0ToSlot { slot: local, single });
@@ -942,8 +1043,11 @@ impl FunctionLowerer<'_> {
         let [library, field] = locator else {
             return Err(format!("C import `{symbol}` requires a library and an export name"));
         };
+        let linked = self.ctx.linked();
+        let sum_layouts = self.ctx.sum_layout_by_semantic_type();
         let is_c_scalar = |ty: &SemanticType| {
-            matches!(ty, SemanticType::Float32 | SemanticType::Float64 | SemanticType::RawPointer { .. })
+            is_reference_carrier(ty, &linked.aggregate_layouts, sum_layouts)
+                || matches!(ty, SemanticType::Boolean | SemanticType::Float32 | SemanticType::Float64 | SemanticType::RawPointer { .. })
                 || (x64_int_shape(ty).is_some() && !matches!(ty, SemanticType::Character))
         };
         for (index, ty) in parameter_types.iter().enumerate() {
@@ -962,9 +1066,37 @@ impl FunctionLowerer<'_> {
         if field.is_empty() || !field.is_ascii() || field.as_bytes().contains(&0) {
             return Err(format!("C import `{symbol}` requires a nonempty ASCII export name"));
         }
+        if library.to_ascii_lowercase().ends_with(".lib") {
+            let definitions = parse_static_link_sources(&self.ctx.linked().link_sources)?;
+            let definition = definitions
+                .into_iter()
+                .find(|definition| definition.library.eq_ignore_ascii_case(library) && definition.symbol == *field)
+                .ok_or_else(|| {
+                    format!(
+                        "C import `{symbol}` 缺少静态交付体会员 `{library}::{field}`：function={}",
+                        self.view.symbol
+                    )
+                })?;
+            return self.emit_static_library_call(
+                instruction,
+                symbol,
+                &definition,
+                parameter_types,
+                return_type,
+                arguments,
+            );
+        }
         self.emit_call_arguments(symbol, parameter_types, arguments)?;
         let module = match self.abi {
-            X64CallConv::Win64 => format!("{library}.dll"),
+            X64CallConv::Win64 => {
+                let lower = library.to_ascii_lowercase();
+                if lower.ends_with(".dll") || lower.ends_with(".exe") {
+                    library.clone()
+                }
+                else {
+                    format!("{library}.dll")
+                }
+            }
             X64CallConv::SystemV64 => library.clone(),
         };
         self.push(X64TextInstruction::CallImport { module, field: field.clone() });
@@ -974,6 +1106,489 @@ impl FunctionLowerer<'_> {
             self.push(normalize);
         }
         self.store_call_result(instruction, symbol, return_type)
+    }
+
+    fn emit_static_library_call(
+        &mut self,
+        instruction: &ValkyrieMirInstruction,
+        symbol: &str,
+        definition: &StaticDefinition,
+        parameter_types: &[SemanticType],
+        return_type: &SemanticType,
+        arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        // `ptr node_env` 静态体借用运行时环境；Node 宿主入口把 env 写入保留数据槽，
+        // 由扩展镜像提供的内部 helper 读回，保持静态体无额外显式参数合同。
+        if definition.prototype.len() == 2 && definition.prototype[0] == "ptr" && definition.prototype[1] == "node_env" {
+            if !arguments.is_empty() || !parameter_types.is_empty() {
+                return Err(format!("静态环境读取 `{}` 不接受实参：function={}", definition.symbol, self.view.symbol));
+            }
+            self.push(X64TextInstruction::Call("__valkyrie_host_environment".to_string()));
+            return self.store_call_result(instruction, symbol, return_type);
+        }
+        if let Some((property, position)) = &definition.relocation {
+            if definition.prototype.len() != 1 {
+                return Err(format!(
+                    "静态布局重定位 `{}` 的原型必须无参数：function={}",
+                    definition.symbol, self.view.symbol
+                ));
+            }
+            let instance = self.function.instance;
+            let type_ids = self
+                .ctx
+                .linked()
+                .instance_type_arguments
+                .get(&instance)
+                .ok_or_else(|| {
+                    format!(
+                        "静态布局重定位 `{}` 需要实例泛型实参，但 `{instance:?}` 未登记：function={}",
+                        definition.symbol, self.view.symbol
+                    )
+                })?;
+            let type_id = *type_ids.get(*position).ok_or_else(|| {
+                format!(
+                    "静态布局重定位 `{}` 的参数位置 {position} 越界（实参 {} 个）：function={}",
+                    definition.symbol,
+                    type_ids.len(),
+                    self.view.symbol
+                )
+            })?;
+            let ty = self.ctx.lower_type(type_id)?;
+            let (size, alignment) = self.storage_layout_shape(&ty, 0)?;
+            let value = match property.as_str() {
+                "layout_size" => size,
+                "layout_alignment" => alignment,
+                other => {
+                    return Err(format!(
+                        "静态布局重定位 `{}` 属性 `{other}` 未定义：function={}",
+                        definition.symbol, self.view.symbol
+                    ));
+                }
+            };
+            self.push(X64TextInstruction::LoadI64(value as i64));
+            return self.store_call_result(instruction, symbol, return_type);
+        }
+        let expected_parameters = definition.prototype.len().saturating_sub(1);
+        if expected_parameters != parameter_types.len() || arguments.len() != parameter_types.len() {
+            return Err(format!(
+                "静态交付体 `{}` 形参 {} 个与调用实参 {} 个不一致：function={}",
+                definition.symbol,
+                expected_parameters,
+                arguments.len(),
+                self.view.symbol
+            ));
+        }
+        let base = self.reserve_temps(arguments.len() + 3);
+        let mut argument_slots = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            let slot = self.temp_slot(base, index)?;
+            self.emit_operand_to_rax(*argument)?;
+            self.push(X64TextInstruction::StoreSlot(slot));
+            argument_slots.push(slot);
+        }
+        let rax_index = arguments.len();
+        let rax_slot = self.temp_slot(base, rax_index)?;
+        let rcx_slot = self.temp_slot(base, rax_index + 1)?;
+        let rdx_slot = self.temp_slot(base, rax_index + 2)?;
+        self.push(X64TextInstruction::LoadI64(0));
+        self.push(X64TextInstruction::StoreSlot(rax_slot));
+        if let Some(slot) = argument_slots.first() {
+            self.push(X64TextInstruction::LoadSlot(*slot));
+            self.push(X64TextInstruction::StoreSlot(rcx_slot));
+        } else {
+            self.push(X64TextInstruction::LoadI64(0));
+            self.push(X64TextInstruction::StoreSlot(rcx_slot));
+        }
+        if let Some(slot) = argument_slots.get(1) {
+            self.push(X64TextInstruction::LoadSlot(*slot));
+            self.push(X64TextInstruction::StoreSlot(rdx_slot));
+        } else {
+            self.push(X64TextInstruction::LoadI64(0));
+            self.push(X64TextInstruction::StoreSlot(rdx_slot));
+        }
+        let mut pending_compare: Option<(u16, u16)> = None;
+        let mut index = 0usize;
+        while index < definition.lines.len() {
+            let line = definition.lines[index].as_str();
+            index += 1;
+            if line == "ret" {
+                break;
+            }
+            if matches!(line, "cdq" | "cqo") {
+                continue;
+            }
+            let (mnemonic, operands) = split_assembly_line(line);
+            match mnemonic {
+                "mov" => {
+                    if operands.len() != 2 {
+                        return Err(format!("静态交付体 `{}` 非法 mov `{line}`", definition.symbol));
+                    }
+                    let Some(destination) = virtual_register_slot(operands[0], rax_slot, rcx_slot, rdx_slot) else {
+                        return Err(format!("静态交付体 `{}` 不支持的 mov 目标 `{line}`", definition.symbol));
+                    };
+                    if let Some(source) = virtual_register_slot(operands[1], rax_slot, rcx_slot, rdx_slot) {
+                        self.push(X64TextInstruction::LoadSlot(source));
+                        self.push(X64TextInstruction::StoreSlot(destination));
+                    } else if let Ok(immediate) = operands[1].parse::<i64>() {
+                        self.push(X64TextInstruction::LoadI64(immediate));
+                        self.push(X64TextInstruction::StoreSlot(destination));
+                    } else {
+                        return Err(format!("静态交付体 `{}` 不支持的 mov 源 `{line}`", definition.symbol));
+                    }
+                }
+                "movsxd" => {
+                    if operands.len() != 2 || operands[0] != "rax" {
+                        return Err(format!("静态交付体 `{}` 不支持的 movsxd `{line}`", definition.symbol));
+                    }
+                    match operands[1] {
+                        "eax" => {
+                            self.push(X64TextInstruction::LoadSlot(rax_slot));
+                            self.push(X64TextInstruction::SignExtend32);
+                            self.push(X64TextInstruction::StoreSlot(rax_slot));
+                        }
+                        other => {
+                            return Err(format!(
+                                "静态交付体 `{}` 的 movsxd 源 `{other}` 未在除法前瞻中消化：`{line}`",
+                                definition.symbol
+                            ));
+                        }
+                    }
+                }
+                "cmp" => {
+                    if operands.len() != 2 {
+                        return Err(format!("静态交付体 `{}` 非法 cmp `{line}`", definition.symbol));
+                    }
+                    let Some(lhs) = virtual_register_slot(operands[0], rax_slot, rcx_slot, rdx_slot) else {
+                        return Err(format!("静态交付体 `{}` 不支持的 cmp 左操作数 `{line}`", definition.symbol));
+                    };
+                    let Some(rhs) = virtual_register_slot(operands[1], rax_slot, rcx_slot, rdx_slot) else {
+                        return Err(format!("静态交付体 `{}` 不支持的 cmp 右操作数 `{line}`", definition.symbol));
+                    };
+                    pending_compare = Some((lhs, rhs));
+                }
+                "sete" | "setne" | "setl" | "setle" | "setg" | "setge" | "setb" => {
+                    if operands.len() != 1 || operands[0] != "al" {
+                        return Err(format!("静态交付体 `{}` 不支持的 setcc `{line}`", definition.symbol));
+                    }
+                    let (lhs, rhs) = pending_compare
+                        .take()
+                        .ok_or_else(|| format!("静态交付体 `{}` 的 `{line}` 缺少前驱 cmp", definition.symbol))?;
+                    self.push(X64TextInstruction::LoadSlot(lhs));
+                    self.push(X64TextInstruction::LoadSlotToRcx(rhs));
+                    let code = match mnemonic {
+                        "sete" => X86_64OperatorCode::I64CompareEqual,
+                        "setne" => X86_64OperatorCode::I64CompareNotEqual,
+                        "setl" => X86_64OperatorCode::I64CompareLessThan,
+                        "setle" => X86_64OperatorCode::I64CompareLessOrEqual,
+                        "setg" => X86_64OperatorCode::I64CompareGreaterThan,
+                        "setge" => X86_64OperatorCode::I64CompareGreaterOrEqual,
+                        "setb" => X86_64OperatorCode::I64CompareLessThanUnsigned,
+                        _ => unreachable!(),
+                    };
+                    self.push(X64TextInstruction::Operator(code));
+                    self.push(X64TextInstruction::StoreSlot(rax_slot));
+                }
+                "add" | "sub" | "imul" | "and" | "or" | "xor" => {
+                    if operands.len() != 2 {
+                        return Err(format!("静态交付体 `{}` 不支持的二元指令 `{line}`", definition.symbol));
+                    }
+                    if mnemonic == "xor"
+                        && let Some(destination) = virtual_register_slot(operands[0], rax_slot, rcx_slot, rdx_slot)
+                        && virtual_register_slot(operands[1], rax_slot, rcx_slot, rdx_slot) == Some(destination)
+                    {
+                        self.push(X64TextInstruction::LoadI64(0));
+                        self.push(X64TextInstruction::StoreSlot(destination));
+                        continue;
+                    }
+                    if operands[0] != "rax" {
+                        return Err(format!("静态交付体 `{}` 不支持的二元指令 `{line}`", definition.symbol));
+                    }
+                    let Some(rhs) = virtual_register_slot(operands[1], rax_slot, rcx_slot, rdx_slot) else {
+                        return Err(format!("静态交付体 `{}` 不支持的二元源 `{line}`", definition.symbol));
+                    };
+                    self.push(X64TextInstruction::LoadSlot(rax_slot));
+                    self.push(X64TextInstruction::LoadSlotToRcx(rhs));
+                    let code = match mnemonic {
+                        "add" => X86_64OperatorCode::I64Add,
+                        "sub" => X86_64OperatorCode::I64Subtract,
+                        "imul" => X86_64OperatorCode::I64Multiply,
+                        "and" => X86_64OperatorCode::I64BitAnd,
+                        "or" => X86_64OperatorCode::I64BitOr,
+                        "xor" => X86_64OperatorCode::I64BitXor,
+                        _ => unreachable!(),
+                    };
+                    self.push(X64TextInstruction::Operator(code));
+                    self.push(X64TextInstruction::StoreSlot(rax_slot));
+                }
+                "shl" | "shr" | "sar" => {
+                    if operands.len() != 2 || operands[0] != "rax" || operands[1] != "cl" {
+                        return Err(format!("静态交付体 `{}` 不支持的移位指令 `{line}`", definition.symbol));
+                    }
+                    self.push(X64TextInstruction::LoadSlot(rax_slot));
+                    self.push(X64TextInstruction::LoadSlotToRcx(rcx_slot));
+                    let code = match mnemonic {
+                        "shl" => X86_64OperatorCode::I64ShiftLeft,
+                        "shr" => X86_64OperatorCode::I64ShiftRightUnsigned,
+                        "sar" => X86_64OperatorCode::I64ShiftRight,
+                        _ => unreachable!(),
+                    };
+                    self.push(X64TextInstruction::Operator(code));
+                    self.push(X64TextInstruction::StoreSlot(rax_slot));
+                }
+                "idiv" | "div" => {
+                    if operands.len() != 1 {
+                        return Err(format!("静态交付体 `{}` 非法除法 `{line}`", definition.symbol));
+                    }
+                    let signed = mnemonic == "idiv";
+                    let next_line = definition.lines.get(index).map(|line| line.trim());
+                    let remainder_mov = next_line == Some("mov rax, rdx");
+                    let remainder_movsxd = next_line == Some("movsxd rax, edx");
+                    let remainder = remainder_mov || remainder_movsxd;
+                    if remainder {
+                        index += 1;
+                    }
+                    self.push(X64TextInstruction::LoadSlot(rax_slot));
+                    self.push(X64TextInstruction::LoadSlotToRcx(rcx_slot));
+                    let code = match (signed, operands[0], remainder) {
+                        (true, "ecx", false) => X86_64OperatorCode::I32Divide,
+                        (true, "ecx", true) => X86_64OperatorCode::I32Remainder,
+                        (true, "rcx", false) => X86_64OperatorCode::I64Divide,
+                        (true, "rcx", true) => X86_64OperatorCode::I64Remainder,
+                        (false, "ecx", false) => X86_64OperatorCode::I32DivideUnsigned,
+                        (false, "ecx", true) => X86_64OperatorCode::I32RemainderUnsigned,
+                        (false, "rcx", false) => X86_64OperatorCode::I64DivideUnsigned,
+                        (false, "rcx", true) => X86_64OperatorCode::I64RemainderUnsigned,
+                        _ => {
+                            return Err(format!("静态交付体 `{}` 不支持的除法 `{line}`", definition.symbol));
+                        }
+                    };
+                    self.push(X64TextInstruction::Operator(code));
+                    self.push(X64TextInstruction::StoreSlot(rax_slot));
+                    if remainder_movsxd {
+                        self.push(X64TextInstruction::LoadSlot(rax_slot));
+                        self.push(X64TextInstruction::SignExtend32);
+                        self.push(X64TextInstruction::StoreSlot(rax_slot));
+                    }
+                }
+                other => {
+                    return Err(format!("静态交付体 `{}` 包含未支持指令 `{other}`（{line}）", definition.symbol));
+                }
+            }
+        }
+        self.push(X64TextInstruction::LoadSlot(rax_slot));
+        self.store_call_result(instruction, symbol, return_type)
+    }
+
+    fn frozen_aggregate_layout(&self, ty: &SemanticType) -> Option<LayoutId> {
+        if let Some(layout) = self.ctx.aggregate_layouts().frozen_layout_id(ty) {
+            return Some(layout);
+        }
+        let normalized = self.normalize_text_surface_type(ty);
+        if normalized != *ty {
+            return self.ctx.aggregate_layouts().frozen_layout_id(&normalized);
+        }
+        None
+    }
+
+    fn normalize_text_surface_type(&self, ty: &SemanticType) -> SemanticType {
+        let linked = self.ctx.linked();
+        let mut encodings: Vec<(String, SemanticType)> = Vec::new();
+        for (id, encoding) in &linked.text_encoding_types {
+            let Some(spelling) = linked.type_surface_spellings.get(id) else {
+                continue;
+            };
+            let folded = match encoding {
+                CanonicalPrimitiveType::Utf8 => SemanticType::Utf8,
+                CanonicalPrimitiveType::Utf16 => SemanticType::Utf16,
+                _ => continue,
+            };
+            encodings.push((spelling.to_string(), folded));
+        }
+        fn normalize(ty: &SemanticType, encodings: &[(String, SemanticType)]) -> SemanticType {
+            let fold = |spelling: &compiler_types::Identifier| {
+                let text = spelling.to_string();
+                encodings.iter().find(|(candidate, _)| *candidate == text).map(|(_, folded)| folded.clone())
+            };
+            match ty {
+                SemanticType::Named(name) => fold(name).unwrap_or_else(|| ty.clone()),
+                SemanticType::Nominal { spelling, .. } => fold(spelling).unwrap_or_else(|| ty.clone()),
+                SemanticType::Apply(base, arguments) => SemanticType::Apply(
+                    Box::new(normalize(base, encodings)),
+                    arguments.iter().map(|argument| normalize(argument, encodings)).collect(),
+                ),
+                SemanticType::Array(element) => SemanticType::Array(Box::new(normalize(element, encodings))),
+                SemanticType::Nullable(element) => SemanticType::Nullable(Box::new(normalize(element, encodings))),
+                SemanticType::Union(items) => SemanticType::Union(items.iter().map(|item| normalize(item, encodings)).collect()),
+                SemanticType::Tuple(items) => SemanticType::Tuple(items.iter().map(|item| normalize(item, encodings)).collect()),
+                SemanticType::FixedArray { element, length } => SemanticType::FixedArray {
+                    element: Box::new(normalize(element, encodings)),
+                    length: *length,
+                },
+                other => other.clone(),
+            }
+        }
+        normalize(ty, &encodings)
+    }
+
+    /// 机器 lane 的存储槽宽度与对齐。x86-64 槽统一为 8 字节：标量按自身宽度，
+    /// 其余聚合/文本/数组/闭包/sum 等一律以 8 字节堆对象或引用指针承载；
+    /// `Storage<T>`、指针解引用与数组元素步长都消费同一份表示事实。
+    fn storage_layout_shape(&self, ty: &SemanticType, depth: usize) -> Result<(u64, u64), String> {
+        let _ = depth;
+        let width = match ty {
+            SemanticType::Boolean | SemanticType::Integer8 { .. } => 1,
+            SemanticType::Integer16 { .. } => 2,
+            SemanticType::Integer32 { .. } | SemanticType::Character | SemanticType::Float32 => 4,
+            SemanticType::Integer64 { .. }
+            | SemanticType::Float64
+            | SemanticType::RawPointer { .. }
+            | SemanticType::Utf8
+            | SemanticType::Utf16
+            | SemanticType::Array(_)
+            | SemanticType::Function(_)
+            | SemanticType::Nullable(_)
+            | SemanticType::Union(_)
+            | SemanticType::Tuple(_)
+            | SemanticType::FixedArray { .. }
+            | SemanticType::Nominal { .. }
+            | SemanticType::Apply(..)
+            | SemanticType::Named(_)
+            | SemanticType::Any
+            | SemanticType::TraitObject(_) => 8,
+            other => {
+                return Err(format!("类型 `{other}` 没有机器存储槽布局"));
+            }
+        };
+        Ok((width, width))
+    }
+
+    /// 堆数组元素 `T` 的冻结对象表示：`Array<T>` / `Storage<T>` 的物理偏移与元素步长。
+    fn array_rep(&self, element: &SemanticType) -> Result<ArrayRep, String> {
+        let normalized = self.normalize_text_surface_type(element);
+        let (array_layout, storage_layout) = self
+            .ctx
+            .array_layout_for_element(&normalized)
+            .or_else(|| self.ctx.array_layout_for_element(element))
+            .ok_or_else(|| format!("堆数组元素 `{element}` 缺少 `Array<T>` / `Storage<T>` 冻结类布局"))?;
+        let array = self
+            .layouts
+            .layout(array_layout)
+            .ok_or_else(|| format!("堆数组类布局 `{array_layout:?}` 缺少已解析物理布局"))?;
+        let storage = self
+            .layouts
+            .layout(storage_layout)
+            .ok_or_else(|| format!("堆数组存储布局 `{storage_layout:?}` 缺少已解析物理布局"))?;
+        if array.fields.len() != 1 || storage.fields.len() != 4 {
+            return Err(format!(
+                "堆数组类布局形状不闭合：Array 字段 {} 个，Storage 字段 {} 个",
+                array.fields.len(),
+                storage.fields.len()
+            ));
+        }
+        let field = |index: usize| -> Result<i32, String> {
+            i32::try_from(storage.fields[index].offset).map_err(|_| format!("堆数组存储字段偏移超出 i32：{index}"))
+        };
+        let (element_size, element_alignment) = self.storage_layout_shape(element, 0)?;
+        let element_stride = i64::try_from(element_size).map_err(|_| format!("数组元素 `{element}` 的存储步长超出 i64"))?;
+        if element_stride == 0 {
+            return Err(format!("数组元素 `{element}` 的存储步长为 0"));
+        }
+        let element_alignment = i64::try_from(element_alignment.max(1)).map_err(|_| "数组元素对齐超出 i64".to_string())?;
+        Ok(ArrayRep {
+            array_storage_offset: i32::try_from(array.fields[0].offset).map_err(|_| "Array 存储字段偏移超出 i32".to_string())?,
+            storage_base_offset: field(0)?,
+            storage_capacity_offset: field(1)?,
+            storage_stride_offset: field(2)?,
+            storage_alignment_offset: field(3)?,
+            array_object_bytes: i64::from(array.size),
+            storage_object_bytes: i64::from(storage.size),
+            element_stride,
+            element_alignment,
+            element_size,
+        })
+    }
+
+    /// 元素在存储槽中的读写宽度与符号扩展：宽于 8 字节的值聚合暂不落入标量槽。
+    fn element_memory_shape(&self, element: &SemanticType, rep: &ArrayRep) -> Result<(u8, bool), String> {
+        let width = match rep.element_size {
+            1 => 1u8,
+            2 => 2,
+            4 => 4,
+            8 => 8,
+            other => {
+                return Err(format!(
+                    "数组元素 `{element}` 的存储尺寸 {other} 字节超出当前标量槽载体（支持 1/2/4/8）"
+                ));
+            }
+        };
+        let signed = match element {
+            SemanticType::Integer8 { signed }
+            | SemanticType::Integer16 { signed }
+            | SemanticType::Integer32 { signed }
+            | SemanticType::Integer64 { signed } => *signed,
+            _ => false,
+        };
+        Ok((width, signed))
+    }
+
+    fn is_sum_storage_type(&self, ty: &SemanticType) -> bool {
+        let linked = self.ctx.linked();
+        linked.sum_types.iter().any(|sum| {
+            let Some(record) = linked.nominal_instances.get(&sum.nominal) else {
+                return false;
+            };
+            let Ok(instance_ty) = self.ctx.lower_type(record.ty) else {
+                return false;
+            };
+            if &instance_ty == ty || instance_ty.contract_key() == ty.contract_key() {
+                return true;
+            }
+            match (&instance_ty, ty) {
+                (SemanticType::Nominal { layout: left, .. }, SemanticType::Apply(base, _)) => {
+                    matches!(base.as_ref(), SemanticType::Nominal { layout: right, .. } if left == right)
+                }
+                (SemanticType::Apply(left_base, _), SemanticType::Apply(right_base, _)) => {
+                    matches!((left_base.as_ref(), right_base.as_ref()),
+                        (SemanticType::Nominal { layout: left, .. }, SemanticType::Nominal { layout: right, .. }) if left == right)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn nominal_storage_shape(&self, layout_id: LayoutId, depth: usize) -> Result<(u64, u64), String> {
+        let layout = self
+            .ctx
+            .linked()
+            .aggregate_layouts
+            .layout(layout_id)
+            .ok_or_else(|| format!("布局 {layout_id:?} 缺少聚合定义，无法结算存储布局"))?;
+        if layout.storage == StorageKind::Reference {
+            return Ok((8, 8));
+        }
+        let field_types = layout.fields.iter().map(|field| field.ty.clone()).collect::<Vec<_>>();
+        self.product_layout_shape(&field_types, depth + 1)
+    }
+
+    fn product_layout_shape(&self, fields: &[SemanticType], depth: usize) -> Result<(u64, u64), String> {
+        if fields.is_empty() {
+            return Err("空值聚合没有自然存储布局".to_string());
+        }
+        let mut size = 0u64;
+        let mut alignment = 1u64;
+        for field in fields {
+            let (field_size, field_align) = self.storage_layout_shape(field, depth + 1)?;
+            if field_align == 0 || !field_align.is_power_of_two() {
+                return Err(format!("字段类型 `{field}` 的存储对齐 {field_align} 非法"));
+            }
+            size = (size + field_align - 1) / field_align * field_align;
+            size = size
+                .checked_add(field_size)
+                .ok_or_else(|| "聚合存储尺寸溢出".to_string())?;
+            alignment = alignment.max(field_align);
+        }
+        size = (size + alignment - 1) / alignment * alignment;
+        Ok((size, alignment))
     }
 
     fn emit_import_call(&mut self, instruction: &ValkyrieMirInstruction, instance: ItemInstanceId, arguments: &[MirValueId]) -> Result<(), String> {
@@ -1239,12 +1854,19 @@ impl FunctionLowerer<'_> {
                 let byte_slot = self.temp_slot(base, 9)?;
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(obj_slot));
+                let byte_ty = SemanticType::Integer8 { signed: false };
+                let rep = self.array_rep(&byte_ty)?;
                 self.push(X64TextInstruction::LoadSlot(obj_slot));
                 self.push(X64TextInstruction::LoadFromRaxDisplacement(UTF8_TEXT_CARRIER_LAYOUT.repr_field_byte_offset as i32));
                 self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(array_slot));
-                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_capacity_offset));
                 self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(count_slot));
                 self.push(X64TextInstruction::AddRaxImmediate(1));
                 self.uses_failure_exit = true;
@@ -1254,10 +1876,32 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(buf_slot));
                 self.push(X64TextInstruction::LoadSlot(buf_slot));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
-                let labels = [self.fresh_label(), self.fresh_label()];
-                for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
-                    self.push(item);
-                }
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadMemoryAtRax { width: 1, signed: false });
+                self.push(X64TextInstruction::StoreSlot(byte_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(byte_slot));
+                self.push(X64TextInstruction::StoreByteAtRaxFromRdx);
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
                 self.push(X64TextInstruction::LoadSlot(buf_slot));
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
@@ -1275,8 +1919,20 @@ impl FunctionLowerer<'_> {
                     expect_byte_array(&parameter_types[0], "字节数组实参")?;
                     PackedArrayElementWidth::Byte
                 };
+                let pack_element = match width {
+                    PackedArrayElementWidth::Byte => SemanticType::Integer8 { signed: false },
+                    PackedArrayElementWidth::Word => SemanticType::Integer16 { signed: false },
+                };
+                let rep = self.array_rep(&pack_element)?;
+                let pack_width = width.bytes();
+                if rep.element_stride != i64::from(pack_width) {
+                    return Err(wrong(format!(
+                        "打包元素 `{pack_element}` 的存储步长 {} 与打包宽度 {pack_width} 不一致",
+                        rep.element_stride
+                    )));
+                }
                 let local = self.require_output_local(instruction)?;
-                let base = self.reserve_temps(9);
+                let base = self.reserve_temps(10);
                 let array_slot = self.temp_slot(base, 0)?;
                 let count_slot = self.temp_slot(base, 1)?;
                 let buffer_slot = self.temp_slot(base, 2)?;
@@ -1289,9 +1945,14 @@ impl FunctionLowerer<'_> {
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(array_slot));
-                self.push(X64TextInstruction::LoadFromRax);
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_capacity_offset));
                 self.push(X64TextInstruction::StoreSlot(count_slot));
-                let element_bytes = i64::from(width.bytes());
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                let element_bytes = i64::from(pack_width);
                 // Reserve one complete trailing NUL and reject a count whose byte size cannot fit.
                 let exclusive_count_limit = i64::MAX / element_bytes;
                 self.push(X64TextInstruction::LoadI64(exclusive_count_limit));
@@ -1301,10 +1962,10 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
                 self.push(X64TextInstruction::JumpIfZero(self.failure_label));
                 self.push(X64TextInstruction::LoadSlot(count_slot));
-                self.push(X64TextInstruction::AddRaxImmediate(1));
                 if matches!(width, PackedArrayElementWidth::Word) {
                     self.push(X64TextInstruction::ShiftLeftRaxImmediate(1));
                 }
+                self.push(X64TextInstruction::AddRaxImmediate(element_bytes as i32));
                 self.uses_failure_exit = true;
                 for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
                     self.push(item);
@@ -1312,15 +1973,37 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(buffer_slot));
                 self.push(X64TextInstruction::LoadSlot(buffer_slot));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
-                let labels = [self.fresh_label(), self.fresh_label()];
-                for item in pack_array_elements(array_slot, count_slot, cursor_slot, index_slot, element_slot, labels, width) {
-                    self.push(item);
-                }
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadMemoryAtRax { width: pack_width, signed: false });
+                self.push(X64TextInstruction::StoreSlot(element_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(element_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: pack_width });
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(element_bytes as i32));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(element_bytes as i32));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
                 self.push(X64TextInstruction::LoadI64(0));
                 self.push(X64TextInstruction::StoreSlot(element_slot));
                 self.push(X64TextInstruction::LoadSlot(cursor_slot));
                 self.push(X64TextInstruction::LoadSlotToRdx(element_slot));
-                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: width.bytes() });
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: pack_width });
                 self.push(X64TextInstruction::LoadSlot(buffer_slot));
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
@@ -1333,24 +2016,34 @@ impl FunctionLowerer<'_> {
                 expect_usize_like(&parameter_types[1], "起始实参")?;
                 expect_usize_like(&parameter_types[2], "长度实参")?;
                 let local = self.require_output_local(instruction)?;
-                let base = self.reserve_temps(13);
+                let byte_ty = SemanticType::Integer8 { signed: false };
+                let rep = self.array_rep(&byte_ty)?;
+                let base = self.reserve_temps(12);
                 let array_slot = self.temp_slot(base, 0)?;
                 let offset_slot = self.temp_slot(base, 1)?;
                 let length_slot = self.temp_slot(base, 2)?;
-                let end_slot = self.temp_slot(base, 3)?;
-                let index_slot = self.temp_slot(base, 4)?;
-                let buf_slot = self.temp_slot(base, 5)?;
-                let size_slot = self.temp_slot(base, 6)?;
-                let auxiliary = self.temp_slot(base, 7)?;
-                let condition = self.temp_slot(base, 8)?;
-                let cursor_slot = self.temp_slot(base, 9)?;
-                let byte_slot = self.temp_slot(base, 10)?;
+                let index_slot = self.temp_slot(base, 3)?;
+                let buf_slot = self.temp_slot(base, 4)?;
+                let size_slot = self.temp_slot(base, 5)?;
+                let auxiliary = self.temp_slot(base, 6)?;
+                let condition = self.temp_slot(base, 7)?;
+                let cursor_slot = self.temp_slot(base, 8)?;
+                let byte_slot = self.temp_slot(base, 9)?;
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.emit_operand_to_rax(arguments[1])?;
                 self.push(X64TextInstruction::StoreSlot(offset_slot));
                 self.emit_operand_to_rax(arguments[2])?;
                 self.push(X64TextInstruction::StoreSlot(length_slot));
+                // 源游标 = 数组元素缓冲基址 + offset（u8 步长 1）。
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.push(X64TextInstruction::LoadSlot(offset_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(array_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(length_slot));
                 self.push(X64TextInstruction::AddRaxImmediate(1));
                 self.uses_failure_exit = true;
@@ -1358,11 +2051,7 @@ impl FunctionLowerer<'_> {
                     self.push(item);
                 }
                 self.push(X64TextInstruction::StoreSlot(buf_slot));
-                self.push(X64TextInstruction::LoadSlot(offset_slot));
-                self.push(X64TextInstruction::LoadSlotToRcx(length_slot));
-                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
-                self.push(X64TextInstruction::StoreSlot(end_slot));
-                self.push(X64TextInstruction::LoadSlot(offset_slot));
+                self.push(X64TextInstruction::LoadI64(0));
                 self.push(X64TextInstruction::StoreSlot(index_slot));
                 self.push(X64TextInstruction::LoadSlot(buf_slot));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
@@ -1370,16 +2059,18 @@ impl FunctionLowerer<'_> {
                 let done = self.fresh_label();
                 self.push(X64TextInstruction::Label(repeat));
                 self.push(X64TextInstruction::LoadSlot(index_slot));
-                self.push(X64TextInstruction::LoadSlotToRcx(end_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(length_slot));
                 self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
                 self.push(X64TextInstruction::JumpIfZero(done));
                 self.push(X64TextInstruction::LoadSlot(array_slot));
-                self.push(X64TextInstruction::LoadSlotToRcx(index_slot));
-                self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
+                self.push(X64TextInstruction::LoadMemoryAtRax { width: 1, signed: false });
                 self.push(X64TextInstruction::StoreSlot(byte_slot));
                 self.push(X64TextInstruction::LoadSlot(cursor_slot));
                 self.push(X64TextInstruction::LoadSlotToRdx(byte_slot));
                 self.push(X64TextInstruction::StoreByteAtRaxFromRdx);
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(array_slot));
                 self.push(X64TextInstruction::LoadSlot(cursor_slot));
                 self.push(X64TextInstruction::AddRaxImmediate(1));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
@@ -1406,36 +2097,66 @@ impl FunctionLowerer<'_> {
                     PackedArrayElementWidth::Byte
                 };
                 expect_usize_like(&parameter_types[1], "长度实参")?;
+                let unpack_element = match width {
+                    PackedArrayElementWidth::Byte => SemanticType::Integer8 { signed: false },
+                    PackedArrayElementWidth::Word => SemanticType::Integer16 { signed: false },
+                };
+                let rep = self.array_rep(&unpack_element)?;
+                let unpack_width = width.bytes();
+                if rep.element_stride != i64::from(unpack_width) {
+                    return Err(wrong(format!(
+                        "解包元素 `{unpack_element}` 的存储步长 {} 与解包宽度 {unpack_width} 不一致",
+                        rep.element_stride
+                    )));
+                }
                 let local = self.require_output_local(instruction)?;
-                let base = self.reserve_temps(11);
+                let base = self.reserve_temps(10);
                 let pointer_slot = self.temp_slot(base, 0)?;
                 let count_slot = self.temp_slot(base, 1)?;
                 let array_slot = self.temp_slot(base, 2)?;
-                let slots = ArrayAllocationSlots {
-                    count: count_slot,
-                    bytes: self.temp_slot(base, 3)?,
-                    auxiliary: self.temp_slot(base, 4)?,
-                    condition: self.temp_slot(base, 5)?,
-                };
-                let cursor_slot = self.temp_slot(base, 6)?;
-                let index_slot = self.temp_slot(base, 7)?;
-                let element_slot = self.temp_slot(base, 8)?;
+                let cursor_slot = self.temp_slot(base, 3)?;
+                let index_slot = self.temp_slot(base, 4)?;
+                let element_slot = self.temp_slot(base, 5)?;
                 self.emit_operand_to_rax(arguments[0])?;
                 self.push(X64TextInstruction::StoreSlot(pointer_slot));
                 self.emit_operand_to_rax(arguments[1])?;
                 self.push(X64TextInstruction::StoreSlot(count_slot));
                 self.push(X64TextInstruction::LoadSlot(count_slot));
                 self.uses_failure_exit = true;
-                for item in array_allocate(self.allocator, slots, self.failure_label) {
-                    self.push(item);
-                }
+                self.emit_array_object_allocation(&rep)?;
                 self.push(X64TextInstruction::StoreSlot(array_slot));
-                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadSlot(array_slot));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+                self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
                 self.push(X64TextInstruction::StoreSlot(cursor_slot));
-                let labels = [self.fresh_label(), self.fresh_label()];
-                for item in unpack_array_elements(array_slot, count_slot, cursor_slot, index_slot, element_slot, labels, width) {
-                    self.push(item);
-                }
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadI64(0));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                let repeat = self.fresh_label();
+                let done = self.fresh_label();
+                self.push(X64TextInstruction::Label(repeat));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+                self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+                self.push(X64TextInstruction::JumpIfZero(done));
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadMemoryAtRax { width: unpack_width, signed: false });
+                self.push(X64TextInstruction::StoreSlot(element_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(element_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: unpack_width });
+                self.push(X64TextInstruction::LoadSlot(pointer_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(i32::from(unpack_width)));
+                self.push(X64TextInstruction::StoreSlot(pointer_slot));
+                self.push(X64TextInstruction::LoadSlot(cursor_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(i32::from(unpack_width)));
+                self.push(X64TextInstruction::StoreSlot(cursor_slot));
+                self.push(X64TextInstruction::LoadSlot(index_slot));
+                self.push(X64TextInstruction::AddRaxImmediate(1));
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.push(X64TextInstruction::Jump(repeat));
+                self.push(X64TextInstruction::Label(done));
                 self.push(X64TextInstruction::LoadSlot(array_slot));
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
@@ -1515,30 +2236,41 @@ impl FunctionLowerer<'_> {
     /// 留给宿主桥的镜像文本，不再充当语言值。分配失败走统一定义好的失败出口。
     fn emit_text_constant(&mut self, value: &str) -> Result<(), String> {
         let bytes = value.as_bytes();
-        let base = self.reserve_temps(5);
+        let byte_ty = SemanticType::Integer8 { signed: false };
+        let rep = self.array_rep(&byte_ty)?;
+        let base = self.reserve_temps(6);
         let count_slot = self.temp_slot(base, 0)?;
         let size_slot = self.temp_slot(base, 1)?;
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
         let array_slot = self.temp_slot(base, 4)?;
+        let base_slot = self.temp_slot(base, 5)?;
         self.push(X64TextInstruction::LoadI64(bytes.len() as i64));
         self.uses_failure_exit = true;
-        for item in array_allocate(
-            self.allocator,
-            ArrayAllocationSlots { count: count_slot, bytes: size_slot, auxiliary, condition },
-            self.failure_label,
-        ) {
-            self.push(item);
-        }
+        self.emit_array_object_allocation(&rep)?;
         self.push(X64TextInstruction::StoreSlot(array_slot));
-        // 逐字节写入 8 字节元素槽（常量长度编译期已知，直接展开）。
-        for (index, byte) in bytes.iter().enumerate() {
-            self.push(X64TextInstruction::LoadI64(i64::from(*byte)));
-            self.push(X64TextInstruction::StoreSlot(condition));
+        // 逐字节写入连续元素缓冲（u8 步长 1，常量长度编译期已知）。
+        if !bytes.is_empty() {
             self.push(X64TextInstruction::LoadSlot(array_slot));
-            self.push(X64TextInstruction::LoadSlotToRdx(condition));
-            self.push(X64TextInstruction::StoreRdxToRaxDisplacement(ARRAY_ELEMENT_OFFSET + 8 * index as i32));
+            self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+            self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+            self.push(X64TextInstruction::StoreSlot(base_slot));
+            for (index, byte) in bytes.iter().enumerate() {
+                self.push(X64TextInstruction::LoadSlot(base_slot));
+                if index > 0 {
+                    let offset = i32::try_from(index)
+                        .map_err(|_| format!("文本常量字节偏移超出 i32：function={}", self.view.symbol))?;
+                    self.push(X64TextInstruction::AddRaxImmediate(offset));
+                }
+                self.push(X64TextInstruction::StoreSlot(count_slot));
+                self.push(X64TextInstruction::LoadI64(i64::from(*byte)));
+                self.push(X64TextInstruction::StoreSlot(condition));
+                self.push(X64TextInstruction::LoadSlot(count_slot));
+                self.push(X64TextInstruction::LoadSlotToRdx(condition));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width: 1 });
+            }
         }
+        let _ = count_slot;
         // 对象块按语言结算的文本布局事实分配（宿主桥消费同一事实）。
         self.push(X64TextInstruction::LoadI64(ARRAY_ELEMENT_BYTES * UTF8_TEXT_CARRIER_LAYOUT.object_field_slots as i64));
         for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
@@ -2060,62 +2792,78 @@ impl FunctionLowerer<'_> {
         Ok(())
     }
 
-    /// 分配 `length` 个元素槽；`rax` 返回数组指针。
+    /// 分配 `length` 个元素槽；输入 `rax = length`，输出 `rax = Array<T>` 对象指针。
     ///
-    /// 字节数换算、分配实现、失败出口与头部写入全部来自 `array_runtime`：
-    /// guest lowering 不再自己算字节数、写数组头或直接调用 `HeapAlloc`。
-    /// 元素个数先求值进 `rax`；容量乘加溢出与分配失败都跳到本函数的定义失败出口。
-    fn emit_array_allocation(&mut self, length: MirValueId) -> Result<(), String> {
-        let base = self.reserve_temps(4);
-        let slots = ArrayAllocationSlots {
+    /// 按标准库 `Array<T>` / `Storage<T>` 的冻结类布局构造对象链，元素缓冲连续
+    /// 定步长零初始化；失败（负数/溢出/分配失败）跳到本函数定义的失败出口。
+    fn emit_array_object_allocation(&mut self, rep: &ArrayRep) -> Result<(), String> {
+        let base = self.reserve_temps(7);
+        let slots = ArrayObjectSlots {
             count: self.temp_slot(base, 0)?,
             bytes: self.temp_slot(base, 1)?,
             auxiliary: self.temp_slot(base, 2)?,
             condition: self.temp_slot(base, 3)?,
+            base: self.temp_slot(base, 4)?,
+            storage: self.temp_slot(base, 5)?,
+            value: self.temp_slot(base, 6)?,
         };
-        self.emit_operand_to_rax(length)?;
         self.uses_failure_exit = true;
-        for instruction in array_allocate(self.allocator, slots, self.failure_label) {
+        for instruction in array_object_allocate(self.allocator, rep.object_layout(), slots, self.failure_label) {
             self.push(instruction);
         }
         Ok(())
     }
 
-    /// 字面量长度的数组分配：`count` 是编译期常量，直接落 `rax`。
-    fn emit_array_allocation_constant(&mut self, count: i64) -> Result<(), String> {
-        let base = self.reserve_temps(4);
-        let slots = ArrayAllocationSlots {
-            count: self.temp_slot(base, 0)?,
-            bytes: self.temp_slot(base, 1)?,
-            auxiliary: self.temp_slot(base, 2)?,
-            condition: self.temp_slot(base, 3)?,
-        };
-        self.push(X64TextInstruction::LoadI64(count));
-        self.uses_failure_exit = true;
-        for instruction in array_allocate(self.allocator, slots, self.failure_label) {
-            self.push(instruction);
-        }
-        Ok(())
+    /// 数组长度：读取 `Array<T>._storage._capacity`，结果在 `rax`。
+    fn emit_array_length_from_rax(&mut self, rep: &ArrayRep) {
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_capacity_offset));
     }
 
-    /// `array.get` / `array.set` 的唯一定义边界检查：下标必须落在 `[0, [0])`。
-    ///
-    /// 这是两个访问入口（MIR `ArrayGet/Set` 与 provider `array.get/set`）共同经过的
-    /// 检查；失败跳到本函数的数组失败出口，不把越界访问留成后续内存故障。
-    fn emit_array_bounds_check(&mut self, array: MirValueId, index: MirValueId) -> Result<(), String> {
+    /// 下标边界检查：`0 <= index < capacity`（无符号比较同时拒绝负下标）。
+    fn emit_array_bounds_check_rep(&mut self, array: MirValueId, index: MirValueId, rep: &ArrayRep) -> Result<(), String> {
         let base = self.reserve_temps(3);
         let array_slot = self.temp_slot(base, 0)?;
         let index_slot = self.temp_slot(base, 1)?;
-        let condition = self.temp_slot(base, 2)?;
+        let capacity_slot = self.temp_slot(base, 2)?;
         self.emit_operand_to_rax(array)?;
         self.push(X64TextInstruction::StoreSlot(array_slot));
         self.emit_operand_to_rax(index)?;
         self.push(X64TextInstruction::StoreSlot(index_slot));
+        self.push(X64TextInstruction::LoadSlot(array_slot));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_capacity_offset));
+        self.push(X64TextInstruction::StoreSlot(capacity_slot));
+        self.push(X64TextInstruction::LoadSlot(index_slot));
+        self.push(X64TextInstruction::LoadSlotToRcx(capacity_slot));
+        self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
         self.uses_failure_exit = true;
-        for instruction in array_bounds_check(array_slot, index_slot, condition, self.failure_label) {
-            self.push(instruction);
-        }
+        self.push(X64TextInstruction::JumpIfZero(self.failure_label));
         Ok(())
+    }
+
+    /// 元素地址：`workspace` 起两个临时槽；输出 `rax = base + index * stride`。
+    fn emit_array_element_address(&mut self, array_slot: u16, index_slot: u16, rep: &ArrayRep, workspace: u16) -> Result<(), String> {
+        let base_slot = workspace;
+        let stride_slot = self.temp_slot(workspace, 1)?;
+        self.push(X64TextInstruction::LoadSlot(array_slot));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+        self.push(X64TextInstruction::StoreSlot(base_slot));
+        self.push(X64TextInstruction::LoadI64(rep.element_stride));
+        self.push(X64TextInstruction::StoreSlot(stride_slot));
+        self.push(X64TextInstruction::LoadSlot(index_slot));
+        self.push(X64TextInstruction::LoadSlotToRcx(stride_slot));
+        self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Multiply));
+        self.push(X64TextInstruction::LoadSlotToRcx(base_slot));
+        self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64Add));
+        Ok(())
+    }
+
+    /// 字面量长度的数组分配（`count` 为编译期常量）。
+    fn emit_array_allocation_constant(&mut self, count: i64, rep: &ArrayRep) -> Result<(), String> {
+        self.push(X64TextInstruction::LoadI64(count));
+        self.emit_array_object_allocation(rep)
     }
 
     /// 数组 operator 调用的机械发射（`[host_provider]` 冻结的 `array.*`）。
@@ -2123,40 +2871,75 @@ impl FunctionLowerer<'_> {
         if arguments.len() != plan.arity {
             return Err(format!(
                 "x86_64 数组 operator 实参数量与冻结 arity 不符: function={} expected={} actual={}",
-                self.view.symbol,
-                plan.arity,
-                arguments.len()
+                self.view.symbol, plan.arity, arguments.len()
             ));
         }
+        let result_type = instruction.results.first().and_then(|result| self.view.value_types.get(result)).cloned();
+        let element = match plan.operation {
+            X64ArrayOperation::New => {
+                let ty = result_type.ok_or_else(|| format!("x86_64 lowering：数组 `new` 缺少结果类型：function={}", self.view.symbol))?;
+                heap_array_element_type(&ty)
+                    .cloned()
+                    .ok_or_else(|| format!("x86_64 lowering：数组 `new` 的结果 `{ty}` 不是堆数组：function={}", self.view.symbol))?
+            }
+            _ => {
+                let array_ty = self.operand_semantic_type(arguments[0])?;
+                heap_array_element_type(&array_ty).cloned().ok_or_else(|| {
+                    format!("x86_64 lowering：数组 operator 首实参 `{array_ty}` 不是堆数组：function={}", self.view.symbol)
+                })?
+            }
+        };
+        let rep = self.array_rep(&element)?;
+        let (width, signed) = if matches!(plan.operation, X64ArrayOperation::New | X64ArrayOperation::Length) {
+            (8u8, false)
+        } else {
+            self.element_memory_shape(&element, &rep)?
+        };
         match plan.operation {
             X64ArrayOperation::New => {
                 let local = self.require_output_local(instruction)?;
-                self.emit_array_allocation(arguments[0])?;
+                self.emit_operand_to_rax(arguments[0])?;
+                self.emit_array_object_allocation(&rep)?;
                 self.push(X64TextInstruction::StoreSlot(local));
             }
             X64ArrayOperation::Length => {
                 let local = self.require_output_local(instruction)?;
                 self.emit_operand_to_rax(arguments[0])?;
-                self.push(X64TextInstruction::LoadFromRax);
+                self.emit_array_length_from_rax(&rep);
                 self.push(X64TextInstruction::StoreSlot(local));
             }
             X64ArrayOperation::Get => {
                 let local = self.require_output_local(instruction)?;
-                self.emit_array_bounds_check(arguments[0], arguments[1])?;
-                self.emit_operand_to_rcx(arguments[1])?;
+                self.emit_array_bounds_check_rep(arguments[0], arguments[1], &rep)?;
+                let base = self.reserve_temps(4);
+                let array_slot = self.temp_slot(base, 0)?;
+                let index_slot = self.temp_slot(base, 1)?;
                 self.emit_operand_to_rax(arguments[0])?;
-                self.push(X64TextInstruction::LoadIndexedFromRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.emit_array_element_address(array_slot, index_slot, &rep, self.temp_slot(base, 2)?)?;
+                self.push(X64TextInstruction::LoadMemoryAtRax { width, signed });
                 self.push(X64TextInstruction::StoreSlot(local));
             }
             X64ArrayOperation::Set => {
                 if self.output_local(instruction)?.is_some() {
                     return Err(format!("x86_64 lowering：数组 `set` 不得绑定结果槽：function={}", self.view.symbol));
                 }
-                self.emit_array_bounds_check(arguments[0], arguments[1])?;
-                self.emit_operand_to_rcx(arguments[1])?;
-                self.emit_operand_to_rdx(arguments[2])?;
+                self.emit_array_bounds_check_rep(arguments[0], arguments[1], &rep)?;
+                let base = self.reserve_temps(5);
+                let array_slot = self.temp_slot(base, 0)?;
+                let index_slot = self.temp_slot(base, 1)?;
+                let value_slot = self.temp_slot(base, 2)?;
                 self.emit_operand_to_rax(arguments[0])?;
-                self.push(X64TextInstruction::StoreIndexedRdxToRaxRcx);
+                self.push(X64TextInstruction::StoreSlot(array_slot));
+                self.emit_operand_to_rax(arguments[1])?;
+                self.push(X64TextInstruction::StoreSlot(index_slot));
+                self.emit_operand_to_rax(arguments[2])?;
+                self.push(X64TextInstruction::StoreSlot(value_slot));
+                self.emit_array_element_address(array_slot, index_slot, &rep, self.temp_slot(base, 3)?)?;
+                self.push(X64TextInstruction::LoadSlotToRdx(value_slot));
+                self.push(X64TextInstruction::StoreMemoryAtRaxFromRdx { width });
             }
         }
         Ok(())
@@ -2202,13 +2985,20 @@ impl FunctionLowerer<'_> {
         self.push(X64TextInstruction::StoreSlot(handle_slot));
         self.emit_operand_to_rax(arguments[1])?;
         self.push(X64TextInstruction::StoreSlot(obj_slot));
-        // 按语言结算的文本布局事实取 `_repr` 字段；数组头部第 0 格是字节个数。
+        // 按语言结算的文本布局事实取 `_repr` 字段；`_repr` 是 `Array<u8>` 对象。
+        let byte_ty = SemanticType::Integer8 { signed: false };
+        let rep = self.array_rep(&byte_ty)?;
         self.push(X64TextInstruction::LoadSlot(obj_slot));
         self.push(X64TextInstruction::LoadFromRaxDisplacement(UTF8_TEXT_CARRIER_LAYOUT.repr_field_byte_offset as i32));
         self.push(X64TextInstruction::StoreSlot(array_slot));
         self.push(X64TextInstruction::LoadSlot(array_slot));
-        self.push(X64TextInstruction::LoadFromRax);
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_capacity_offset));
         self.push(X64TextInstruction::StoreSlot(count_slot));
+        self.push(X64TextInstruction::LoadSlot(array_slot));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.array_storage_offset));
+        self.push(X64TextInstruction::LoadFromRaxDisplacement(rep.storage_base_offset));
+        self.push(X64TextInstruction::StoreSlot(array_slot));
         // staging：按同一数组合同分配 `count` 个元素槽（每槽只用低字节，连续写出）。
         self.push(X64TextInstruction::LoadSlot(count_slot));
         self.uses_failure_exit = true;
@@ -2216,13 +3006,35 @@ impl FunctionLowerer<'_> {
             self.push(item);
         }
         self.push(X64TextInstruction::StoreSlot(buf_slot));
-        let labels = [self.fresh_label(), self.fresh_label()];
         self.push(X64TextInstruction::LoadSlot(buf_slot));
         self.push(X64TextInstruction::AddRaxImmediate(ARRAY_ELEMENT_OFFSET));
         self.push(X64TextInstruction::StoreSlot(cursor_slot));
-        for item in pack_array_bytes(array_slot, count_slot, cursor_slot, index_slot, byte_slot, labels) {
-            self.push(item);
-        }
+        self.push(X64TextInstruction::LoadI64(0));
+        self.push(X64TextInstruction::StoreSlot(index_slot));
+        let gather_repeat = self.fresh_label();
+        let gather_done = self.fresh_label();
+        self.push(X64TextInstruction::Label(gather_repeat));
+        self.push(X64TextInstruction::LoadSlot(index_slot));
+        self.push(X64TextInstruction::LoadSlotToRcx(count_slot));
+        self.push(X64TextInstruction::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+        self.push(X64TextInstruction::JumpIfZero(gather_done));
+        self.push(X64TextInstruction::LoadSlot(array_slot));
+        self.push(X64TextInstruction::LoadMemoryAtRax { width: 1, signed: false });
+        self.push(X64TextInstruction::StoreSlot(byte_slot));
+        self.push(X64TextInstruction::LoadSlot(cursor_slot));
+        self.push(X64TextInstruction::LoadSlotToRdx(byte_slot));
+        self.push(X64TextInstruction::StoreByteAtRaxFromRdx);
+        self.push(X64TextInstruction::LoadSlot(array_slot));
+        self.push(X64TextInstruction::AddRaxImmediate(1));
+        self.push(X64TextInstruction::StoreSlot(array_slot));
+        self.push(X64TextInstruction::LoadSlot(cursor_slot));
+        self.push(X64TextInstruction::AddRaxImmediate(1));
+        self.push(X64TextInstruction::StoreSlot(cursor_slot));
+        self.push(X64TextInstruction::LoadSlot(index_slot));
+        self.push(X64TextInstruction::AddRaxImmediate(1));
+        self.push(X64TextInstruction::StoreSlot(index_slot));
+        self.push(X64TextInstruction::Jump(gather_repeat));
+        self.push(X64TextInstruction::Label(gather_done));
         match self.allocator {
             ArrayAllocator::WindowsProcessHeap => {
                 // `SetConsoleOutputCP(CP_UTF8)`：控制台句柄按 UTF-8 呈现；重定向管道不受影响。
@@ -2515,8 +3327,126 @@ fn is_typed_bridge_operator(mnemonic: &str) -> bool {
     )
 }
 
+/// 一个已解析的 Windows 静态交付体会员。
+#[derive(Debug, Clone)]
+struct StaticDefinition {
+    library: String,
+    symbol: String,
+    prototype: Vec<String>,
+    relocation: Option<(String, usize)>,
+    lines: Vec<String>,
+}
+
+/// 解析源码组携带的静态交付体文本；仅接受目标平台为 x86_64 Windows 的 `.lib` 会员。
+fn parse_static_link_sources(
+    sources: &[crate::compiler::valkyrie_mir::linked::LinkedLinkSource],
+) -> Result<Vec<StaticDefinition>, String> {
+    let mut definitions = Vec::new();
+    for source in sources {
+        let mut library: Option<String> = None;
+        let mut target_windows = false;
+        let mut prototype: Option<Vec<String>> = None;
+        let mut relocation: Option<(String, usize)> = None;
+        let mut current: Option<StaticDefinition> = None;
+        for raw in source.source.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                if let Some(definition) = current.take() {
+                    definitions.push(definition);
+                }
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("# target ") {
+                target_windows = value.trim() == "x86_64-pc-windows-msvc";
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("# library ") {
+                library = Some(value.trim().to_string());
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("# prototype ") {
+                if let Some(definition) = current.take() {
+                    definitions.push(definition);
+                }
+                prototype = Some(value.split_whitespace().map(str::to_string).collect());
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("# relocate ") {
+                let mut parts = value.split_whitespace();
+                let property = parts.next().ok_or_else(|| format!("静态交付源 `{}` 的 relocate 缺少属性", source.path))?;
+                let position = parts
+                    .next()
+                    .ok_or_else(|| format!("静态交付源 `{}` 的 relocate 缺少位置", source.path))?
+                    .parse::<usize>()
+                    .map_err(|_| format!("静态交付源 `{}` 的 relocate 位置不是整数", source.path))?;
+                relocation = Some((property.to_string(), position));
+                continue;
+            }
+            if line.starts_with('#') || line.starts_with('.') {
+                continue;
+            }
+            if let Some(definition) = current.as_mut() {
+                definition.lines.push(line.to_string());
+                continue;
+            }
+            if let Some(symbol) = line.strip_suffix(':') {
+                if target_windows {
+                    let prototype = prototype
+                        .take()
+                        .ok_or_else(|| format!("静态交付源 `{}` 的 `{symbol}` 缺少 prototype", source.path))?;
+                    let library = library
+                        .clone()
+                        .ok_or_else(|| format!("静态交付源 `{}` 的 `{symbol}` 缺少 library", source.path))?;
+                    current = Some(StaticDefinition {
+                        library,
+                        symbol: symbol.to_string(),
+                        prototype,
+                        relocation: relocation.take(),
+                        lines: Vec::new(),
+                    });
+                }
+                continue;
+            }
+            return Err(format!("静态交付源 `{}` 无法解析行 `{line}`", source.path));
+        }
+        if let Some(definition) = current.take() {
+            definitions.push(definition);
+        }
+    }
+    Ok(definitions)
+}
+
+fn split_assembly_line(line: &str) -> (&str, Vec<&str>) {
+    let mut parts = line.split_whitespace();
+    let mnemonic = parts.next().unwrap_or("");
+    let rest = line[mnemonic.len()..].trim();
+    let operands = rest.split(',').map(str::trim).filter(|operand| !operand.is_empty()).collect();
+    (mnemonic, operands)
+}
+
+fn virtual_register_slot(name: &str, rax: u16, rcx: u16, rdx: u16) -> Option<u16> {
+    match name {
+        "rax" | "eax" => Some(rax),
+        "rcx" | "ecx" => Some(rcx),
+        "rdx" | "edx" => Some(rdx),
+        _ => None,
+    }
+}
+
 /// 原始指针访存形状：返回 (字节宽度, 是否符号扩展)。
-fn pointer_memory_shape(ty: &SemanticType) -> Result<(u8, bool), String> {
+///
+/// 8 字节帧槽承载的引用/数组/文本/闭包/聚合对象在内存中也只占一个机器字；
+/// 裸指针读写这些槽搬运的是对象引用，不得误认为标量整数或拒绝。
+fn pointer_memory_shape(
+    ty: &SemanticType,
+    aggregate_layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
+    sum_layouts: &BTreeMap<SemanticType, crate::compiler::valkyrie_mir::layout::SumTypeLayout>,
+) -> Result<(u8, bool), String> {
+    if is_reference_carrier(ty, aggregate_layouts, sum_layouts)
+        || matches!(ty, SemanticType::Utf8 | SemanticType::Utf16 | SemanticType::Array(_) | SemanticType::Function(_))
+    {
+        return Ok((8, false));
+    }
     Ok(match ty {
         SemanticType::Boolean => (1, false),
         SemanticType::Integer8 { signed } => (1, *signed),

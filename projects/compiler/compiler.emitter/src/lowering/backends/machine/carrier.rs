@@ -31,8 +31,9 @@
 
 use super::{
     X64DataTarget, X64ProgramFunction, X64TextInstruction,
-    array_runtime::{self, ArrayAllocationSlots, ArrayAllocator},
+    array_runtime::{self, ArrayAllocationSlots, ArrayAllocator, ArrayObjectLayout, ArrayObjectSlots, ARRAY_ELEMENT_BYTES, array_object_allocate},
     host::X64Platform,
+    x86_64::X86_64OperatorCode,
 };
 
 /// 宿主边界值种类：每个宿主闭合的编组能力在这里显式建模。
@@ -161,6 +162,8 @@ pub struct MachineTextCarrier {
     pub repr_field_byte_offset: u32,
     /// 对象数据区的字段槽数（每槽 8 字节）；宿主桥按此分配对象块。
     pub object_field_slots: u32,
+    /// `_repr: [u8]` 的 `Array<u8>` / `Storage<u8>` 冻结布局。
+    pub u8_array: ArrayObjectLayout,
 }
 
 /// 装配层不变量：含 `utf8` 载体的方法必须携带显式文本载体描述（缺失在写出前失败）。
@@ -785,6 +788,7 @@ pub fn node_addon_registration(
     platform: X64Platform,
     dll: &str,
     arena: Option<u32>,
+    environment_offset: Option<u32>,
 ) -> X64ProgramFunction {
     use X64TextInstruction as Lir;
     const ENV_SLOT: u16 = 0;
@@ -801,6 +805,13 @@ pub fn node_addon_registration(
         Lir::LoadI64(0),
         Lir::StoreSlot(ZERO_SLOT),
     ];
+    if let Some(offset) = environment_offset {
+        instructions.extend([
+            Lir::LoadDataAddress(offset),
+            Lir::LoadSlotToRcx(ENV_SLOT),
+            Lir::StoreRcxToRax,
+        ]);
+    }
     if let Some(arena) = arena {
         instructions.extend(reset_text_arena(TEMP_SLOT, arena));
     }
@@ -897,13 +908,16 @@ pub fn node_method_wrapper(
     dll: &str,
     arena: Option<u32>,
     text_carrier: Option<MachineTextCarrier>,
+    environment_offset: Option<u32>,
+    int64_array: Option<ArrayObjectLayout>,
 ) -> X64ProgramFunction {
     use X64TextInstruction as Lir;
     // 文本载体布局是语言按需提交的显式描述（同 CPython 路径）：桥不默认构造，
     // 只在方法实际编组 utf8 时消费。
     let repr_field = text_carrier.map(|carrier| carrier.repr_field_byte_offset as i32);
-    let object_repr_store = repr_field.map(|repr| array_runtime::ARRAY_ELEMENT_OFFSET + repr);
+    let object_repr_store = repr_field;
     let object_field_slots = text_carrier.map(|carrier| carrier.object_field_slots as i64);
+    let text_u8_array = text_carrier.map(|carrier| carrier.u8_array);
     const ENV_SLOT: u16 = 0;
     const INFO_SLOT: u16 = 1;
     const ARGC_SLOT: u16 = 2;
@@ -937,7 +951,7 @@ pub fn node_method_wrapper(
     // 槽位按“数组序号”排列，不能按形参下标，否则标量在数组之前时会越出帧大小。
     let array_slot_base = BIGINT_LOSSLESS_SLOT + 1;
     let array_ordinal = |index: usize| method.parameters[..index].iter().filter(|kind| matches!(kind, HostParameterKind::Int64Array)).count() as u16;
-    let array_slot = |index: usize, offset: u16| array_slot_base + 9 * array_ordinal(index) + offset;
+    let array_slot = |index: usize, offset: u16| array_slot_base + 12 * array_ordinal(index) + offset;
     const ARRAY_COUNT: u16 = 0;
     const ARRAY_INDEX: u16 = 1;
     const ARRAY_LENGTH: u16 = 2;
@@ -947,16 +961,19 @@ pub fn node_method_wrapper(
     const ARRAY_CONDITION: u16 = 6;
     const ARRAY_HEAP: u16 = 7;
     const ARRAY_ALLOCATED: u16 = 8;
+    const ARRAY_BASE: u16 = 9;
+    const ARRAY_STORAGE: u16 = 10;
+    const ARRAY_STRIDE: u16 = 11;
     let array_count = method.parameters.iter().filter(|kind| matches!(kind, HostParameterKind::Int64Array)).count();
     // `utf8` 实参的编组区：每个文本实参独立一段，排在数组区之后。
     // 偏移：长度、暂存缓冲指针/计数/字节数/辅助/条件/分配标记、字节数组
     // 指针/计数/字节数/辅助/条件/分配标记、对象块指针/计数/字节数/辅助/条件/
-    // 分配标记、下标、元素、字节游标。
+    // 分配标记、下标、元素、字节游标、数组元素缓冲基址、Storage 指针、数组周转值。
     let text_param_count = method.parameters.iter().filter(|kind| matches!(kind, HostParameterKind::Utf8)).count();
-    let text_param_base = array_slot_base + 9 * array_count as u16;
+    let text_param_base = array_slot_base + 12 * array_count as u16;
     let text_param_ordinal =
         |index: usize| method.parameters[..index].iter().filter(|kind| matches!(kind, HostParameterKind::Utf8)).count() as u16;
-    let text_param_slot = |index: usize, offset: u16| text_param_base + 22 * text_param_ordinal(index) + offset;
+    let text_param_slot = |index: usize, offset: u16| text_param_base + 25 * text_param_ordinal(index) + offset;
     const TP_LEN: u16 = 0;
     const TP_SCRATCH: u16 = 1;
     const TP_SCRATCH_COUNT: u16 = 2;
@@ -979,10 +996,13 @@ pub fn node_method_wrapper(
     const TP_INDEX: u16 = 19;
     const TP_ELEMENT: u16 = 20;
     const TP_CURSOR: u16 = 21;
+    const TP_ARRAY_BASE: u16 = 22;
+    const TP_ARRAY_STORAGE: u16 = 23;
+    const TP_ARRAY_VALUE: u16 = 24;
     // 文本返回的 gather 帧槽：数组指针、计数、分配字节数、分配辅助、条件、
     // 暂存缓冲、游标、下标、字节周转——排在文本实参区之后，互不重叠。
     let returns_text = method.returns == HostValueKind::Utf8;
-    let text_slot_base = text_param_base + 22 * text_param_count as u16;
+    let text_slot_base = text_param_base + 25 * text_param_count as u16;
     let text_slot = |offset: u16| text_slot_base + offset;
     // `[i64]` 返回的复制区：宿主序列句柄、元素个数、下标、元素值、元素句柄、条件。
     let returns_array = method.returns == HostValueKind::Int64Array;
@@ -994,31 +1014,20 @@ pub fn node_method_wrapper(
     const AR_VALUE: u16 = 3;
     const AR_ELEMENT: u16 = 4;
     const AR_CONDITION: u16 = 5;
-    let slot_count = array_return_base + if returns_array { 6 } else { 0 };
+    const AR_BASE: u16 = 6;
+    const AR_STRIDE: u16 = 7;
+    let slot_count = array_return_base + if returns_array { 8 } else { 0 };
 
     // 失败清理：只释放本次调用真正分配成功过的镜像副本（标记在分配后置 1），
     // 因此部分编组失败不会泄漏，也不会写回半成品。
     let emit_free_allocated = |instructions: &mut Vec<Lir>, seed: u32| {
-        for (index, kind) in method.parameters.iter().enumerate() {
-            if !matches!(kind, HostParameterKind::Int64Array) {
-                continue;
-            }
+        // 镜像数组现在是语言侧 `Array<T>`/`Storage<T>` 对象链，归本次调用建立的
+        // 桥侧值图；native lane 没有通用回收通道。失败出口不按旧裸头协议释放，
+        // 避免把对象 body 当数组头 munmap/HeapFree。保留逐元素重置标记的槽位。
+        for index in 0..0usize {
             let skip = seed + index as u32;
             instructions.push(Lir::LoadSlot(array_slot(index, ARRAY_ALLOCATED)));
             instructions.push(Lir::JumpIfZero(skip));
-            instructions.push(Lir::LoadI64(0));
-            instructions.push(Lir::StoreSlot(array_slot(index, ARRAY_VALUE)));
-            instructions.push(Lir::LoadSlot(out_slot(index)));
-            instructions.extend(array_runtime::array_free(
-                allocator,
-                ArrayAllocationSlots {
-                    count: array_slot(index, ARRAY_COUNT),
-                    bytes: array_slot(index, ARRAY_VALUE),
-                    auxiliary: array_slot(index, ARRAY_HEAP),
-                    condition: array_slot(index, ARRAY_CONDITION),
-                },
-                array_slot(index, ARRAY_VALUE),
-            ));
             instructions.push(Lir::Label(skip));
         }
     };
@@ -1030,38 +1039,16 @@ pub fn node_method_wrapper(
                 continue;
             }
             let ordinal = text_param_ordinal(index);
-            let allocations = [
-                (
-                    text_param_slot(index, TP_SCRATCH_FLAG),
-                    text_param_slot(index, TP_SCRATCH),
-                    ArrayAllocationSlots {
-                        count: text_param_slot(index, TP_SCRATCH_COUNT),
-                        bytes: text_param_slot(index, TP_SCRATCH_BYTES),
-                        auxiliary: text_param_slot(index, TP_SCRATCH_AUX),
-                        condition: text_param_slot(index, TP_SCRATCH_COND),
-                    },
-                ),
-                (
-                    text_param_slot(index, TP_ARRAY_FLAG),
-                    text_param_slot(index, TP_ARRAY),
-                    ArrayAllocationSlots {
-                        count: text_param_slot(index, TP_ARRAY_COUNT),
-                        bytes: text_param_slot(index, TP_ARRAY_BYTES),
-                        auxiliary: text_param_slot(index, TP_ARRAY_AUX),
-                        condition: text_param_slot(index, TP_ARRAY_COND),
-                    },
-                ),
-                (
-                    text_param_slot(index, TP_OBJECT_FLAG),
-                    text_param_slot(index, TP_OBJECT),
-                    ArrayAllocationSlots {
-                        count: text_param_slot(index, TP_OBJECT_COUNT),
-                        bytes: text_param_slot(index, TP_OBJECT_BYTES),
-                        auxiliary: text_param_slot(index, TP_OBJECT_AUX),
-                        condition: text_param_slot(index, TP_OBJECT_COND),
-                    },
-                ),
-            ];
+            let allocations = [(
+                text_param_slot(index, TP_SCRATCH_FLAG),
+                text_param_slot(index, TP_SCRATCH),
+                ArrayAllocationSlots {
+                    count: text_param_slot(index, TP_SCRATCH_COUNT),
+                    bytes: text_param_slot(index, TP_SCRATCH_BYTES),
+                    auxiliary: text_param_slot(index, TP_SCRATCH_AUX),
+                    condition: text_param_slot(index, TP_SCRATCH_COND),
+                },
+            )];
             for (slot, (flag, pointer, allocation)) in allocations.into_iter().enumerate() {
                 let skip = seed + u32::from(ordinal) * 3 + slot as u32;
                 instructions.push(Lir::LoadSlot(flag));
@@ -1084,6 +1071,13 @@ pub fn node_method_wrapper(
         Lir::LoadI64(0),
         Lir::StoreSlot(ZERO_SLOT),
     ];
+    if let Some(offset) = environment_offset {
+        instructions.extend([
+            Lir::LoadDataAddress(offset),
+            Lir::LoadSlotToRcx(ENV_SLOT),
+            Lir::StoreRcxToRax,
+        ]);
+    }
     // 先清零所有镜像副本的分配标记：失败出口可能在任何分配之前到达。
     for (index, kind) in method.parameters.iter().enumerate() {
         if matches!(kind, HostParameterKind::Int64Array) {
@@ -1210,23 +1204,30 @@ pub fn node_method_wrapper(
                     Lir::LoadSlot(array_slot(index, ARRAY_LENGTH)),
                     Lir::StoreSlot(array_slot(index, ARRAY_COUNT)),
                 ]);
-                // 分配冻结表示：字节数换算、分配实现与失败出口统一来自数组运行时合同。
+                // 分配冻结表示：标准库 `Array<i64>` + `Storage<i64>` 对象链。
+                let int64_layout = int64_array.expect("装配层已校验 [i64] 数组载体布局");
                 instructions.push(Lir::LoadSlot(array_slot(index, ARRAY_COUNT)));
-                instructions.extend(array_runtime::array_allocate(
-                    allocator,
-                    ArrayAllocationSlots {
-                        count: array_slot(index, ARRAY_COUNT),
-                        bytes: array_slot(index, ARRAY_VALUE),
-                        auxiliary: array_slot(index, ARRAY_HEAP),
-                        condition: array_slot(index, ARRAY_CONDITION),
-                    },
-                    allocation_failure_label,
-                ));
+                let array_object_slots = ArrayObjectSlots {
+                    count: array_slot(index, ARRAY_COUNT),
+                    bytes: array_slot(index, ARRAY_LENGTH),
+                    auxiliary: array_slot(index, ARRAY_HEAP),
+                    condition: array_slot(index, ARRAY_CONDITION),
+                    base: array_slot(index, ARRAY_BASE),
+                    storage: array_slot(index, ARRAY_STORAGE),
+                    value: array_slot(index, ARRAY_STRIDE),
+                };
+                instructions.extend(array_object_allocate(allocator, int64_layout, array_object_slots, allocation_failure_label));
                 instructions.push(Lir::StoreSlot(out_slot(index)));
                 // 分配成功后才置标记：失败清理只释放真正分配过的镜像副本。
                 instructions.push(Lir::LoadI64(1));
                 instructions.push(Lir::StoreSlot(array_slot(index, ARRAY_ALLOCATED)));
                 instructions.extend([
+                    Lir::LoadI64(int64_layout.element_stride),
+                    Lir::StoreSlot(array_slot(index, ARRAY_STRIDE)),
+                    Lir::LoadSlot(out_slot(index)),
+                    Lir::LoadFromRaxDisplacement(int64_layout.array_storage_offset),
+                    Lir::LoadFromRaxDisplacement(int64_layout.storage_base_offset),
+                    Lir::StoreSlot(array_slot(index, ARRAY_BASE)),
                     // `index = 0`。
                     Lir::LoadI64(0),
                     Lir::StoreSlot(array_slot(index, ARRAY_INDEX)),
@@ -1266,11 +1267,14 @@ pub fn node_method_wrapper(
                     Lir::LoadSlotAddress(BIGINT_LOSSLESS_SLOT),
                     Lir::LoadByteFromRax,
                     Lir::JumpIfZero(range_failure_label),
-                    // `array[index] = value`。
-                    Lir::LoadSlotToRcx(array_slot(index, ARRAY_INDEX)),
+                    // `base[index * stride] = value`。
+                    Lir::LoadSlot(array_slot(index, ARRAY_INDEX)),
+                    Lir::LoadSlotToRcx(array_slot(index, ARRAY_STRIDE)),
+                    Lir::Operator(X86_64OperatorCode::I64Multiply),
+                    Lir::LoadSlotToRcx(array_slot(index, ARRAY_BASE)),
+                    Lir::Operator(X86_64OperatorCode::I64Add),
                     Lir::LoadSlotToRdx(array_slot(index, ARRAY_VALUE)),
-                    Lir::LoadSlot(out_slot(index)),
-                    Lir::StoreIndexedRdxToRaxRcx,
+                    Lir::StoreMemoryAtRaxFromRdx { width: 8 },
                     // `index += 1`，条件与入口一致。
                     Lir::LoadSlot(array_slot(index, ARRAY_INDEX)),
                     Lir::AddRaxImmediate(1),
@@ -1361,16 +1365,21 @@ pub fn node_method_wrapper(
                     // 已分配暂存缓冲：走分配失败出口，先释放再报错。
                     Lir::Jump(allocation_failure_label),
                     Lir::Label(copy_ok),
-                    // 字节数组：count = 字节数。
+                    // 字节数组：count = 字节数；按 `Array<u8>` + `Storage<u8>` 对象链分配。
                     Lir::LoadSlot(text_param_slot(index, TP_LEN)),
                 ]);
-                block.extend(array_runtime::array_allocate(
+                let u8_layout = text_u8_array.expect(TEXT_CARRIER_INVARIANT);
+                block.extend(array_object_allocate(
                     allocator,
-                    ArrayAllocationSlots {
+                    u8_layout,
+                    ArrayObjectSlots {
                         count: text_param_slot(index, TP_ARRAY_COUNT),
                         bytes: text_param_slot(index, TP_ARRAY_BYTES),
                         auxiliary: text_param_slot(index, TP_ARRAY_AUX),
                         condition: text_param_slot(index, TP_ARRAY_COND),
+                        base: text_param_slot(index, TP_ARRAY_BASE),
+                        storage: text_param_slot(index, TP_ARRAY_STORAGE),
+                        value: text_param_slot(index, TP_ARRAY_VALUE),
                     },
                     allocation_failure_label,
                 ));
@@ -1378,17 +1387,14 @@ pub fn node_method_wrapper(
                     Lir::StoreSlot(text_param_slot(index, TP_ARRAY)),
                     Lir::LoadI64(1),
                     Lir::StoreSlot(text_param_slot(index, TP_ARRAY_FLAG)),
-                    // 对象块：字段槽数来自语言结算的文本布局事实。
-                    Lir::LoadI64(object_field_slots.expect(TEXT_CARRIER_INVARIANT)),
+                    // 文本对象块：语言对象是裸字段块，`_repr` 在字段偏移处。
+                    Lir::LoadI64(ARRAY_ELEMENT_BYTES * object_field_slots.expect(TEXT_CARRIER_INVARIANT)),
                 ]);
-                block.extend(array_runtime::array_allocate(
+                block.extend(array_runtime::object_allocate(
                     allocator,
-                    ArrayAllocationSlots {
-                        count: text_param_slot(index, TP_OBJECT_COUNT),
-                        bytes: text_param_slot(index, TP_OBJECT_BYTES),
-                        auxiliary: text_param_slot(index, TP_OBJECT_AUX),
-                        condition: text_param_slot(index, TP_OBJECT_COND),
-                    },
+                    text_param_slot(index, TP_OBJECT_BYTES),
+                    text_param_slot(index, TP_OBJECT_AUX),
+                    text_param_slot(index, TP_OBJECT_COND),
                     allocation_failure_label,
                 ));
                 block.extend([
@@ -1399,19 +1405,39 @@ pub fn node_method_wrapper(
                     Lir::LoadSlotToRcx(text_param_slot(index, TP_ARRAY)),
                     Lir::LoadSlot(text_param_slot(index, TP_OBJECT)),
                     Lir::StoreRcxToRaxDisplacement(object_repr_store.expect(TEXT_CARRIER_INVARIANT)),
-                    // 字节游标与下标。
+                    // 连续暂存字节 → 数组元素缓冲（u8 步长 1）。
                     Lir::LoadSlot(text_param_slot(index, TP_SCRATCH)),
                     Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
+                    Lir::StoreSlot(text_param_slot(index, TP_ELEMENT)),
+                    Lir::LoadSlot(text_param_slot(index, TP_ARRAY)),
+                    Lir::LoadFromRaxDisplacement(u8_layout.array_storage_offset),
+                    Lir::LoadFromRaxDisplacement(u8_layout.storage_base_offset),
                     Lir::StoreSlot(text_param_slot(index, TP_CURSOR)),
+                    Lir::LoadI64(0),
+                    Lir::StoreSlot(text_param_slot(index, TP_INDEX)),
+                    Lir::Label(copy_loop),
+                    Lir::LoadSlot(text_param_slot(index, TP_INDEX)),
+                    Lir::LoadSlotToRcx(text_param_slot(index, TP_LEN)),
+                    Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                    Lir::JumpIfZero(copy_end),
+                    Lir::LoadSlot(text_param_slot(index, TP_ELEMENT)),
+                    Lir::LoadMemoryAtRax { width: 1, signed: false },
+                    Lir::StoreSlot(text_param_slot(index, TP_ARRAY_VALUE)),
+                    Lir::LoadSlot(text_param_slot(index, TP_CURSOR)),
+                    Lir::LoadSlotToRdx(text_param_slot(index, TP_ARRAY_VALUE)),
+                    Lir::StoreByteAtRaxFromRdx,
+                    Lir::LoadSlot(text_param_slot(index, TP_ELEMENT)),
+                    Lir::AddRaxImmediate(1),
+                    Lir::StoreSlot(text_param_slot(index, TP_ELEMENT)),
+                    Lir::LoadSlot(text_param_slot(index, TP_CURSOR)),
+                    Lir::AddRaxImmediate(1),
+                    Lir::StoreSlot(text_param_slot(index, TP_CURSOR)),
+                    Lir::LoadSlot(text_param_slot(index, TP_INDEX)),
+                    Lir::AddRaxImmediate(1),
+                    Lir::StoreSlot(text_param_slot(index, TP_INDEX)),
+                    Lir::Jump(copy_loop),
+                    Lir::Label(copy_end),
                 ]);
-                block.extend(array_runtime::unpack_array_bytes(
-                    text_param_slot(index, TP_ARRAY),
-                    text_param_slot(index, TP_LEN),
-                    text_param_slot(index, TP_CURSOR),
-                    text_param_slot(index, TP_INDEX),
-                    text_param_slot(index, TP_ELEMENT),
-                    [copy_loop, copy_end],
-                ));
                 instructions.extend(block);
             }
         }
@@ -1419,10 +1445,9 @@ pub fn node_method_wrapper(
     for (index, kind) in method.parameters.iter().enumerate() {
         let slot = match kind {
             HostParameterKind::Int64 | HostParameterKind::Bool | HostParameterKind::Int64Array => out_slot(index),
-            // 文本实参传对象数据区 + `_repr` 字段偏移（布局事实由语言结算）。
+            // 文本实参传 `Utf8Text` 对象指针（对象 body 起点就是字段区）。
             HostParameterKind::Utf8 => {
                 instructions.push(Lir::LoadSlot(text_param_slot(index, TP_OBJECT)));
-                instructions.push(Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET + repr_field.expect(TEXT_CARRIER_INVARIANT)));
                 instructions.push(Lir::StoreSlot(TEMP_SLOT));
                 TEMP_SLOT
             }
@@ -1442,7 +1467,14 @@ pub fn node_method_wrapper(
         let label_base = 100 + index as u32 * 10;
         let writeback_loop = label_base + 5;
         let writeback_end = label_base + 6;
+        let int64_layout = int64_array.expect("装配层已校验 [i64] 数组载体布局");
         instructions.extend([
+            Lir::LoadSlot(out_slot(index)),
+            Lir::LoadFromRaxDisplacement(int64_layout.array_storage_offset),
+            Lir::LoadFromRaxDisplacement(int64_layout.storage_base_offset),
+            Lir::StoreSlot(array_slot(index, ARRAY_BASE)),
+            Lir::LoadI64(int64_layout.element_stride),
+            Lir::StoreSlot(array_slot(index, ARRAY_STRIDE)),
             Lir::LoadI64(0),
             Lir::StoreSlot(array_slot(index, ARRAY_INDEX)),
             Lir::LoadSlot(array_slot(index, ARRAY_INDEX)),
@@ -1452,10 +1484,13 @@ pub fn node_method_wrapper(
             Lir::LoadSlot(array_slot(index, ARRAY_CONDITION)),
             Lir::JumpIfZero(writeback_end),
             Lir::Label(writeback_loop),
-            // `value = array[index]`。
-            Lir::LoadSlotToRcx(array_slot(index, ARRAY_INDEX)),
-            Lir::LoadSlot(out_slot(index)),
-            Lir::LoadIndexedFromRaxRcx,
+            // `value = base[index * stride]`。
+            Lir::LoadSlot(array_slot(index, ARRAY_INDEX)),
+            Lir::LoadSlotToRcx(array_slot(index, ARRAY_STRIDE)),
+            Lir::Operator(X86_64OperatorCode::I64Multiply),
+            Lir::LoadSlotToRcx(array_slot(index, ARRAY_BASE)),
+            Lir::Operator(X86_64OperatorCode::I64Add),
+            Lir::LoadMemoryAtRax { width: 8, signed: false },
             Lir::StoreSlot(array_slot(index, ARRAY_VALUE)),
             // `napi_create_bigint_int64(env, value, &element)`。
             Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
@@ -1489,19 +1524,24 @@ pub fn node_method_wrapper(
         HostValueKind::Utf8 => {
             // 构造失败时保持 `undefined`，不读未初始化的帧槽。
             instructions.extend([Lir::LoadI64(0), Lir::StoreSlot(STRING_SLOT)]);
-            // guest 文本值是 `Utf8Text` 对象：`{ [0] = _repr 数组 }`，数组逐字节占
-            // 一个 8 字节槽（数组运行时合同）。桥把字节 gather 进一段连续暂存缓冲
-            // （同一分配/释放实现），`napi_create_string_utf8` 复制后立即释放——
-            // 暂存缓冲的有效期就是这一次调用。
+            // guest 文本值是 `Utf8Text` 对象：`{ _repr: Array<u8> }`，`_repr` 自己的
+            // 存储字段指向 `Storage<u8>`（容量/基址）。桥把字节复制进一段连续
+            // 暂存缓冲（同一分配/释放实现），`napi_create_string_utf8` 复制后释放。
+            let u8_layout = text_u8_array.expect(TEXT_CARRIER_INVARIANT);
             instructions.extend([
                 // 对象 → `_repr`（语言布局事实）。
                 Lir::LoadSlot(RESULT_SLOT),
                 Lir::LoadFromRaxDisplacement(repr_field.expect(TEXT_CARRIER_INVARIANT)),
                 Lir::StoreSlot(text_slot(0)),
-                // `_repr` 数组 → 计数头（目标数组运行时合同）。
+                // `_repr` 数组 → `Storage<u8>` 容量与元素缓冲基址。
                 Lir::LoadSlot(text_slot(0)),
-                Lir::LoadFromRaxDisplacement(0),
+                Lir::LoadFromRaxDisplacement(u8_layout.array_storage_offset),
+                Lir::LoadFromRaxDisplacement(u8_layout.storage_capacity_offset),
                 Lir::StoreSlot(text_slot(1)),
+                Lir::LoadSlot(text_slot(0)),
+                Lir::LoadFromRaxDisplacement(u8_layout.array_storage_offset),
+                Lir::LoadFromRaxDisplacement(u8_layout.storage_base_offset),
+                Lir::StoreSlot(text_slot(0)),
             ]);
             // 暂存缓冲：`array_allocate(count)`（头部之外按 8 字节槽留足字节）。
             instructions.push(Lir::LoadSlot(text_slot(1)));
@@ -1515,10 +1555,31 @@ pub fn node_method_wrapper(
                 Lir::LoadSlot(text_slot(5)),
                 Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
                 Lir::StoreSlot(text_slot(7)),
+                Lir::LoadI64(0),
+                Lir::StoreSlot(text_slot(6)),
+                Lir::Label(GATHER_LOOP_LABEL),
+                Lir::LoadSlot(text_slot(6)),
+                Lir::LoadSlotToRcx(text_slot(1)),
+                Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                Lir::JumpIfZero(GATHER_END_LABEL),
+                Lir::LoadSlot(text_slot(0)),
+                Lir::LoadMemoryAtRax { width: 1, signed: false },
+                Lir::StoreSlot(text_slot(8)),
+                Lir::LoadSlot(text_slot(7)),
+                Lir::LoadSlotToRdx(text_slot(8)),
+                Lir::StoreByteAtRaxFromRdx,
+                Lir::LoadSlot(text_slot(0)),
+                Lir::AddRaxImmediate(1),
+                Lir::StoreSlot(text_slot(0)),
+                Lir::LoadSlot(text_slot(7)),
+                Lir::AddRaxImmediate(1),
+                Lir::StoreSlot(text_slot(7)),
+                Lir::LoadSlot(text_slot(6)),
+                Lir::AddRaxImmediate(1),
+                Lir::StoreSlot(text_slot(6)),
+                Lir::Jump(GATHER_LOOP_LABEL),
+                Lir::Label(GATHER_END_LABEL),
             ]);
-            instructions.extend(array_runtime::pack_array_bytes(
-                text_slot(0), text_slot(1), text_slot(7), text_slot(6), text_slot(8), [GATHER_LOOP_LABEL, GATHER_END_LABEL],
-            ));
             instructions.extend([
                 // `napi_create_string_utf8(env, bytes, count, &out)`。
                 Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
@@ -1541,13 +1602,21 @@ pub fn node_method_wrapper(
             ));
         }
         HostValueKind::Int64Array => {
-            // guest 返回 `[i64]` 堆数组：`[0]` 元素个数，元素从 `+16` 起按 8 字节槽。
+            // guest 返回 `[i64]` 堆数组：`Array<i64>._storage` 给出容量与元素缓冲基址。
             // 逐元素复制为 JS `bigint` 序列；guest 数组归语言值图，桥不释放。
+            let int64_layout = int64_array.expect("装配层已校验 [i64] 数组载体布局");
             instructions.extend([Lir::LoadI64(0), Lir::StoreSlot(array_return_slot(AR_JS_ARRAY))]);
             instructions.extend([
                 Lir::LoadSlot(RESULT_SLOT),
-                Lir::LoadFromRaxDisplacement(0),
+                Lir::LoadFromRaxDisplacement(int64_layout.array_storage_offset),
+                Lir::LoadFromRaxDisplacement(int64_layout.storage_capacity_offset),
                 Lir::StoreSlot(array_return_slot(AR_COUNT)),
+                Lir::LoadSlot(RESULT_SLOT),
+                Lir::LoadFromRaxDisplacement(int64_layout.array_storage_offset),
+                Lir::LoadFromRaxDisplacement(int64_layout.storage_base_offset),
+                Lir::StoreSlot(array_return_slot(AR_BASE)),
+                Lir::LoadI64(int64_layout.element_stride),
+                Lir::StoreSlot(array_return_slot(AR_STRIDE)),
                 // 个数必须落在 `[0, ARRAY_MAX_ELEMENTS]`；否则宿主值无法物化。
                 Lir::LoadI64(0),
                 Lir::StoreSlot(array_return_slot(AR_CONDITION)),
@@ -1581,10 +1650,13 @@ pub fn node_method_wrapper(
                 Lir::StoreSlot(array_return_slot(AR_CONDITION)),
                 Lir::LoadSlot(array_return_slot(AR_CONDITION)),
                 Lir::JumpIfZero(901),
-                // `value = result[index]`。
-                Lir::LoadSlot(RESULT_SLOT),
-                Lir::LoadSlotToRcx(array_return_slot(AR_INDEX)),
-                Lir::LoadIndexedFromRaxRcx,
+                // `value = base[index * stride]`。
+                Lir::LoadSlot(array_return_slot(AR_INDEX)),
+                Lir::LoadSlotToRcx(array_return_slot(AR_STRIDE)),
+                Lir::Operator(X86_64OperatorCode::I64Multiply),
+                Lir::LoadSlotToRcx(array_return_slot(AR_BASE)),
+                Lir::Operator(X86_64OperatorCode::I64Add),
+                Lir::LoadMemoryAtRax { width: 8, signed: false },
                 Lir::StoreSlot(array_return_slot(AR_VALUE)),
                 // `napi_create_bigint_int64(env, value, &element)`。
                 Lir::LoadSlotToArg { slot: ENV_SLOT, index: 0 },
@@ -1627,26 +1699,8 @@ pub fn node_method_wrapper(
             instructions.extend([Lir::LoadI64(0), Lir::StoreSlot(RESULT_SLOT)]);
         }
     }
-    // 释放镜像侧数组副本与文本临时副本：生命周期就是本次宿主调用。
-    // guest 数组值图的分配不在这里回收（native lane 没有逃逸分析或 GC）。
-    for (index, kind) in method.parameters.iter().enumerate() {
-        if !matches!(kind, HostParameterKind::Int64Array) {
-            continue;
-        }
-        instructions.push(Lir::LoadI64(0));
-        instructions.push(Lir::StoreSlot(array_slot(index, ARRAY_VALUE)));
-        instructions.push(Lir::LoadSlot(out_slot(index)));
-        instructions.extend(array_runtime::array_free(
-            allocator,
-            ArrayAllocationSlots {
-                count: array_slot(index, ARRAY_COUNT),
-                bytes: array_slot(index, ARRAY_VALUE),
-                auxiliary: array_slot(index, ARRAY_HEAP),
-                condition: array_slot(index, ARRAY_CONDITION),
-            },
-            array_slot(index, ARRAY_VALUE),
-        ));
-    }
+    // 释放文本临时连续缓冲；镜像数组/文本对象链归本次调用的桥侧值图，
+    // native lane 没有通用 GC，不按旧裸头协议释放对象 body。
     emit_free_text_temporaries(&mut instructions, 800);
     instructions.extend([
         Lir::LoadSlot(match method.returns {
@@ -1711,7 +1765,30 @@ mod tests {
     use crate::lowering::backends::machine::{X64CallConv, x64_program::encode_x64_program};
 
     /// 文本载体显式描述（测试基线：`_repr` 在字段槽 0，对象共 1 槽）。
-    const TEST_TEXT_CARRIER: MachineTextCarrier = MachineTextCarrier { repr_field_byte_offset: 0, object_field_slots: 1 };
+    const TEST_U8_ARRAY: ArrayObjectLayout = ArrayObjectLayout {
+        array_storage_offset: 0,
+        storage_base_offset: 0,
+        storage_capacity_offset: 8,
+        storage_stride_offset: 16,
+        storage_alignment_offset: 24,
+        array_object_bytes: 8,
+        storage_object_bytes: 32,
+        element_stride: 1,
+        element_alignment: 1,
+    };
+    const TEST_INT64_ARRAY: ArrayObjectLayout = ArrayObjectLayout {
+        array_storage_offset: 0,
+        storage_base_offset: 0,
+        storage_capacity_offset: 8,
+        storage_stride_offset: 16,
+        storage_alignment_offset: 24,
+        array_object_bytes: 8,
+        storage_object_bytes: 32,
+        element_stride: 8,
+        element_alignment: 8,
+    };
+    const TEST_TEXT_CARRIER: MachineTextCarrier =
+        MachineTextCarrier { repr_field_byte_offset: 0, object_field_slots: 1, u8_array: TEST_U8_ARRAY };
 
     fn array_method() -> HostMethod {
         HostMethod {
@@ -1736,7 +1813,7 @@ mod tests {
     /// Node-API 的 `i64` 只走 bigint：不得再出现截断的 `napi_get_value_int64`。
     #[test]
     fn node_wrapper_marshals_i64_as_bigint_only() {
-        let wrapper = node_method_wrapper(&array_method(), 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&array_method(), 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let fields = import_fields(&wrapper);
         assert!(!fields.contains(&"napi_get_value_int64"), "i64 入参不得回落到 number 载体");
         assert!(fields.contains(&"napi_get_value_bigint_int64"), "i64 入参必须走 bigint + lossless");
@@ -1753,7 +1830,7 @@ mod tests {
             parameters: vec![HostParameterKind::Int64, HostParameterKind::Int64Array],
             returns: HostValueKind::Int64,
         };
-        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let debug = format!("{:?}", wrapper.instructions);
         let mut max_slot = 0u16;
         for needle in ["slot: ", "LoadSlot(", "StoreSlot(", "LoadSlotAddress(", "LoadSlotToRcx("] {
@@ -1776,7 +1853,7 @@ mod tests {
     /// 部分编组失败：类型错误出口必须先释放已分配的镜像副本，再抛宿主错误。
     #[test]
     fn type_failure_frees_allocated_array_mirrors_before_throwing() {
-        let wrapper = node_method_wrapper(&array_method(), 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&array_method(), 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let fail_label = wrapper
             .instructions
             .iter()
@@ -1808,7 +1885,7 @@ mod tests {
     #[test]
     fn string_return_uses_utf8_bytes() {
         let method = HostMethod { name: "text".to_string(), symbol: "text".to_string(), parameters: Vec::new(), returns: HostValueKind::Utf8 };
-        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let fields = import_fields(&wrapper);
         assert!(fields.contains(&"napi_create_string_utf8"));
         assert!(!fields.contains(&"napi_create_string_utf16"), "字符串长度必须是 UTF-8 字节而不是 UTF-16 码元");
@@ -1835,7 +1912,7 @@ mod tests {
     fn utf8_parameter_copies_bytes_and_releases_temporaries() {
         let method =
             HostMethod { name: "echo".to_string(), symbol: "echo".to_string(), parameters: vec![HostParameterKind::Utf8], returns: HostValueKind::Utf8 };
-        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let fields = import_fields(&wrapper);
         assert!(fields.contains(&"napi_get_value_string_utf8"), "文本实参必须走 UTF-8 字节查询与复制");
         assert!(fields.contains(&"napi_create_string_utf8"), "文本返回必须走 UTF-8 字节");
@@ -1853,7 +1930,7 @@ mod tests {
     fn text_return_only_defines_every_jump_label() {
         let method =
             HostMethod { name: "greeting".to_string(), symbol: "greeting".to_string(), parameters: vec![], returns: HostValueKind::Utf8 };
-        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let mut defined = std::collections::BTreeSet::new();
         let mut referenced = Vec::new();
         for instruction in &wrapper.instructions {
@@ -1879,7 +1956,7 @@ mod tests {
             parameters: vec![HostParameterKind::Int64Array],
             returns: HostValueKind::Int64Array,
         };
-        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER));
+        let wrapper = node_method_wrapper(&method, 0, 1, 2, X64Platform::windows_x64(), "node.exe", None, Some(TEST_TEXT_CARRIER), None, Some(TEST_INT64_ARRAY));
         let fields = import_fields(&wrapper);
         assert!(fields.contains(&"napi_create_array_with_length"));
         assert!(fields.contains(&"napi_set_element"));

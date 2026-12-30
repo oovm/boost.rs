@@ -854,7 +854,6 @@ fn remap_bound_host_contracts(
     for function in &mut module.functions {
         remap_call_targets(function, &remaps);
     }
-
     // 退役整个绑定合同族（不只配对成功的实例）：开放声明级合同若被 BFS 拉入，
     // 残留导入或定义同样会成为后端孤儿。退役本身延后到门禁之后执行。
     Ok((remaps, retired_contracts))

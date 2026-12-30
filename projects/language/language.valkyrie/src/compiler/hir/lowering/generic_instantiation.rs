@@ -944,7 +944,20 @@ fn instantiate_callable(
     }
     substitute_block(&mut function.body, substitution, owner, equations);
     let owner_type = owner.map(|owner| substitute_type(owner, substitution));
-    HirInstantiatedCallable { function, owner_type, trait_declaration: declaration.trait_declaration }
+    let mut instantiation_arguments = Vec::new();
+    for generic in &declaration.function.generics {
+        if let Some(binder) = generic.binder
+            && let Some(argument) = substitution.get(&binder)
+        {
+            instantiation_arguments.push(argument.clone());
+        }
+    }
+    HirInstantiatedCallable {
+        function,
+        owner_type,
+        trait_declaration: declaration.trait_declaration,
+        instantiation_arguments,
+    }
 }
 
 /// 声明侧类型 → 实例类型：先落 `Self`/owner，再应用 binder 代入，最后按 impl

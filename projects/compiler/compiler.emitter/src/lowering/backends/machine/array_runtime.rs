@@ -207,6 +207,111 @@ pub fn object_allocate(
     out
 }
 
+/// 堆数组对象的冻结字段布局（由语言链接侧从标准库 `Array<T>` / `Storage<T>`
+/// 的物理布局结算后提交，桥与后端不得另算一套偏移）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayObjectLayout {
+    /// `Array<T>` 的 `_storage` 字段偏移。
+    pub array_storage_offset: i32,
+    /// `Storage<T>` 的 `_base` 字段偏移。
+    pub storage_base_offset: i32,
+    /// `Storage<T>` 的 `_capacity` 字段偏移。
+    pub storage_capacity_offset: i32,
+    /// `Storage<T>` 的 `_stride` 字段偏移。
+    pub storage_stride_offset: i32,
+    /// `Storage<T>` 的 `_alignment` 字段偏移。
+    pub storage_alignment_offset: i32,
+    /// `Array<T>` 对象自身字节数。
+    pub array_object_bytes: i64,
+    /// `Storage<T>` 对象自身字节数。
+    pub storage_object_bytes: i64,
+    /// 单个元素的存储步长（字节）。
+    pub element_stride: i64,
+    /// 单个元素的对齐（字节）。
+    pub element_alignment: i64,
+}
+
+/// [`array_object_allocate`] 使用的帧槽。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayObjectSlots {
+    /// 元素个数（输入时由 `rax` 写入）。
+    pub count: u16,
+    /// 本次分配的字节数周转。
+    pub bytes: u16,
+    /// 分配实现句柄/中间地址。
+    pub auxiliary: u16,
+    /// 条件与临时值。
+    pub condition: u16,
+    /// 元素缓冲基址。
+    pub base: u16,
+    /// `Storage<T>` 对象指针。
+    pub storage: u16,
+    /// 字段写入/步长周转值。
+    pub value: u16,
+}
+
+/// 按标准库 `Array<T>` + `Storage<T>` 对象链分配一个零初始化的堆数组。
+///
+/// 输入元素个数在 `rax`；输出 `Array<T>` 对象指针在 `rax`。元素缓冲为连续
+/// 定步长内存（步长 = `T` 的存储字节数），`Storage<T>` 的基址/容量/步长/对齐
+/// 与 `Array<T>` 的唯一存储字段按冻结偏移写入，和标准库方法体读到的表示一致。
+pub fn array_object_allocate(
+    allocator: ArrayAllocator,
+    layout: ArrayObjectLayout,
+    slots: ArrayObjectSlots,
+    failure_label: u32,
+) -> Vec<Lir> {
+    let mut out = Vec::new();
+    out.push(Lir::StoreSlot(slots.count));
+    // 元素步长必须为正，且 `count * stride + 1` 不得溢出 i64。
+    let exclusive_limit = (i64::MAX - 1) / layout.element_stride + 1;
+    out.push(Lir::LoadI64(exclusive_limit));
+    out.push(Lir::StoreSlot(slots.value));
+    out.push(Lir::LoadSlotToRcx(slots.value));
+    out.push(Lir::LoadSlot(slots.count));
+    out.push(Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned));
+    out.push(Lir::JumpIfZero(failure_label));
+    // 元素缓冲：`count * stride + 1` 字节（空数组也保留 1 字节非空基址）。
+    out.push(Lir::LoadI64(layout.element_stride));
+    out.push(Lir::StoreSlot(slots.value));
+    out.push(Lir::LoadSlot(slots.count));
+    out.push(Lir::LoadSlotToRcx(slots.value));
+    out.push(Lir::Operator(X86_64OperatorCode::I64Multiply));
+    out.push(Lir::AddRaxImmediate(1));
+    out.extend(object_allocate(allocator, slots.bytes, slots.auxiliary, slots.condition, failure_label));
+    out.push(Lir::StoreSlot(slots.base));
+    // `Storage<T>` 对象。
+    out.push(Lir::LoadI64(layout.storage_object_bytes));
+    out.extend(object_allocate(allocator, slots.bytes, slots.auxiliary, slots.condition, failure_label));
+    out.push(Lir::StoreSlot(slots.storage));
+    // `_base = base`。
+    out.push(Lir::LoadSlot(slots.storage));
+    out.push(Lir::LoadSlotToRdx(slots.base));
+    out.push(Lir::StoreRdxToRaxDisplacement(layout.storage_base_offset));
+    // `_capacity = count`。
+    out.push(Lir::LoadSlot(slots.storage));
+    out.push(Lir::LoadSlotToRdx(slots.count));
+    out.push(Lir::StoreRdxToRaxDisplacement(layout.storage_capacity_offset));
+    // `_stride = element_stride`。
+    out.push(Lir::LoadI64(layout.element_stride));
+    out.push(Lir::StoreSlot(slots.value));
+    out.push(Lir::LoadSlot(slots.storage));
+    out.push(Lir::LoadSlotToRdx(slots.value));
+    out.push(Lir::StoreRdxToRaxDisplacement(layout.storage_stride_offset));
+    // `_alignment = element_alignment`。
+    out.push(Lir::LoadI64(layout.element_alignment));
+    out.push(Lir::StoreSlot(slots.value));
+    out.push(Lir::LoadSlot(slots.storage));
+    out.push(Lir::LoadSlotToRdx(slots.value));
+    out.push(Lir::StoreRdxToRaxDisplacement(layout.storage_alignment_offset));
+    // `Array<T>` 对象：`_storage = storage`。
+    out.push(Lir::LoadI64(layout.array_object_bytes));
+    out.extend(object_allocate(allocator, slots.bytes, slots.auxiliary, slots.condition, failure_label));
+    out.push(Lir::LoadSlotToRdx(slots.storage));
+    out.push(Lir::StoreRdxToRaxDisplacement(layout.array_storage_offset));
+    out
+}
+
 /// 释放一个由 [`array_allocate`] 建立的数组；`rax` 必须是指针。
 /// 只用于宿主桥的一次性副本：guest 值图没有回收通道，后端不释放语言数组。
 /// `slot.auxiliary` / `slot.condition` 是周转槽，返回后内容不再有意义。

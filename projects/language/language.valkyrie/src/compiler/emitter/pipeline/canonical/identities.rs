@@ -219,6 +219,19 @@ pub fn register_aggregate_nominal_instances(
                 if let Some(record_type_id) = type_values.get(&record_type) {
                     linked.aggregate_layout_by_type.insert(*record_type_id, layout_id);
                 }
+                if let (ValkyrieType::Array(element), true) =
+                    (&concrete, module.array_owner_declaration == Some(declaration))
+                {
+                    for (key, key_id) in type_values {
+                        if let ValkyrieType::Nominal { declaration: owner, arguments, .. } = key
+                            && *owner == declaration
+                            && arguments.len() == 1
+                            && arguments[0] == **element
+                        {
+                            linked.aggregate_layout_by_type.insert(*key_id, layout_id);
+                        }
+                    }
+                }
                 linked.aggregate_layout_by_nominal.insert(instance, layout_id);
             }
             bindings.by_type.insert(*concrete_type, instance);

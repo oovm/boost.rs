@@ -134,6 +134,15 @@ pub enum MirDiagnostic {
     },
 }
 
+/// 静态链接交付源（`.s`/`.S`）：只由 target 归档装配消费，不属于语言语义。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirLinkSource {
+    /// 组内逻辑路径。
+    pub path: String,
+    /// 文件原文。
+    pub source: String,
+}
+
 /// `SSA` 形式的 `MIR` 模块。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirModule {
@@ -178,6 +187,8 @@ pub struct MirModule {
     pub singleton_instances: Vec<crate::compiler::valkyrie_mir::layout::SingletonInstancePlan>,
     /// 与本模块 Semantic MIR 同步生成的唯一分区语义合同。后续阶段不得从 HIR 旁路重新生成片段。
     pub semantic_fragments: Vec<MirFragmentRoots>,
+    /// 源码组携带的静态链接交付源；仅目标归档装配消费。
+    pub link_sources: Vec<MirLinkSource>,
     /// `MIR` lowering 过程中收集的编译期诊断，由校验层转化为编译错误。
     pub diagnostics: Vec<MirDiagnostic>,
 }
@@ -424,6 +435,8 @@ pub struct MirFunction {
     pub return_type: ValkyrieType,
     /// 函数参数类型列表，用于后端生成调用约定与方法签名。
     pub param_types: Vec<ValkyrieType>,
+    /// 单态化实例按声明泛型形参顺序冻结的实参类型；静态布局重定位与诊断使用。
+    pub instantiation_arguments: Vec<ValkyrieType>,
     /// `SSA` 值的静态类型表，供调度校验与后续 lowering 使用。
     pub value_types: BTreeMap<MirValueRef, ValkyrieType>,
     /// 函数入口基本块引用。

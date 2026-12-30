@@ -39,6 +39,9 @@ pub struct CompilerSourceGroup {
     pub name: String,
     /// 生产源码闭包中的独立文件；每个文件必须单独经过 parser。
     pub sources: Vec<CompilerSourceFile>,
+    /// 静态链接交付源（`.s`/`.S`）；由平台归档与目标装配消费，不属于 parser 输入。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub link_sources: Vec<CompilerSourceFile>,
     /// 只允许引用已完成链接的直接依赖身份。
     pub direct_dependencies: Vec<String>,
     /// 是否为显式入口组；入口组的闭包 seed 只来自组内 `[export]` / `[main]` / `[test]`。
@@ -53,7 +56,7 @@ impl CompilerSourceGroup {
 
     /// 多文件输入组；语义选择由 Compiler 生产，调用方不得注入裁剪或摘要。
     pub fn from_source_files(dependency_key: &str, name: &str, sources: Vec<CompilerSourceFile>, direct_dependencies: Vec<String>) -> Self {
-        Self { dependency_key: dependency_key.into(), name: name.into(), sources, direct_dependencies, is_entry: false }
+        Self { dependency_key: dependency_key.into(), name: name.into(), sources, link_sources: Vec::new(), direct_dependencies, is_entry: false }
     }
 
     /// 覆盖直接依赖身份集合：仅供依赖顺序已固定的源码组夹具使用。

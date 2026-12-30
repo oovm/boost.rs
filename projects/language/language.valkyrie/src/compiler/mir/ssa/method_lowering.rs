@@ -157,6 +157,7 @@ pub(super) fn lower_impl_method_functions(
         );
         // 同一声明的不同代入必须有不同的 ABI 标签。
         mir_function.display_symbol = format!("{}#{}", mir_function.display_symbol, instance.index());
+        mir_function.instantiation_arguments = callable.instantiation_arguments.clone();
         functions.push(mir_function);
         functions.extend(nested_functions);
     }

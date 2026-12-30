@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use compiler_emitter::{
     Result,
     emitter_backend_machine::{
-        HostMethod, HostModule, HostParameterKind, HostValueKind, LayoutPolicy, MachineHostExport, MachineTextCarrier, X64ExtensionProgramInput,
+        HostMethod, HostModule, HostParameterKind, HostValueKind, LayoutPolicy, MachineHostExport, MachineTextCarrier, ArrayObjectLayout, X64ExtensionProgramInput,
         X64Platform, X64ProductTarget, is_c_identifier, resolve_physical_layouts, sanitize_symbol,
     },
 };
@@ -335,11 +335,57 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
         });
     }
 
+    // 宿主桥数组对象布局由语言侧按冻结类布局结算后提交：桥不另算一套。
+    let array_carrier_layout = |element: &SemanticType| -> Result<ArrayObjectLayout> {
+        let (array_layout, storage_layout) = ctx
+            .array_layout_for_element(element)
+            .ok_or_else(|| format!("宿主桥数组元素 `{element}` 缺少 `Array<T>` / `Storage<T>` 冻结类布局"))?;
+        let array = layouts
+            .layout(array_layout)
+            .ok_or_else(|| format!("宿主桥数组类布局 `{array_layout:?}` 缺少已解析物理布局"))?;
+        let storage = layouts
+            .layout(storage_layout)
+            .ok_or_else(|| format!("宿主桥存储类布局 `{storage_layout:?}` 缺少已解析物理布局"))?;
+        if array.fields.len() != 1 || storage.fields.len() != 4 {
+            return Err(format!(
+                "宿主桥数组类布局形状不闭合：Array 字段 {} 个，Storage 字段 {} 个",
+                array.fields.len(),
+                storage.fields.len()
+            ));
+        }
+        let (element_size, element_alignment) = lowerer::host_array_element_shape(ctx, element)?;
+        let field = |index: usize| -> std::result::Result<i32, String> {
+            i32::try_from(storage.fields[index].offset).map_err(|_| format!("宿主桥数组存储字段偏移超出 i32：{index}"))
+        };
+        Ok(ArrayObjectLayout {
+            array_storage_offset: i32::try_from(array.fields[0].offset).map_err(|_| "宿主桥 Array 存储字段偏移超出 i32".to_string())?,
+            storage_base_offset: field(0)?,
+            storage_capacity_offset: field(1)?,
+            storage_stride_offset: field(2)?,
+            storage_alignment_offset: field(3)?,
+            array_object_bytes: i64::from(array.size),
+            storage_object_bytes: i64::from(storage.size),
+            element_stride: i64::try_from(element_size).map_err(|_| "宿主桥数组步长超出 i64".to_string())?,
+            element_alignment: i64::try_from(element_alignment.max(1)).map_err(|_| "宿主桥数组对齐超出 i64".to_string())?,
+        })
+    };
+    let uses_int64_array = methods.iter().any(|method| {
+        method.returns == HostValueKind::Int64Array || method.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Int64Array))
+    });
+    let int64_array = if uses_int64_array {
+        Some(array_carrier_layout(&SemanticType::Integer64 { signed: true })?)
+    } else {
+        None
+    };
     // 文本载体描述按需提交：只有导出面实际编组 utf8 时，语言侧结算的布局事实
     // 才进入桥输入；不含 utf8 载体的扩展不携带，桥也不默认构造或读回。
     let text_carrier = if methods.iter().any(HostMethod::uses_text_carrier) {
         let layout = crate::compiler::valkyrie_mir::UTF8_TEXT_CARRIER_LAYOUT;
-        Some(MachineTextCarrier { repr_field_byte_offset: layout.repr_field_byte_offset, object_field_slots: layout.object_field_slots })
+        Some(MachineTextCarrier {
+            repr_field_byte_offset: layout.repr_field_byte_offset,
+            object_field_slots: layout.object_field_slots,
+            u8_array: array_carrier_layout(&SemanticType::Integer8 { signed: false })?,
+        })
     } else {
         None
     };
@@ -355,6 +401,7 @@ pub(crate) fn build_extension_input(ctx: &LaneContext, resolved: &ResolvedTarget
         python_module,
         artifact_extension,
         text_carrier,
+        int64_array,
     ))
 }
 

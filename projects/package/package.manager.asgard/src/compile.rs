@@ -143,6 +143,7 @@ pub(crate) fn compiler_input_for(
         dependency_key: "asgard.generated".into(),
         name: "asgard.generated".into(),
         sources,
+        link_sources: Vec::new(),
         direct_dependencies: project_keys,
         is_entry: true,
     };

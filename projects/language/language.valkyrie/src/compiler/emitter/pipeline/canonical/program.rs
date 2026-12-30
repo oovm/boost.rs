@@ -69,6 +69,25 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         .collect();
     let AggregateDeclarations { mut nominals, mut field_records, declaration_nominals } = collect_aggregate_identities(module, &type_values)?;
     let mut linked = LinkedSemanticProgram { module_name: module.name.clone(), ..LinkedSemanticProgram::default() };
+    linked.link_sources = module
+        .link_sources
+        .iter()
+        .map(|source| crate::compiler::valkyrie_mir::linked::LinkedLinkSource { path: source.path.clone(), source: source.source.clone() })
+        .collect();
+    for function in &module.functions {
+        if function.instantiation_arguments.is_empty() {
+            continue;
+        }
+        let Some(instance) = function.instance else {
+            continue;
+        };
+        let arguments = function
+            .instantiation_arguments
+            .iter()
+            .map(|ty| type_id(&type_values, ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        linked.instance_type_arguments.insert(instance, arguments);
+    }
     linked.host_provider_type_aliases = host_provider_type_aliases;
     linked.array_owner_declaration = module.array_owner_declaration.and_then(|owner| {
         type_values.iter().find_map(|(ty, id)| match ty {
@@ -80,9 +99,9 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
     // 结算结果随 `ValkyrieMirProgram` 一起交给目标计划阶段。
     let mut primitive_identities = BTreeMap::new();
     linked.aggregate_layouts = module.aggregate_layouts.clone();
-    for (ty, type_id) in &type_values {
+    for (ty, id) in &type_values {
         if let Some(layout_id) = crate::compiler::mir::layout_id_for_type(ty, &module.aggregate_layouts) {
-            linked.aggregate_layout_by_type.insert(*type_id, layout_id);
+            linked.aggregate_layout_by_type.insert(*id, layout_id);
         }
     }
     for aggregate in &module.structs {

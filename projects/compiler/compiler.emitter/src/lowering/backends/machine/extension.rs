@@ -23,7 +23,7 @@
 use crate::{Result, emitter_backend_machine::HostProperty};
 
 use super::{
-    HostMethod, HostModule, HostParameterKind, MachineTextCarrier, X64Platform, X64ProgramFunction, any_returns_bool, any_returns_int64_array,
+    HostMethod, HostModule, HostParameterKind, HostValueKind, MachineTextCarrier, ArrayObjectLayout, X64Platform, X64ProgramFunction, any_returns_bool, any_returns_int64_array,
     any_returns_utf8, append_text_arena,
     compile_shared_container, node_addon_registration, node_method_wrapper, node_module_data, python_method_wrapper,
     python_module_data, python_module_exec, python_module_registration, x64_program::encode_x64_program_with_dependencies,
@@ -88,6 +88,7 @@ pub struct X64ExtensionProgramInput {
     module_name: Option<String>,
     artifact_extension: String,
     text_carrier: Option<MachineTextCarrier>,
+    int64_array: Option<ArrayObjectLayout>,
 }
 
 impl X64ExtensionProgramInput {
@@ -104,8 +105,9 @@ impl X64ExtensionProgramInput {
         module_name: Option<String>,
         artifact_extension: String,
         text_carrier: Option<MachineTextCarrier>,
+        int64_array: Option<ArrayObjectLayout>,
     ) -> Self {
-        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier }
+        Self { platform, host, host_library, host_dependencies, functions, methods, host_exports, module_name, artifact_extension, text_carrier, int64_array }
     }
 
     /// 目标平台身份（容器与调用约定一次冻结）。
@@ -131,6 +133,13 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
         return Err("宿主导出面含 utf8 载体但未提供显式文本载体描述：语言适配器必须按需提交载体布局事实，桥不默认构造".to_string());
     }
     let text_carrier = input.text_carrier;
+    let uses_array_carrier = input.methods.iter().any(|method| {
+        method.returns == HostValueKind::Int64Array || method.parameters.iter().any(|kind| matches!(kind, HostParameterKind::Int64Array))
+    });
+    if uses_array_carrier && input.int64_array.is_none() {
+        return Err("宿主导出面含 [i64] 载体但未提供显式堆数组布局描述：语言适配器必须按需提交 Array<T>/Storage<T> 布局事实".to_string());
+    }
+    let int64_array = input.int64_array;
 
     let (image, entry_symbol) = match input.host {
         HostModule::Node => {
@@ -138,6 +147,17 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
                 node_module_data(properties, &input.methods);
             let mut data = node_data;
             let arena_offset = Some(append_text_arena(&mut data));
+            let environment_offset = data.len() as u32;
+            data.extend_from_slice(&[0u8; 8]);
+            functions.push(X64ProgramFunction {
+                name: "__valkyrie_host_environment".to_string(),
+                slot_count: 1,
+                instructions: vec![
+                    super::X64TextInstruction::LoadDataAddress(environment_offset),
+                    super::X64TextInstruction::LoadFromRax,
+                    super::X64TextInstruction::Return,
+                ],
+            });
             let bool_exports = any_returns_bool(properties, &input.methods);
             for method in &input.methods {
                 functions.push(node_method_wrapper(
@@ -149,6 +169,8 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
                     &input.host_library,
                     arena_offset,
                     text_carrier,
+                    Some(environment_offset),
+                    int64_array,
                 ));
             }
             functions.push(node_addon_registration(
@@ -159,6 +181,7 @@ pub fn assemble_x64_extension_image(input: &X64ExtensionProgramInput) -> Result<
                 platform,
                 &input.host_library,
                 arena_offset,
+                Some(environment_offset),
             ));
             let imports = node_imports(&input.methods, bool_exports, &input.host_library);
             let image = encode_x64_program_with_dependencies(&functions, &imports, abi, &data, &[], &input.host_dependencies)?;
@@ -294,6 +317,7 @@ mod tests {
             Vec::new(),
             None,
             ".node".to_string(),
+            None,
             None,
         );
         let error = assemble_x64_extension_image(&input).expect_err("utf8 载体必须显式提供文本载体描述");

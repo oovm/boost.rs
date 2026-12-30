@@ -188,6 +188,7 @@ impl MirLowerer {
             flags_types,
             singleton_instances: crate::compiler::mir::collect_singleton_instance_plans(module),
             semantic_fragments,
+            link_sources: Vec::new(),
             diagnostics,
         };
         result

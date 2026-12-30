@@ -408,6 +408,9 @@ pub struct HirInstantiatedCallable {
     /// 该实例所属 impl 块的 trait 声明身份；inherent impl 为空。
     #[cfg_attr(feature = "serde", serde(default))]
     pub trait_declaration: Option<compiler_types::ItemId>,
+    /// 铸造该实例时按声明泛型形参顺序冻结的实参类型；没有泛型时为空。
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub instantiation_arguments: Vec<ValkyrieType>,
 }
 
 /// Structured semantic metadata exported by one resolved dependency module.

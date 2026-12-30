@@ -15,6 +15,15 @@ use compiler_types::{
 use crate::compiler::valkyrie_mir::layout::{AggregateLayoutPlan, FlagsLayout, SumTypeLayout};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 静态链接交付源（`.s`/`.S`）；仅目标归档装配消费。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedLinkSource {
+    /// 逻辑源路径。
+    pub path: String,
+    /// 文件原文。
+    pub source: String,
+}
+
 /// 完成 adaptor 选择与跨包闭包后的链接程序。
 ///
 /// 随 Valkyrie MIR 一起完成 M2 校验，由语言侧目标适配器消费。
@@ -24,6 +33,10 @@ pub struct LinkedSemanticProgram {
     pub module_name: String,
     /// Closed item instances (bodies + evidence reachable).
     pub item_instances: BTreeMap<ItemInstanceId, ItemInstanceRecord>,
+    /// 单态化 callable 实例按声明泛型形参顺序冻结的实参类型身份。
+    pub instance_type_arguments: BTreeMap<ItemInstanceId, Vec<TypeId>>,
+    /// 源码组携带的静态链接交付源；仅目标归档装配消费。
+    pub link_sources: Vec<LinkedLinkSource>,
     /// Compiler 已解析的 callable identity 到限定 ABI 名称映射；后端不得从 MIR 文本反查。
     pub callable_names: BTreeMap<ItemInstanceId, QualifiedName>,
     /// Closed nominal ADT instances.
