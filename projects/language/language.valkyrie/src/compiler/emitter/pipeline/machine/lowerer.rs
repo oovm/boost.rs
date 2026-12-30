@@ -714,6 +714,7 @@ impl FunctionLowerer<'_> {
             }
             ValkyrieMirOperation::Invoke { callee, arguments } => self.emit_call(instruction, callee, arguments),
             ValkyrieMirOperation::ArrayNew { array_type, length, initialization } => {
+                let array_id = *array_type;
                 let array_type = self
                     .ctx
                     .lower_type(*array_type)
@@ -739,7 +740,7 @@ impl FunctionLowerer<'_> {
                         ));
                     }
                 }
-                let rep = self.array_rep(element)?;
+                let rep = self.array_rep_for_type(array_id, element)?;
                 let local = self.require_output_local(instruction)?;
                 self.emit_operand_to_rax(*length)?;
                 self.emit_array_object_allocation(&rep)?;
@@ -747,6 +748,7 @@ impl FunctionLowerer<'_> {
                 Ok(())
             }
             ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+                let array_id = *array_type;
                 let array_type = self
                     .ctx
                     .lower_type(*array_type)
@@ -757,7 +759,7 @@ impl FunctionLowerer<'_> {
                         self.view.symbol
                     )
                 })?;
-                let rep = self.array_rep(element_type)?;
+                let rep = self.array_rep_for_type(array_id, element_type)?;
                 let (width, _) = self.element_memory_shape(element_type, &rep)?;
                 let count = i64::try_from(elements.len())
                     .map_err(|_| format!("x86_64 lowering：数组字面量长度超出 `i64`：function={}", self.view.symbol))?;
@@ -807,7 +809,7 @@ impl FunctionLowerer<'_> {
                 let array_type = self.operand_semantic_type(*array)?;
                 let element = heap_array_element_type(&array_type)
                     .ok_or_else(|| format!("x86_64 lowering：数组长度操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
-                let rep = self.array_rep(&element)?;
+                let rep = self.array_rep_for_type(self.function.value_types[array], element)?;
                 self.emit_operand_to_rax(*array)?;
                 self.emit_array_length_from_rax(&rep);
                 self.push(X64TextInstruction::StoreSlot(local));
@@ -819,7 +821,7 @@ impl FunctionLowerer<'_> {
                 let array_type = self.operand_semantic_type(*array)?;
                 let element = heap_array_element_type(&array_type)
                     .ok_or_else(|| format!("x86_64 lowering：数组读取操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
-                let rep = self.array_rep(&element)?;
+                let rep = self.array_rep_for_type(self.function.value_types[array], element)?;
                 let (width, signed) = self.element_memory_shape(&element, &rep)?;
                 self.emit_array_bounds_check_rep(*array, *index, &rep)?;
                 let base = self.reserve_temps(4);
@@ -842,7 +844,7 @@ impl FunctionLowerer<'_> {
                 let array_type = self.operand_semantic_type(*array)?;
                 let element = heap_array_element_type(&array_type)
                     .ok_or_else(|| format!("x86_64 lowering：数组写入操作数 `{array_type}` 不是堆数组：function={}", self.view.symbol))?;
-                let rep = self.array_rep(&element)?;
+                let rep = self.array_rep_for_type(self.function.value_types[array], element)?;
                 let (width, _) = self.element_memory_shape(&element, &rep)?;
                 self.emit_array_bounds_check_rep(*array, *index, &rep)?;
                 let base = self.reserve_temps(5);
@@ -1951,13 +1953,20 @@ impl FunctionLowerer<'_> {
 
     /// 堆数组元素 `T` 的冻结对象表示：`Array<T>` / `Storage<T>` 的物理偏移与元素步长。
     fn array_rep(&self, element: &SemanticType) -> Result<ArrayRep, String> {
+        let normalized = self.normalize_text_surface_type(element);
+        let layout = self.ctx.array_layout_for_element(&normalized).or_else(|| self.ctx.array_layout_for_element(element));
+        self.legacy_array_rep(element, layout)
+    }
+
+    fn array_rep_for_type(&self, array: compiler_types::TypeId, element: &SemanticType) -> Result<ArrayRep, String> {
+        self.legacy_array_rep(element, self.ctx.array_layout_for_type(array))
+    }
+
+    fn legacy_array_rep(&self, element: &SemanticType, layout: Option<LayoutId>) -> Result<ArrayRep, String> {
         if self.managed.is_some() {
             return Err(format!("array element `{element}` has no verified storage binding for the selected Win64 heap: function={}", self.view.symbol));
         }
-        let normalized = self.normalize_text_surface_type(element);
-        let array_layout = self.ctx.array_layout_for_element(&normalized)
-            .or_else(|| self.ctx.array_layout_for_element(element))
-            .ok_or_else(|| format!("堆数组元素 `{element}` 缺少冻结类布局"))?;
+        let array_layout = layout.ok_or_else(|| format!("堆数组元素 `{element}` 缺少唯一冻结类布局"))?;
         let (element_size, element_alignment) = self.storage_layout_shape(element, 0)?;
         let ArrayObjectLayout {
             array_storage_offset, storage_base_offset, storage_capacity_offset, storage_stride_offset,
@@ -2387,7 +2396,7 @@ impl FunctionLowerer<'_> {
                     PackedArrayElementWidth::Byte => SemanticType::Integer8 { signed: false },
                     PackedArrayElementWidth::Word => SemanticType::Integer16 { signed: false },
                 };
-                let rep = self.array_rep(&pack_element)?;
+                let rep = self.array_rep_for_type(self.function.value_types[&arguments[0]], &pack_element)?;
                 let pack_width = width.bytes();
                 if rep.element_stride != i64::from(pack_width) {
                     return Err(wrong(format!(
@@ -2565,7 +2574,8 @@ impl FunctionLowerer<'_> {
                     PackedArrayElementWidth::Byte => SemanticType::Integer8 { signed: false },
                     PackedArrayElementWidth::Word => SemanticType::Integer16 { signed: false },
                 };
-                let rep = self.array_rep(&unpack_element)?;
+                let output = instruction.results.first().ok_or("missing unpacked array result")?;
+                let rep = self.array_rep_for_type(self.function.value_types[output], &unpack_element)?;
                 let unpack_width = width.bytes();
                 if rep.element_stride != i64::from(unpack_width) {
                     return Err(wrong(format!(
@@ -3370,26 +3380,21 @@ impl FunctionLowerer<'_> {
                 self.view.symbol, plan.arity, arguments.len()
             ));
         }
-        let result_type = instruction.results.first().and_then(|result| self.view.value_types.get(result)).cloned();
-        let element = match plan.operation {
+        let array = match plan.operation {
             X64ArrayOperation::New => {
-                let ty = result_type.ok_or_else(|| format!("x86_64 lowering：数组 `new` 缺少结果类型：function={}", self.view.symbol))?;
-                heap_array_element_type(&ty)
-                    .cloned()
-                    .ok_or_else(|| format!("x86_64 lowering：数组 `new` 的结果 `{ty}` 不是堆数组：function={}", self.view.symbol))?
+                *instruction.results.first().ok_or_else(|| format!("x86_64 lowering：数组 `new` 缺少结果：function={}", self.view.symbol))?
             }
-            _ => {
-                let array_ty = self.operand_semantic_type(arguments[0])?;
-                heap_array_element_type(&array_ty).cloned().ok_or_else(|| {
-                    format!("x86_64 lowering：数组 operator 首实参 `{array_ty}` 不是堆数组：function={}", self.view.symbol)
-                })?
-            }
+            _ => arguments[0],
         };
-        let rep = self.array_rep(&element)?;
+        let array_ty = self.operand_semantic_type(array)?;
+        let element = heap_array_element_type(&array_ty).ok_or_else(|| {
+            format!("x86_64 lowering：数组 operator 的载体 `{array_ty}` 不是堆数组：function={}", self.view.symbol)
+        })?;
+        let rep = self.array_rep_for_type(self.function.value_types[&array], element)?;
         let (width, signed) = if matches!(plan.operation, X64ArrayOperation::New | X64ArrayOperation::Length) {
             (8u8, false)
         } else {
-            self.element_memory_shape(&element, &rep)?
+            self.element_memory_shape(element, &rep)?
         };
         match plan.operation {
             X64ArrayOperation::New => {

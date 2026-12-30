@@ -186,9 +186,10 @@ pub(crate) struct LaneContext<'a> {
     field_type_layouts: BTreeMap<compiler_types::FieldId, compiler_types::LayoutId>,
     /// 完整类型身份 → 布局身份。
     aggregate_layout_by_type: BTreeMap<TypeId, compiler_types::LayoutId>,
-    /// Closed array element → frozen array layout identity. The layout says
-    /// nothing about construction, access rights, or backing lifetime.
-    array_layout_by_element: BTreeMap<SemanticType, LayoutId>,
+    /// Legacy bridges that have no language array TypeId may look up a
+    /// layout by carrier only when it is unambiguous. Guest operations use
+    /// their exact TypeId instead. Neither lookup grants storage access.
+    array_layout_by_element: BTreeMap<SemanticType, Option<LayoutId>>,
     /// 结构化类型 → 布局身份（含契约归一键、未结算键与文本编码折叠键）。
     aggregate_layout_by_semantic_type: BTreeMap<SemanticType, compiler_types::LayoutId>,
     /// flags 类型布局。
@@ -251,7 +252,16 @@ impl LaneContext<'_> {
 
     /// Look up the frozen layout identity without assuming a storage shape.
     pub(crate) fn array_layout_for_element(&self, element: &SemanticType) -> Option<LayoutId> {
-        self.array_layout_by_element.get(element).copied()
+        self.array_layout_by_element.get(element).copied().flatten()
+    }
+
+    /// Physical layout for an exact dynamic array type. A matching machine
+    /// element carrier is not evidence that another array has this layout.
+    pub(crate) fn array_layout_for_type(&self, ty: TypeId) -> Option<LayoutId> {
+        let CanonicalTypeKind::Array { length: None, .. } = &self.linked().types.get(&ty)?.kind else {
+            return None;
+        };
+        self.aggregate_layout_by_type.get(&ty).copied()
     }
 
     /// canonical 类型投影（指令携带 `TypeId` 的按需解析）。
@@ -595,7 +605,11 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     for (type_id, &layout) in &canonical.linked.aggregate_layout_by_type {
         if let Some(CanonicalTypeKind::Array { element, length: None }) = canonical.linked.types.get(type_id).map(|record| &record.kind) {
             if let Ok(element) = lower_type(canonical, *element) {
-                array_layout_by_element.entry(element).or_insert(layout);
+                array_layout_by_element.entry(element).and_modify(|previous| {
+                    if *previous != Some(layout) {
+                        *previous = None;
+                    }
+                }).or_insert(Some(layout));
             }
         }
     }
@@ -1282,6 +1296,37 @@ mod tests {
         let ctx = build_lane_context(&compiled, &id, &[]).expect("shared setup must not require Win64 private storage fields");
         let carrier = ctx.lower_type(array).expect("array type projection");
         assert_eq!(carrier, SemanticType::Array(Box::new(SemanticType::Integer64 { signed: true })));
+    }
+
+    #[test]
+    fn array_layouts_with_equal_element_carriers_preserve_type_identity() {
+        use crate::compiler::valkyrie_mir::RepresentationPlan;
+
+        let first_element = type_id(0);
+        let second_element = type_id(1);
+        let first_array = type_id(2);
+        let second_array = type_id(3);
+        // Labeled and unlabeled tuples are distinct language types but have
+        // the same element carrier after target projection.
+        let int = type_id(4);
+        let mut program = program_with_types(vec![
+            (first_element, CanonicalTypeKind::Tuple(vec![int])),
+            (second_element, CanonicalTypeKind::LabeledTuple { fields: vec![(compiler_types::Identifier::new("value"), int)] }),
+            (first_array, CanonicalTypeKind::Array { element: first_element, length: None }),
+            (second_array, CanonicalTypeKind::Array { element: second_element, length: None }),
+            (int, CanonicalTypeKind::Primitive(CanonicalPrimitiveType::Integer { bits: 64, signed: true })),
+        ]);
+        let id = compiler_target::Identifier::new("app");
+        program.linked.fragments.insert(id.clone(), CanonicalFragment { id: id.clone(), ..Default::default() });
+        program.linked.aggregate_layout_by_type.extend([(first_array, 0), (second_array, 1)]);
+        let compiled = CompiledValkyrieProgram::new(program, RepresentationPlan::default()).expect("verified language program");
+        let ctx = build_lane_context(&compiled, &id, &[]).expect("frozen array layouts");
+        let carrier = ctx.lower_type(first_element).expect("element carrier");
+        assert_eq!(carrier, ctx.lower_type(second_element).expect("second element carrier"));
+        assert_eq!(ctx.array_layout_for_type(first_array), Some(0));
+        assert_eq!(ctx.array_layout_for_type(second_array), Some(1));
+        assert_eq!(ctx.array_layout_for_type(first_element), None);
+        assert_eq!(ctx.array_layout_for_element(&carrier), None);
     }
 
     fn function_with_signature(
