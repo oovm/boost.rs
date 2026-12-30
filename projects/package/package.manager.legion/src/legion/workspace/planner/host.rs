@@ -34,6 +34,8 @@ pub(crate) struct HostInventory {
     pub(crate) declaration_calls: BTreeMap<DeclarationKey, BTreeSet<ReferencePath>>,
     /// 本次 inventory 的声明索引原稿：调用边按与语义闭包相同的可见性合同解析。
     pub(crate) declaration_entries: Vec<DeclarationIndexEntry>,
+    /// Type providers carry a parsed declaration path, never a textual contract lookup key.
+    pub(crate) type_provider_references: BTreeMap<DeclarationKey, Option<ReferencePath>>,
 }
 
 pub(crate) fn collect_host_inventory(
@@ -80,7 +82,7 @@ pub(crate) fn collect_host_inventory(
             .then(left.line.cmp(&right.line))
     });
     inventory.providers.dedup_by(|left, right| left.key == right.key && left.contract == right.contract);
-    apply_capability_closure(&mut inventory, groups);
+    resolve_inventory(&mut inventory, groups, target, enabled_features)?;
     let compiler_groups = compile_source_snapshot(groups).map_err(|error| PlannerError::CompileFailed { message: error.to_string() })?;
     let mut selected_providers = Vec::new();
     let mut gated_out_providers = Vec::new();
@@ -136,7 +138,9 @@ impl From<PlannerError> for HostDemandError {
 /// - 这是编译期 host binding 的前置上界：`host_callable_instances` 与
 ///   `resolve_host_provider_bindings` 在 HIR 物化后按实例身份重新判定「谁被真调用」，
 ///   本层只负责让 provider 的候选能力与它体内的调用边一致。
-fn apply_capability_closure(inventory: &mut HostInventory, groups: &[PlannedSemanticSourceGroup]) {
+fn resolve_inventory(
+    inventory: &mut HostInventory, groups: &[PlannedSemanticSourceGroup], target: CanonicalTarget, enabled_features: Option<&BTreeSet<String>>,
+) -> PlannerResult<()> {
     let inventory_keys = groups.iter().map(|group| group.dependency_key.as_str()).collect::<BTreeSet<_>>();
     let visibility = groups
         .iter()
@@ -152,6 +156,51 @@ fn apply_capability_closure(inventory: &mut HostInventory, groups: &[PlannedSema
     }
     indexes.link(&visibility);
 
+    let type_contracts = inventory.contracts.iter().filter(|contract| is_type_declaration(&contract.key)).map(|contract| &contract.key).collect::<BTreeSet<_>>();
+    let empty_visible = BTreeSet::new();
+    for provider in &mut inventory.providers {
+        let Some(reference) = inventory.type_provider_references.get(&provider.key) else {
+            continue;
+        };
+        let active = provider_passes_target_axis(provider, target) && provider_passes_gate_axis(provider, enabled_features);
+        let visible = visibility.get(&provider.key.dependency_key).unwrap_or(&empty_visible);
+        let matches = reference.as_ref().map(|path| indexes.resolve(path, &provider.key.namespace, visible)).unwrap_or_default();
+        let mut matches = matches.into_iter().filter(is_type_declaration);
+        let Some(contract) = matches.next() else {
+            if !active {
+                continue;
+            }
+            return Err(PlannerError::UnknownHostProviderContract {
+                provider: provider.symbol.clone(), contract: provider.contract.clone(), source_file: provider.source_file.clone(), line: provider.line,
+            });
+        };
+        if matches.next().is_some() {
+            if !active {
+                continue;
+            }
+            return Err(PlannerError::CompileFailed {
+                message: format!("ambiguous type host contract '{}' for '{}'", provider.contract, provider.symbol),
+            });
+        }
+        if !type_contracts.contains(&contract) || contract == provider.key {
+            if !active {
+                continue;
+            }
+            return Err(PlannerError::UnknownHostProviderContract {
+                provider: provider.symbol.clone(), contract: provider.contract.clone(), source_file: provider.source_file.clone(), line: provider.line,
+            });
+        }
+        if contract.kind != provider.key.kind {
+            if !active {
+                continue;
+            }
+            return Err(PlannerError::CompileFailed {
+                message: format!("type host provider '{}' changes the declaration kind of '{}'", provider.symbol, provider.contract),
+            });
+        }
+        provider.contract_key = Some(contract);
+    }
+
     let mut resolved_callees = BTreeMap::new();
     let resolved = inventory
         .providers
@@ -166,6 +215,12 @@ fn apply_capability_closure(inventory: &mut HostInventory, groups: &[PlannedSema
     for (provider, capabilities) in inventory.providers.iter_mut().zip(resolved) {
         provider.required_capabilities = capabilities.into_iter().collect();
     }
+    Ok(())
+}
+
+fn is_type_declaration(key: &DeclarationKey) -> bool {
+    use language_valkyrie::compiler::semantic::closure::DeclarationKind;
+    matches!(key.kind, DeclarationKind::Class | DeclarationKind::Structure)
 }
 
 /// 从声明本体出发，沿真实 callee 边收集可达声明的能力标签。
@@ -209,14 +264,16 @@ fn select_host_providers(
     enabled_features: Option<&std::collections::BTreeSet<String>>,
 ) -> PlannerResult<(Vec<PlannedHostProvider>, Vec<PlannedHostProviderExclusion>)> {
     let available_capabilities = target_host_capability_space(target);
-    let contracts_by_id: BTreeMap<&str, &PlannedHostContract> = contracts.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut providers_by_contract: BTreeMap<String, Vec<&PlannedHostProvider>> = BTreeMap::new();
+    let mut type_providers_by_contract: BTreeMap<&DeclarationKey, Vec<&PlannedHostProvider>> = BTreeMap::new();
     for provider in providers {
-        let contract_id = normalized_contract_reference(&provider.contract);
-        if !contracts_by_id.contains_key(contract_id.as_str()) {
-            continue;
+        if is_type_declaration(&provider.key) {
+            if let Some(contract) = &provider.contract_key {
+                type_providers_by_contract.entry(contract).or_default().push(provider);
+            }
+        } else {
+            providers_by_contract.entry(normalized_contract_reference(&provider.contract)).or_default().push(provider);
         }
-        providers_by_contract.entry(contract_id).or_default().push(provider);
     }
 
     let mut selected = Vec::new();
@@ -230,8 +287,12 @@ fn select_host_providers(
         // 需求判定属于编译边界的「已解析 callee」事实，不是闭包保守超集：
         // 无候选 provider 的合同在这里只是「不选中」，缺实现的失败由
         // Compiler host binding 阶段按真实调用结构化上报。
-        let Some(candidates) = providers_by_contract.get(&contract.id)
-        else {
+        let candidates = if is_type_declaration(&contract.key) {
+            type_providers_by_contract.get(&contract.key)
+        } else {
+            providers_by_contract.get(&contract.id)
+        };
+        let Some(candidates) = candidates else {
             continue;
         };
 
@@ -288,4 +349,58 @@ fn compare_host_providers(left: &PlannedHostProvider, right: &PlannedHostProvide
 
 pub(crate) fn normalized_contract_reference(reference: &str) -> String {
     reference.split(['.', ':']).map(str::trim).filter(|segment| !segment.is_empty()).collect::<Vec<_>>().join("::")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use language_valkyrie::compiler::hir::ValkyrieCompiler;
+
+    #[test]
+    fn type_contract_demands_select_only_visible_applicable_providers() {
+        let root = std::env::temp_dir().join(format!("legion-type-host-demand-{}", std::process::id()));
+        let mut groups = Vec::new();
+        for (key, dependencies, source) in [
+            ("core", vec![], "namespace common; [host_contract] structure Item {}"),
+            ("unrelated", vec![], "namespace common; [host_contract] structure Item {}"),
+            ("adapter", vec!["core"], r#"namespace target;
+[host_provider(common::Item)] structure Representation { value: i64 }
+[host_provider(common::Item)] [gate(feature = "alternate")] structure Alternate { value: bool }
+"#),
+            ("app", vec!["core", "adapter"], "namespace app; [export] micro keep(item: common::Item) -> i64 { return 42 }"),
+        ] {
+            let directory = root.join(key);
+            fs::create_dir_all(&directory).unwrap();
+            let path = directory.join(if key == "adapter" { "provider.v" } else { "source.v" });
+            fs::write(&path, source).unwrap();
+            groups.push(PlannedSemanticSourceGroup {
+                dependency_key: key.into(), name: key.into(), manifest_dir: directory,
+                source_files: vec![path], direct_dependencies: dependencies.into_iter().map(str::to_string).collect(), is_entry: key == "app",
+            });
+        }
+
+        let target = CanonicalTarget::browser();
+        let empty = BTreeSet::new();
+        let inventory = collect_host_inventory(&groups, target, target.arch.as_str(), Some(&empty)).unwrap();
+        let [selected] = inventory.selected_providers.as_slice() else { panic!("{:?}", inventory.selected_providers) };
+        assert_eq!(selected.key.name, "Representation");
+        assert_eq!(selected.key.source_path, "provider.v");
+        assert_eq!(selected.contract_key.as_ref().unwrap().dependency_key, "core");
+        let selected = super::super::compiler_host_provider_bindings(&inventory.selected_providers).unwrap();
+        let snapshot = compile_source_snapshot(&groups).unwrap();
+        let closure = language_valkyrie::compiler::semantic::closure::source_group_closure_with_host_bindings(&snapshot, &selected, target.arch.as_str()).unwrap();
+        assert!(closure.demanded_declarations.contains(&selected[0].provider));
+        assert!(!closure.demanded_declarations.iter().any(|key| key.name == "Alternate" || key.dependency_key == "unrelated"));
+        let compiler = ValkyrieCompiler::default();
+        let program = compiler.compile_source_groups_to_program_with_host_bindings(&snapshot, &selected, &[], target.arch.as_str()).unwrap();
+        assert_eq!(program.mir_program().linked.host_provider_type_aliases.len(), 1);
+        let mut wrong_file = selected;
+        wrong_file[0].contract.source_path = "unrelated.v".into();
+        let error = compiler.compile_source_groups_to_program_with_host_bindings(&snapshot, &wrong_file, &[], target.arch.as_str()).unwrap_err();
+        assert!(error.to_string().contains("contract does not resolve to one frozen declaration"), "{error}");
+        assert!(matches!(
+            collect_host_inventory(&groups, target, target.arch.as_str(), Some(&BTreeSet::from(["alternate".into()]))),
+            Err(PlannerError::ConflictingHostProviders { .. })
+        ));
+    }
 }

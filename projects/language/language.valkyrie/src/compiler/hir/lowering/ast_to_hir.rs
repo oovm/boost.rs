@@ -5,6 +5,7 @@ use crate::compiler::{
     },
     mir::{SINGLETON_CONSTRUCTOR_NAME, SINGLETON_FINALIZER_NAME},
     semantic::operator_members,
+    semantic::closure::{DeclarationKey, DeclarationKind},
     syntax::surface::{
         self as frontend,
         ast::{
@@ -640,6 +641,15 @@ impl AstToHir {
             None => (None, None),
         };
         Ok(HirStruct {
+            source_declaration: self.dependency_key.as_ref().zip(self.source_path.as_ref()).map(|(dependency_key, source_path)| DeclarationKey {
+                dependency_key: dependency_key.to_string(),
+                source_path: source_path.to_string(),
+                namespace: namespace_names,
+                kind: if is_value_type { DeclarationKind::Structure } else { DeclarationKind::Class },
+                owner: None,
+                name: name.as_str().to_string(),
+                member_selector: None,
+            }),
             synthetic_slot: None,
             constructor_declaration: None,
             constructor_instance: None,

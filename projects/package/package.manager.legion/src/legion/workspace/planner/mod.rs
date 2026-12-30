@@ -20,7 +20,7 @@ pub use types::*;
 /// 把已选定的 host provider 集合序列化为稳定 SHA-256 digest，纳入构建缓存身份。
 ///
 /// 输入 providers 应已按 `contract + symbol + source_file + line` 排序
-/// （`select_host_providers` 已保证这一点）。digest 仅使用 contract、symbol、
+/// （`select_host_providers` 已保证这一点）。digest 使用声明身份和 contract、symbol、
 /// required_capabilities、when/gate attributes、foreign_bindings 等稳定字段，
 /// **不**依赖源码 checkout 位置的绝对路径，因此跨机器同构构建会得到相同结果。
 ///
@@ -36,6 +36,10 @@ pub fn provider_set_digest(providers: &[PlannedHostProvider]) -> String {
     // 避免字符串拼接带来的歧义。
     let mut parts: Vec<String> = Vec::new();
     for p in providers {
+        if let Some(contract) = &p.contract_key {
+            parts.push(format!("CK:{}", contract.encoded()));
+        }
+        parts.push(format!("PK:{}", p.key.encoded()));
         // contract（源码书写形式）
         parts.push(format!("C:{}", p.contract));
         // symbol（声明限定名）

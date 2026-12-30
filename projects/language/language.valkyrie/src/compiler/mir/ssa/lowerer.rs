@@ -28,7 +28,7 @@ impl MirLowerer {
     /// [`Self::lower_module_semantic_with_host`]。
     pub fn lower_module_semantic(module: &HirModule) -> MirModule {
         let dispatch = generic_call_instantiation::collect_dispatch_entries(&[module]);
-        Self::lower_module_semantic_with_host(module, None, true, &dispatch, None, None)
+        Self::lower_module_semantic_with_host(module, None, true, &dispatch, None, None, &BTreeMap::new())
     }
 
     /// 跨包闭包入口：携带程序级 host runtime 身份，供外部调用合同合并使用。
@@ -43,13 +43,17 @@ impl MirLowerer {
         dispatch: &[generic_call_instantiation::MirDispatchEntry],
         gate: Option<&crate::compiler::hir::HirMaterializationGate>,
         declaration_layouts: Option<&super::AggregateLayoutPlan>,
+        selected_host_types: &BTreeMap<compiler_types::ItemId, compiler_types::ItemId>,
     ) -> MirModule {
         let singleton_accessor_instances = crate::compiler::mir::singleton_accessor_instance_map(module);
         let mut diagnostics = Vec::new();
         let mut aggregate_layouts = declaration_layouts.cloned().unwrap_or_else(|| {
             value_semantics::compute_aggregate_layout_plan(module, &mut diagnostics)
         });
-        let structs = collect_field_declarations(module, &mut diagnostics);
+        let mut structs = collect_field_declarations(module, &mut diagnostics);
+        for structure in &mut structs {
+            structure.host_provider_contract = structure.declaration.and_then(|declaration| selected_host_types.get(&declaration).copied());
+        }
         let nominal_offset = u32::try_from(structs.len()).expect("aggregate nominal identity overflow");
         let (sum_types, flags_types) = crate::compiler::hir::lowering::compute_nominal_declarations(module, nominal_offset, &mut diagnostics);
         value_semantics::ensure_unite_layouts_for_sums(&mut aggregate_layouts, &sum_types);

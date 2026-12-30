@@ -277,22 +277,10 @@ impl LaneContext<'_> {
     /// `AggregateCopy` 中丢掉 `NativeFileHandle.pointer` 字段）。
     pub(crate) fn layout_for_type(&self, ty: TypeId) -> Option<LayoutId> {
         let linked = &self.canonical.linked;
-        let mut current = ty;
-        let mut representation = None;
-        for _ in 0..=linked.host_provider_type_aliases.len() {
-            let Some(provider) = linked
-                .host_provider_type_aliases
-                .iter()
-                .find_map(|(provider, contract)| (*contract == current).then_some(*provider))
-            else {
-                break;
-            };
-            representation = Some(provider);
-            current = provider;
-        }
-        representation
-            .and_then(|provider| linked.aggregate_layout_by_type.get(&provider).copied())
-            .or_else(|| linked.aggregate_layout_by_type.get(&ty).copied())
+        let representation = linked.host_provider_type_aliases.iter()
+            .find_map(|(provider, contract)| (*contract == ty).then_some(*provider))
+            .unwrap_or(ty);
+        linked.aggregate_layout_by_type.get(&representation).copied()
     }
 }
 

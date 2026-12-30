@@ -19,6 +19,65 @@ use crate::compiler::{
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
 use super::link::register_linked_callable_symbol;
 
+/// Resolve already selected type bindings to the same declaration identities used by MIR.
+pub(crate) fn resolve_host_type_bindings(
+    hirs: &[&HirModule], bindings: &[CompilerHostProviderBinding],
+) -> Result<BTreeMap<ItemId, ItemId>, ParseError> {
+    fn collect<'a>(module: &'a HirModule, types: &mut BTreeMap<&'a DeclarationKey, Vec<&'a crate::compiler::types::hir::HirStruct>>) {
+        for structure in &module.structs {
+            if let Some(key) = &structure.source_declaration {
+                types.entry(key).or_default().push(structure);
+            }
+        }
+        for submodule in &module.submodules {
+            collect(submodule, types);
+        }
+    }
+    let is_type = |key: &DeclarationKey| matches!(key.kind, DeclarationKind::Class | DeclarationKind::Structure);
+    let mut bindings = bindings.iter().filter(|binding| is_type(&binding.contract) || is_type(&binding.provider)).peekable();
+    if bindings.peek().is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let mut types = BTreeMap::new();
+    for module in hirs {
+        collect(module, &mut types);
+    }
+    let mut selected = BTreeMap::new();
+    let mut selected_contracts = BTreeSet::new();
+    for binding in bindings {
+        let reject = |reason: &str| ParseError::Invalid {
+            message: format!("type host binding {} -> {}: {reason}", binding.contract.encoded(), binding.provider.encoded()), span: None,
+        };
+        if !is_type(&binding.contract) || binding.contract.kind != binding.provider.kind {
+            return Err(reject("incompatible declaration kinds"));
+        }
+        let Some([contract]) = types.get(&binding.contract).map(Vec::as_slice) else {
+            return Err(reject("contract does not resolve to one frozen declaration"));
+        };
+        let Some([provider]) = types.get(&binding.provider).map(Vec::as_slice) else {
+            return Err(reject("provider does not resolve to one frozen declaration"));
+        };
+        let has_role = |structure: &crate::compiler::types::hir::HirStruct, role: &str| {
+            structure.annotations.iter().any(|attribute| attribute.name.parts().first().is_some_and(|name| name.as_str() == role))
+        };
+        if !has_role(contract, "host_contract") || !has_role(provider, "host_provider") || has_role(provider, "host_contract") {
+            return Err(reject("missing or conflicting declaration roles"));
+        }
+        if !contract.is_value_type || !provider.is_value_type || !contract.generics.is_empty() || !provider.generics.is_empty() {
+            return Err(reject("closed layout and lifetime evidence for this representation is not implemented"));
+        }
+        if has_role(provider, "opaque") {
+            return Err(reject("provider has no concrete representation"));
+        }
+        let Some(contract) = contract.constructor_declaration else { return Err(reject("missing contract identity")); };
+        let Some(provider) = provider.constructor_declaration else { return Err(reject("missing provider identity")); };
+        if !selected_contracts.insert(contract) || selected.insert(provider, contract).is_some() {
+            return Err(reject("multiple selected representation bindings"));
+        }
+    }
+    Ok(selected)
+}
+
 /// 从依赖 MIR 中移除未选 `[host_provider]` 的外部导入合同（同文件多 provider 时仍只链入选中项）。
 #[doc(hidden)]
 pub fn prune_unselected_host_provider_external_calls(

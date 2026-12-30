@@ -315,3 +315,58 @@ using core.{Payload};
     assert!(!rejected.ok);
     assert!(rejected.error.as_deref().is_some_and(|message| message.contains("no host provider is bound")), "{:?}", rejected.error);
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn type_provider_controls_native_value_representation() {
+    let root = std::env::temp_dir().join(format!("legion-type-host-native-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let contracts = r#"namespace core;
+[host_contract] structure Payload { fallback: i64 }
+[host_contract] micro make(value: i64) -> Payload
+[host_contract] micro observe(value: Payload) -> i64
+"#;
+    let providers = r#"namespace adapter;
+[host_provider(core::Payload)] structure Representation { first: i64, second: i64 }
+[host_provider(core::make)] micro make(value: i64) -> Representation {
+    return Representation { first: 17, second: value }
+}
+[host_provider(core::observe)] micro observe(value: Representation) -> i64 { return value.second }
+"#;
+    let app = r#"namespace app;
+using core.{Payload};
+[export] micro run(value: i64) -> i64 {
+    let original: Payload = core::make(value)
+    let copy: Payload = original
+    return core::observe(copy)
+}
+"#;
+    for (name, dependencies, source) in [
+        ("core", "{}", contracts),
+        ("adapter", r#"{ "core": "workspace" }"#, providers),
+        ("app", r#"{ "core": "workspace", "adapter": "workspace" }"#, app),
+    ] {
+        let directory = root.join(name);
+        fs::create_dir_all(directory.join("source")).unwrap();
+        fs::write(directory.join("source/main.v"), source).unwrap();
+        fs::write(directory.join("legion.von"), format!(
+            r#"{{ name: "{name}", version: "workspace", artifact: "library", dependencies: {dependencies}, build: [{{ target: "x86_64-pc-windows-msvc" }}] }}"#,
+        )).unwrap();
+    }
+    let build = |directory| build_project(&BuildOptions {
+        project_dir: root.join("app"), target: Some("node".into()), output_dir: Some(root.join(directory)),
+    });
+    let outcome = build("selected");
+    assert!(outcome.ok, "build failed: {:?}", outcome.error);
+    let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+    let runtime = Command::new("node").args([
+        "-e", "const assert=require('node:assert/strict'); const addon=require(process.argv[1]); for(const value of [48n,-11n]) assert.equal(addon.run(value),value)",
+        artifact.as_str(),
+    ]).output().expect("run Node");
+    assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
+
+    fs::write(root.join("app/source/main.v"), app.replace("return core::observe(copy)", "return copy.fallback")).unwrap();
+    let rejected = build("fallback-access");
+    assert!(!rejected.ok && rejected.artifacts.is_empty(), "fallback access published an artifact");
+}

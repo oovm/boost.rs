@@ -138,6 +138,9 @@ fn to_snake_case(name: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HirStruct {
+    /// File-scoped identity of a named source declaration; absent for synthetic aggregates.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub source_declaration: Option<compiler_types::compiler_input::DeclarationKey>,
     /// Compiler 分配的构造器声明身份。
     #[cfg_attr(feature = "serde", serde(default))]
     pub constructor_declaration: Option<compiler_types::ItemId>,

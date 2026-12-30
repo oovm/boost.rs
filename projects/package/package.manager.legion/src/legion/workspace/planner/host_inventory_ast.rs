@@ -11,7 +11,7 @@ use language_valkyrie::compiler::{
     },
     syntax::surface::{
         ValkyrieRoot,
-        ast::{Block, ImplyDeclaration, MethodDeclaration, MicroDeclaration, StatementNode},
+        ast::{Attribute, Block, ImplyDeclaration, MethodDeclaration, MicroDeclaration, StatementNode, TermExpression},
         namespace_is_declaration_only, namespace_items,
     },
 };
@@ -67,6 +67,8 @@ fn collect_host_from_items(
                 }
             }
             StatementNode::Class(class) => {
+                register_type_hosts(dependency_key, source_path, source_file, source, &current_namespace, &class.name.name,
+                    DeclarationKind::Class, &class.annotations, &class.span, inventory);
                 collect_type_members(
                     dependency_key,
                     source_path,
@@ -80,6 +82,8 @@ fn collect_host_from_items(
                 );
             }
             StatementNode::Structure(structure) => {
+                register_type_hosts(dependency_key, source_path, source_file, source, &current_namespace, &structure.name.name,
+                    DeclarationKind::Structure, &structure.annotations, &structure.span, inventory);
                 collect_type_members(
                     dependency_key,
                     source_path,
@@ -134,6 +138,49 @@ fn collect_host_from_items(
             }
             _ => {}
         }
+    }
+}
+
+fn register_type_hosts(
+    dependency_key: &str,
+    source_path: &str,
+    source_file: &Path,
+    source: &str,
+    namespace: &[String],
+    name: &str,
+    kind: DeclarationKind,
+    annotations: &[Attribute],
+    span: &data_text_core::Range<usize>,
+    inventory: &mut HostInventory,
+) {
+    let contract = has_host_contract_attribute(annotations);
+    let mut providers = annotations.iter().filter(|attribute| attribute.name.name == "host_provider");
+    let provider = providers.next();
+    if !contract && provider.is_none() {
+        return;
+    }
+    let key = declaration_key(dependency_key, source_path, namespace, None, kind, name, None);
+    let qualified = qualified_declaration_name(namespace, None, name);
+    let line = line_number(source, span);
+    if contract {
+        inventory.contracts.push(PlannedHostContract {
+            id: qualified.clone(),
+            key: key.clone(),
+            source_file: source_file.to_path_buf(),
+            line,
+            has_local_fallback_body: !annotations.iter().any(|item| item.name.name == "opaque"),
+        });
+    }
+    if let Some(attribute) = provider {
+        let path = match attribute.args.as_slice() {
+            [argument] if !contract && providers.next().is_none() && argument.key.is_none() => match &argument.value {
+                TermExpression::NamePath(path) => Some(name_path_segments(path)),
+                _ => None,
+            },
+            _ => None,
+        };
+        inventory.type_provider_references.insert(key.clone(), path.clone());
+        push_provider(path.map(|path| path.join("::")).unwrap_or_default(), &qualified, &key, source_file, annotations, line, inventory);
     }
 }
 
@@ -301,31 +348,38 @@ fn register_providers_for_declaration(
     line: usize,
     inventory: &mut HostInventory,
 ) {
-    let foreign_binding_nodes = foreign_bindings_from_attributes(annotations);
-    let foreign_bindings: Vec<String> = foreign_binding_nodes.iter().map(|binding| binding.display()).collect();
-    let when_attributes = when_attributes_from_items(annotations);
-    let gate_attributes = gate_attributes_from_items(annotations);
-    let required_capabilities = required_capabilities_from_foreign_bindings(&foreign_binding_nodes);
-
     for contract in host_provider_contract_targets(annotations, source) {
         let contract = if contract.contains('.') || contract.contains(':') || namespace.is_empty() {
             contract
         } else {
             format!("{}::{}", namespace.join("::"), contract)
         };
-        inventory.providers.push(PlannedHostProvider {
-            contract,
-            contract_key: None,
-            symbol: qualified_symbol.to_string(),
-            key: key.clone(),
-            source_file: source_file.to_path_buf(),
-            line,
-            required_capabilities: required_capabilities.clone(),
-            foreign_bindings: foreign_bindings.clone(),
-            when_attributes: when_attributes.clone(),
-            gate_attributes: gate_attributes.clone(),
-        });
+        push_provider(contract, qualified_symbol, key, source_file, annotations, line, inventory);
     }
+}
+
+fn push_provider(
+    contract: String,
+    qualified_symbol: &str,
+    key: &DeclarationKey,
+    source_file: &Path,
+    annotations: &[Attribute],
+    line: usize,
+    inventory: &mut HostInventory,
+) {
+    let foreign_bindings = foreign_bindings_from_attributes(annotations);
+    inventory.providers.push(PlannedHostProvider {
+        contract,
+        contract_key: None,
+        symbol: qualified_symbol.to_string(),
+        key: key.clone(),
+        source_file: source_file.to_path_buf(),
+        line,
+        required_capabilities: required_capabilities_from_foreign_bindings(&foreign_bindings),
+        foreign_bindings: foreign_bindings.iter().map(|binding| binding.display()).collect(),
+        when_attributes: when_attributes_from_items(annotations),
+        gate_attributes: gate_attributes_from_items(annotations),
+    });
 }
 
 /// 记录声明的能力来源与真实调用边，供装配层在完整 inventory 上做传递闭包。

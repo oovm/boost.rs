@@ -192,6 +192,7 @@ fn collect_module_enums<'a>(module: &'a HirModule, output: &mut Vec<(Vec<Identif
 /// 直接取偏移。零字段变体没有 payload 记录。
 fn variant_record_as_struct(namespace: &[Identifier], hir_enum: &HirEnum, variant: &HirVariant) -> HirStruct {
     HirStruct {
+        source_declaration: None,
         synthetic_slot: None,
         constructor_declaration: variant.declaration,
         constructor_instance: None,

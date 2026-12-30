@@ -18,6 +18,7 @@ impl ValkyrieMir {
     pub fn validate(&self, linked: &LinkedSemanticProgram) -> Result<(), ValkyrieMirError> {
         validate_linked_types(linked)?;
         let nominal_types = linked.nominal_instances.values().map(|record| record.ty).collect();
+        let replaced_declarations: std::collections::BTreeSet<_> = linked.host_provider_type_aliases.values().copied().collect();
         let mut export_names = std::collections::BTreeSet::new();
         for (function, export) in &linked.exports {
             if !linked.item_instances.contains_key(function) || !self.functions.contains_key(function) {
@@ -528,6 +529,9 @@ impl ValkyrieMir {
                             else {
                                 return Err(ValkyrieMirError::UnknownNominal { function: *key, nominal: *nominal });
                             };
+                            if replaced_declarations.contains(&nominal_record.declaration) {
+                                return Err(ValkyrieMirError::OperationResultTypeMismatch { function: *key, instruction: instruction.id });
+                            }
                             let mut seen = std::collections::BTreeSet::new();
                             for (field, value) in fields {
                                 if !seen.insert(*field) {
@@ -580,7 +584,9 @@ impl ValkyrieMir {
                             else {
                                 return Err(ValkyrieMirError::UnknownNominal { function: *key, nominal: record.owner });
                             };
-                            if !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty) {
+                            if replaced_declarations.contains(&owner.declaration)
+                                || !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty)
+                            {
                                 return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, field: *field, nominal: record.owner });
                             }
                             let field_result_matches = instruction
@@ -613,7 +619,9 @@ impl ValkyrieMir {
                             else {
                                 return Err(ValkyrieMirError::UnknownNominal { function: *key, nominal: record.owner });
                             };
-                            if !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty) {
+                            if replaced_declarations.contains(&owner.declaration)
+                                || !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty)
+                            {
                                 return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, field: *field, nominal: record.owner });
                             }
                             if !function.value_types.get(value).is_some_and(|actual| matches_declared_type(&linked, *actual, record.ty)) {

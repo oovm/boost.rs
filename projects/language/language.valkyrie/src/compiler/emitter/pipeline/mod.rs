@@ -37,6 +37,7 @@ pub use backend_bundle::{
 };
 pub use canonical::{canonical_program_from_semantic_mir, text_carrier_encoding};
 pub use context::{CompilerBuildContext, CompilerGatedOutHostProvider, CompilerHostProviderBinding, CompilerNativeGuestBindings};
+pub(crate) use host_bindings::resolve_host_type_bindings;
 pub use diagnostics::{diagnostic, fail_stage};
 pub use driver::compile_linked_semantic_mir;
 pub use envelope_checks::{check_function_envelopes, check_instruction_envelope, expected_result_count};

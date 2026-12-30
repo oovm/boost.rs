@@ -324,6 +324,7 @@ impl ValkyrieCompiler {
         let final_index = entry_indices.last().copied().unwrap_or(hir_groups.len() - 1);
         let final_hir = hir_groups.remove(final_index);
         let all_hirs = std::iter::once(&final_hir).chain(hir_groups.iter()).collect::<Vec<_>>();
+        let selected_host_types = crate::compiler::emitter::pipeline::resolve_host_type_bindings(&all_hirs, host_bindings)?;
         let mut layout_diagnostics = Vec::new();
         let declaration_layouts = crate::compiler::mir::ssa::compute_program_declaration_layouts(&all_hirs, &mut layout_diagnostics);
         let host_runtime = crate::compiler::mir::ssa::contracts::allocate_program_host_runtime(&all_hirs);
@@ -332,12 +333,12 @@ impl ValkyrieCompiler {
             .iter()
             .map(|hir| {
                 crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(
-                    hir, Some(&host_runtime), false, &dispatch, Some(&gate), Some(&declaration_layouts),
+                    hir, Some(&host_runtime), false, &dispatch, Some(&gate), Some(&declaration_layouts), &selected_host_types,
                 )
             })
             .collect::<Vec<_>>();
         let mut final_mir = crate::compiler::mir::MirLowerer::lower_module_semantic_with_host(
-            &final_hir, Some(&host_runtime), true, &dispatch, Some(&gate), Some(&declaration_layouts),
+            &final_hir, Some(&host_runtime), true, &dispatch, Some(&gate), Some(&declaration_layouts), &selected_host_types,
         );
         final_mir.diagnostics.append(&mut layout_diagnostics);
         final_mir.link_sources = groups

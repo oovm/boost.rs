@@ -469,6 +469,7 @@ fn same_struct_contract(left: &MirStruct, right: &MirStruct) -> bool {
         && left.declaration == right.declaration
         && left.generics == right.generics
         && left.is_value_type == right.is_value_type
+        && left.host_provider_contract == right.host_provider_contract
         && left.fields.iter().map(|field| (&field.name, &field.ty)).eq(right.fields.iter().map(|field| (&field.name, &field.ty)))
 }
 
