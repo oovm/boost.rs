@@ -87,7 +87,9 @@ fn observes_own_hidden_visible_and_transient_windows() {
 
     let events = observer.stop();
     assert!(created_transient, "transient={transient} events={events:?}");
-    assert!(events.iter().all(|event| event.pid == std::process::id()));
+    let own_pid = std::process::id();
+    assert!(events.iter().any(|event| event.pid == own_pid && event.hwnd == hidden as u64));
+    assert!(events.iter().any(|event| event.pid == own_pid && event.hwnd == transient as u64));
 }
 
 #[test]

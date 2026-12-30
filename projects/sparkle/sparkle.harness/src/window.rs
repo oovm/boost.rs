@@ -53,7 +53,7 @@ struct ObserverInner {
 impl WindowObserver {
     /// 开始观察 `root_pid` 及其全部后代进程的窗口事件。
     pub fn start(root_pid: u32) -> Result<Self, HarnessError> {
-        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<WindowEvent>::new()));
         #[cfg(not(windows))]
         {
             let _ = root_pid;
