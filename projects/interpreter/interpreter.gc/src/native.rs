@@ -243,6 +243,24 @@ impl NativeHeap {
         Ok(())
     }
 
+    /// Replaces the current frame's roots at a safepoint. Unused slots are
+    /// cleared. Rejected input leaves the previous snapshot intact.
+    pub fn replace_roots(&mut self, frame: NativeRootFrame, addresses: &[usize]) -> Result<(), NativeHeapError> {
+        let start = self.active_frame_start(frame)?;
+        if addresses.len() > self.root_slots.len() - start {
+            return Err(NativeHeapError::InvalidRootSlot);
+        }
+        for &address in addresses {
+            if address != 0 && !self.by_address.contains_key(&address) {
+                return Err(NativeHeapError::UnknownReference(address));
+            }
+        }
+        let (roots, unused) = self.root_slots[start..].split_at_mut(addresses.len());
+        roots.copy_from_slice(addresses);
+        unused.fill(0);
+        Ok(())
+    }
+
     /// Pops the current frame. Emitters must call this on every exit path.
     pub fn leave_root_frame(&mut self, frame: NativeRootFrame) -> Result<(), NativeHeapError> {
         let start = self.active_frame_start(frame)?;

@@ -132,6 +132,9 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
+        make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
+        make_thunk("pop_frame", "nyar_gc_v0_pop_frame", 1),
+        make_thunk("replace_roots", "nyar_gc_v0_replace_roots", 3),
         make_thunk("hold_root", "nyar_gc_v0_hold_host_root", 3),
         make_thunk("resolve_root", "nyar_gc_v0_resolve_host_root", 3),
         make_thunk("release_root", "nyar_gc_v0_release_host_root", 2),
@@ -156,6 +159,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"allocate"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
+        let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
+        let pop_frame: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"pop_frame"));
+        let replace_roots: unsafe extern "system" fn(*mut c_void, *const usize, usize) -> u32 =
+            std::mem::transmute(symbol(&module, c"replace_roots"));
         type RootToken = [usize; 2];
         let hold_root: unsafe extern "system" fn(*mut c_void, *mut u8, *mut RootToken) -> u32 =
             std::mem::transmute(symbol(&module, c"hold_root"));
@@ -200,6 +207,43 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(resolve_root(heap, &token, &mut borrowed), 3);
         assert!(borrowed.is_null());
         assert_eq!(release_root(heap, &token), 3);
+
+        // A shorter snapshot must drop roots from the previous safepoint,
+        // while leaving roots on a suspended caller's frame untouched.
+        let (mut caller, mut keep, mut scratch) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let scalar = Region { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        assert_eq!(push_frame(heap, 1), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut caller), 0);
+        assert_eq!(replace_roots(heap, [caller.addr()].as_ptr(), 1), 0);
+        assert_eq!(push_frame(heap, 2), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut keep), 0);
+        keep.cast::<usize>().write(23);
+        for round in 1..=32 {
+            assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut scratch), 0);
+            assert_eq!(replace_roots(heap, [keep.addr(), scratch.addr()].as_ptr(), 2), 0);
+            assert_eq!(replace_roots(heap, [0, scratch.addr() + 1].as_ptr(), 2), 4);
+            assert_eq!(collect(heap, &mut count), 0);
+            assert_eq!(count, 0, "failed publication must preserve the previous snapshot");
+            assert_eq!(replace_roots(heap, [keep.addr()].as_ptr(), 1), 0);
+            assert_eq!(collect(heap, &mut count), 0);
+            assert_eq!(count, 1);
+            assert_eq!(stats(heap, &mut accounting), 0);
+            assert_eq!(accounting.live_objects, 2);
+            assert_eq!(accounting.live_requested_bytes, 2 * word);
+            assert_eq!(accounting.reclaimed_objects, round + 1);
+            assert_eq!(keep.cast::<usize>().read(), 23);
+        }
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 1);
+        assert_eq!(replace_roots(heap, ptr::null(), 0), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 1);
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(replace_roots(heap, ptr::null(), 0), 3);
+        assert_eq!(stats(heap, &mut accounting), 0);
+        assert_eq!(accounting.live_objects, 0);
+        assert_eq!(accounting.acquired_bytes, accounting.reclaimed_bytes);
         destroy(foreign);
         destroy(heap);
     }

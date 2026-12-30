@@ -111,6 +111,30 @@ pub unsafe extern "C" fn nyar_gc_v0_set_root(heap: *mut Heap, slot: usize, base:
     heap.0.publish_root(frame, slot, base.addr()).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Replaces the current frame's entire root snapshot. Each word is a live
+/// object base in this heap or zero. Omitted slots are cleared on success.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible for this call.
+/// For nonzero count, addresses must point to count readable, aligned words
+/// disjoint from the heap. The caller must own the active frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_replace_roots(heap: *mut Heap, addresses: *const usize, count: usize) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() })
+    else {
+        return Status::InvalidArgument;
+    };
+    let Some(frame) = heap.0.current_root_frame()
+    else {
+        return Status::InvalidRoot;
+    };
+    if count != 0 && (addresses.is_null() || !addresses.is_aligned() || count > isize::MAX as usize / size_of::<usize>()) {
+        return Status::InvalidArgument;
+    }
+    let addresses = if count == 0 { &[] } else { unsafe { slice::from_raw_parts(addresses, count) } };
+    heap.0.replace_roots(frame, addresses).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// # Safety
 /// A non-null heap must be live and exclusively accessible. The caller must own
 /// the current frame and pop it exactly once, including on error paths.
