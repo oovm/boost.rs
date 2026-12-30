@@ -90,9 +90,9 @@ impl TextureCache {
     /// [`TextureCounters::uploaded`]; a hit increments
     /// [`TextureCounters::readbacks`] only.
     pub fn obtain(&mut self, key: &TextureKey, bytes: &[u8], limits: DecodeLimits) -> Result<&ResidentTexture, DecodeError> {
-        if let Some(resident) = self.entries.get(key) {
+        if self.entries.contains_key(key) {
             self.counters.readbacks += 1;
-            return Ok(resident);
+            return Ok(self.entries.get(key).expect("checked resident"));
         }
         let image = decode(bytes, limits)?;
         self.counters.decoded += 1;
