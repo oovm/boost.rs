@@ -448,6 +448,33 @@ pub unsafe extern "C" fn nyar_gc_v0_retain_trace_window(
     heap.0.retain_trace_window(holder.addr(), source.addr(), start, end).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Seals fresh backing bytes and grants the backing holder read-only access
+/// to exactly the specified half-open range. Does not collect.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The caller must own the
+/// backing exclusively, have initialized the visible range, and stop all
+/// writes to the backing bytes after successful publication.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_seal_byte_window(heap: *mut Heap, backing: *const u8, start: usize, end: usize) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.seal_byte_window(backing.addr(), start..end).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Grants an unpublished holder read-only access to a subrange of a sealed
+/// byte window. An ordinary trace edge cannot grant byte access. Does not collect.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The caller must own the
+/// destination representation and keep both operands live during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_retain_byte_window(
+    heap: *mut Heap, holder: *const u8, source: *const u8, start: usize, end: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.retain_byte_window(holder.addr(), source.addr(), start, end).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Returns the receiver's published byte length without collecting or borrowing a pointer.
 ///
 /// # Safety

@@ -1492,9 +1492,13 @@ pub(super) fn node_method_wrapper_with_runtime(
                 instructions.extend([
                     Lir::LoadSlot(count_written), Lir::LoadSlotToRcx(length), Lir::Eq, Lir::JumpIfZero(allocation_failure_label),
                 ]);
-                // Use the rooted allocation as its own window holder until
-                // the returned object takes over. No guest fields are involved.
-                instructions.extend(super::publish_trace_window_win64(runtime, heap_slot, base, base, ZERO_SLOT, length));
+                // N-API has finished writing. Seal the visible bytes before
+                // handing the rooted read-only window to guest code.
+                instructions.extend([
+                    Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: base, index: 1 },
+                    Lir::LoadSlotToArg { slot: ZERO_SLOT, index: 2 }, Lir::LoadSlotToArg { slot: length, index: 3 },
+                    runtime.call("nyar_gc_v0_seal_byte_window"), Lir::ZeroExtend32,
+                ]);
                 node_checked_status(&mut instructions, allocation_failure_label, label + 6);
                 instructions.extend([
                     Lir::LoadSlotToArg { slot: context_slot, index: 0 }, Lir::LoadSlotToArg { slot: base, index: 1 },

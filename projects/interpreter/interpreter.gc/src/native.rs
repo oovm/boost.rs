@@ -137,11 +137,13 @@ struct Allocation {
 enum ElementTrace {
     Prefix(usize),
     Windows,
+    ReadOnlyBytes,
 }
 
 struct TraceWindow {
     storage: usize,
     elements: Range<usize>,
+    read_only_bytes: bool,
 }
 
 impl Allocation {
@@ -533,7 +535,15 @@ impl NativeHeap {
         {
             return Err(NativeHeapError::InvalidElementExtent);
         }
-        self.windows.insert(holder, TraceWindow { storage, elements });
+        self.replace_window(holder, TraceWindow { storage, elements, read_only_bytes: false })?;
+        Ok(())
+    }
+
+    fn replace_window(&mut self, holder: usize, window: TraceWindow) -> Result<(), NativeHeapError> {
+        if self.windows.get(&holder).is_some_and(|edge| edge.read_only_bytes) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.windows.insert(holder, window);
         Ok(())
     }
 
@@ -541,6 +551,9 @@ impl NativeHeap {
     /// A caller with other live holders must leave their edges unchanged.
     pub fn clear_trace_window(&mut self, holder: usize) -> Result<(), NativeHeapError> {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        if self.windows.get(&slot).is_some_and(|edge| edge.read_only_bytes) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
         self.windows.remove(&slot);
         Ok(())
     }
@@ -549,27 +562,54 @@ impl NativeHeap {
     /// No access beyond that range is inferred from the backing capacity.
     /// This changes tracing only; the caller still owns the access permissions.
     pub fn retain_trace_window(&mut self, holder: usize, source: usize, start: usize, end: usize) -> Result<(), NativeHeapError> {
+        self.retain_window(holder, source, start..end, false)
+    }
+
+    /// Freezes fresh byte storage, granting its own holder a read-only view of
+    /// exactly the initialized range. The publisher must relinquish all writes
+    /// to the backing bytes. Further holders can only retain a subrange.
+    pub fn seal_byte_window(&mut self, backing: usize, elements: Range<usize>) -> Result<(), NativeHeapError> {
+        let storage = *self.by_address.get(&backing).ok_or(NativeHeapError::UnknownReference(backing))?;
+        let object = self.objects[storage].as_mut().expect("mapped native slot must be live");
+        if !matches!(object.element_trace, ElementTrace::Windows) || self.windows.contains_key(&storage)
+            || elements.start > elements.end
+            || !object.elements.as_ref().is_some_and(|(element, count)| {
+                element.bytes == 1 && !element.has_references() && elements.end <= *count
+            })
+        {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.windows.insert(storage, TraceWindow { storage, elements, read_only_bytes: true });
+        object.element_trace = ElementTrace::ReadOnlyBytes;
+        Ok(())
+    }
+
+    /// Transfers a read-only byte grant for a subrange to an unsealed holder.
+    /// A trace edge, including one to frozen bytes, cannot issue such a grant.
+    pub fn retain_byte_window(&mut self, holder: usize, source: usize, start: usize, end: usize) -> Result<(), NativeHeapError> {
+        self.retain_window(holder, source, start..end, true)
+    }
+
+    fn retain_window(&mut self, holder: usize, source: usize, range: Range<usize>, read_only_bytes: bool) -> Result<(), NativeHeapError> {
         let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
         let source = *self.by_address.get(&source).ok_or(NativeHeapError::UnknownReference(source))?;
         let window = self.windows.get(&source).ok_or(NativeHeapError::InvalidElementExtent)?;
-        if start > end || end > window.elements.len() {
+        if range.start > range.end || range.end > window.elements.len() || (read_only_bytes && !window.read_only_bytes) {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         let retained = TraceWindow {
             storage: window.storage,
-            elements: (window.elements.start + start)..(window.elements.start + end),
+            elements: (window.elements.start + range.start)..(window.elements.start + range.end),
+            read_only_bytes,
         };
-        self.windows.insert(holder, retained);
-        Ok(())
+        self.replace_window(holder, retained)
     }
 
     fn byte_window(&self, holder: usize) -> Result<(&Allocation, &Range<usize>), NativeHeapError> {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
-        let window = self.windows.get(&slot).ok_or(NativeHeapError::InvalidElementExtent)?;
+        let window = self.windows.get(&slot).filter(|edge| edge.read_only_bytes).ok_or(NativeHeapError::InvalidElementExtent)?;
         let backing = self.objects[window.storage].as_ref().expect("live window must refer to live storage");
-        if !backing.elements.as_ref().is_some_and(|(element, _)| element.bytes == 1 && !element.has_references()) {
-            return Err(NativeHeapError::InvalidElementExtent);
-        }
+        debug_assert!(matches!(backing.element_trace, ElementTrace::ReadOnlyBytes));
         Ok((backing, &window.elements))
     }
 

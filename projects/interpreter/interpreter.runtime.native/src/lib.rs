@@ -201,10 +201,28 @@ mod tests {
             assert_eq!((length, byte), (71, 87));
             assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, source, 0, 0), Status::InvalidArgument);
             assert_eq!(nyar_gc_v0_set_trace_window(heap.0, source, backing, 1, 5), Status::Ok);
-            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, source, 0, 3), Status::Ok);
-            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, source, 0, 5), Status::InvalidArgument);
-            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, source, usize::MAX, usize::MAX), Status::InvalidArgument);
-            assert_eq!(nyar_gc_v0_retain_trace_window(other.0, holder, source, 0, 3), Status::UnknownReference);
+            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, source, &mut length), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_read_window_byte(heap.0, source, 0, &mut byte), Status::InvalidArgument);
+            assert_eq!((length, byte), (71, 87));
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, holder, source, 0, 3), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_clear_trace_window(heap.0, source), Status::Ok);
+            assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, wrong_shape, 1, 4), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, backing, 1, 7), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, backing, 1, 5), Status::Ok);
+            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, source, backing, 0, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, holder, source, 0, 3), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, holder, backing, 0, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, source, holder, 3, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, source, &mut length), Status::Ok);
+            assert_eq!(length, 0);
+            assert_eq!(nyar_gc_v0_read_window_byte(heap.0, source, 0, &mut byte), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, holder, backing, 0, 5), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, holder, backing, usize::MAX, usize::MAX), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_byte_window(other.0, holder, backing, 0, 3), Status::UnknownReference);
+            assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, backing, 0, 6), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_clear_trace_window(heap.0, holder), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, wrong_shape, 1, 4), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, backing, 0, 4), Status::InvalidArgument);
 
             assert_eq!(nyar_gc_v0_set_root(heap.0, 0, ptr::null()), Status::Ok);
             assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
@@ -221,10 +239,6 @@ mod tests {
             }
             assert_eq!(nyar_gc_v0_read_window_byte(other.0, holder, 0, &mut byte), Status::UnknownReference);
             assert_eq!(byte, 87);
-            assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, backing, 6, 6), Status::Ok);
-            assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::Ok);
-            assert_eq!(length, 0);
-            assert_eq!(nyar_gc_v0_read_window_byte(heap.0, holder, 0, &mut byte), Status::InvalidArgument);
             assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
             assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
             assert_eq!(swept, 2);

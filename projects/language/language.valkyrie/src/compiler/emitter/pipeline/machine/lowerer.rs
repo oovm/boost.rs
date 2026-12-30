@@ -4528,7 +4528,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                     *op = NativeRuntimeLink::InImage.call("nyar_gc_v0_stats");
                 }
             }
-            use compiler_emitter::emitter_backend_machine::{allocate_traced_object_win64, retain_trace_window_win64};
+            use compiler_emitter::emitter_backend_machine::allocate_traced_object_win64;
             // The guest fixture exposes bytes only through its published window.
             // Its holder has no byte address or length fields to inspect.
             // Collect on every conversion to test both the current buffer and all
@@ -4560,9 +4560,14 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             ]);
             // The terminator must not be obtainable by extending the window.
             construct.extend([Lir::LoadSlot(2), Lir::AddRaxImmediate(1), Lir::StoreSlot(6)]);
-            construct.extend(retain_trace_window_win64(runtime, 3, 4, 1, 5, 6));
+            let retain_bytes = |end| [
+                Lir::LoadSlotToArg { slot: 3, index: 0 }, Lir::LoadSlotToArg { slot: 4, index: 1 },
+                Lir::LoadSlotToArg { slot: 1, index: 2 }, Lir::LoadSlotToArg { slot: 5, index: 3 },
+                Lir::StoreSlotToStackArg { slot: end, index: 0 }, runtime.call("nyar_gc_v0_retain_byte_window"), Lir::ZeroExtend32,
+            ];
+            construct.extend(retain_bytes(6));
             construct.push(Lir::JumpIfZero(3));
-            construct.extend(retain_trace_window_win64(runtime, 3, 4, 1, 5, 2));
+            construct.extend(retain_bytes(2));
             construct.extend([Lir::JumpIfZero(4), Lir::Jump(3), Lir::Label(4), Lir::LoadSlot(4), Lir::Return, Lir::Label(3), Lir::Trap]);
             guest.push(X64ProgramFunction { name: "fixture_convert_text".into(), slot_count: 13, instructions: construct });
 
