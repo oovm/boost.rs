@@ -213,7 +213,10 @@ impl CoffObjectWriter {
             bytes.extend_from_slice(&0u32.to_le_bytes());
             bytes.extend_from_slice(&(u32::try_from(section.data.len()).map_err(|_| CoffWriteError::SectionDataTooLarge)?).to_le_bytes());
             bytes.extend_from_slice(&section_raw_offsets[index].to_le_bytes());
-            bytes.extend_from_slice(&section_reloc_offsets[index].to_le_bytes());
+            let relocation_offset = if section.relocations.is_empty() { 0 } else { section_reloc_offsets[index] };
+            bytes.extend_from_slice(&relocation_offset.to_le_bytes());
+            // PointerToLinenumbers, even when NumberOfLinenumbers is zero.
+            bytes.extend_from_slice(&0u32.to_le_bytes());
             bytes.extend_from_slice(
                 &(u16::try_from(section.relocations.len()).map_err(|_| CoffWriteError::RelocationCountOverflow)?).to_le_bytes(),
             );
