@@ -6,6 +6,7 @@
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet},
+    sync::{Arc, Mutex},
 };
 
 use sparkle_ecs::{Component, Entity, World};
@@ -13,7 +14,10 @@ use sparkle_input::Input;
 use sparkle_renderer::{Camera2d, DrawList, FrameCtx, UiRenderBatch, WindowPump2d};
 use sparkle_types::Color;
 
-use crate::frame_loop::{FrameLoop, FrameLoopConfig};
+use crate::{
+    frame_loop::{FrameLoop, FrameLoopConfig},
+    runtime::{Advance, FrameReport, Phase, Runtime, RuntimeError},
+};
 
 /// Rust 原生游戏系统所属相位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +143,8 @@ impl<'a> SystemContext<'a> {
 pub struct FrameSnapshot {
     /// 本仿真步 `dt`（秒；固定步时为固定值）。
     pub dt: f32,
+    /// 本仿真步 `dt`（整数纳秒，与运行时逻辑步同源）。
+    pub dt_ns: u64,
     /// 物理像素宽（与 `Input::mouse_pos` 同空间）。
     pub screen_w: f32,
     /// 物理像素高。
@@ -152,7 +158,7 @@ pub struct FrameSnapshot {
 impl FrameSnapshot {
     /// 构造空输入、零尺寸与零步长的默认快照。
     pub fn empty() -> Self {
-        Self { dt: 0.0, screen_w: 0.0, screen_h: 0.0, dpi_scale: 1.0, input: Input::default() }
+        Self { dt: 0.0, dt_ns: 0, screen_w: 0.0, screen_h: 0.0, dpi_scale: 1.0, input: Input::default() }
     }
 }
 
@@ -422,8 +428,8 @@ impl HostSchedules {
 
 /// 「原生」：`SparkRuntime` 是无脚本 VM/GC/JIT 依赖的宿主运行时。
 pub struct SparkRuntime {
-    world: World,
-    schedules: HostSchedules,
+    core: Runtime,
+    schedules: Arc<Mutex<HostSchedules>>,
     renderer: RenderSchedule2d,
     loop_config: FrameLoopConfig,
     host_exit: bool,
@@ -440,24 +446,38 @@ impl Default for SparkRuntime {
 impl SparkRuntime {
     /// 构造运行时，并安装 `AppExit`、`DrawBuffer2d`、`UiBuffer2d` 资源。
     pub fn new() -> Self {
-        let mut world = World::new();
-        world.resources.insert(AppExit::default());
-        world.resources.insert(DrawBuffer2d::default());
-        world.resources.insert(UiBuffer2d::default());
+        let loop_config = FrameLoopConfig::default();
+        let mut core = Runtime::with_loop_config(loop_config.clone()).expect("默认时钟有效");
+        core.world_mut().resources.insert(AppExit::default());
+        core.world_mut().resources.insert(DrawBuffer2d::default());
+        core.world_mut().resources.insert(UiBuffer2d::default());
+        let schedules = Arc::new(Mutex::new(HostSchedules::default()));
+        let adapter = Arc::clone(&schedules);
+        core.add_system_fn("sparkle_host_native_phases", move |world| {
+            let snapshot = world.resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty);
+            let mut guard = match adapter.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            for phase in RustPhase::SIM_ORDER {
+                guard.run_phase(*phase, world, &snapshot);
+            }
+        });
         Self {
-            world,
-            schedules: HostSchedules::default(),
+            core,
+            schedules,
             renderer: RenderSchedule2d::new(),
-            loop_config: FrameLoopConfig::default(),
+            loop_config,
             host_exit: false,
             cursor_grab: false,
             failure: None,
         }
     }
 
-    /// 设置帧循环配置并返回自身。
+    /// 设置帧循环配置并返回自身（启动前调用；时钟与运行时共用同一份配置）。
     pub fn with_loop_config(mut self, config: FrameLoopConfig) -> Self {
-        self.loop_config = config;
+        self.loop_config = config.clone();
+        self.core.clock_mut().replace_config(&config);
         self
     }
 
@@ -466,19 +486,29 @@ impl SparkRuntime {
         &self.loop_config
     }
 
+    /// 只读访问唯一运行时核心。
+    pub fn core_runtime(&self) -> &Runtime {
+        &self.core
+    }
+
+    /// 可变访问唯一运行时核心（输入排程与宿主配置用）。
+    pub fn core_runtime_mut(&mut self) -> &mut Runtime {
+        &mut self.core
+    }
+
     /// 只读访问权威 ECS 世界。
     pub fn world(&self) -> &World {
-        &self.world
+        self.core.world()
     }
 
     /// 可变访问权威 ECS 世界（装配期使用；运行期优先走系统）。
     pub fn world_mut(&mut self) -> &mut World {
-        &mut self.world
+        self.core.world_mut()
     }
 
     /// 插入资源。
     pub fn insert_resource<T: Send + Sync + 'static>(&mut self, value: T) -> &mut Self {
-        self.world.resources.insert(value);
+        self.core.world_mut().resources.insert(value);
         self
     }
 
@@ -516,7 +546,11 @@ impl SparkRuntime {
         order: SystemOrder,
         f: impl FnMut(&mut SystemContext<'_>) + Send + 'static,
     ) -> &mut Self {
-        self.schedules.phase_mut(phase).add(name, order, f);
+        self.schedules
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .phase_mut(phase)
+            .add(name, order, f);
         self
     }
 
@@ -535,67 +569,95 @@ impl SparkRuntime {
         self
     }
 
-    /// 执行一个逻辑子步：写帧快照，并依次运行四个仿真相位。
-    pub fn tick_sim(&mut self, frame: &FrameCtx<'_>) {
-        let snapshot = FrameSnapshot {
-            dt: frame.dt,
+    /// 写入本步帧快照（运行时系统与渲染读取的唯一帧上下文）。
+    fn insert_frame_snapshot(&mut self, dt: f32, dt_ns: u64, frame: &FrameCtx<'_>) {
+        self.core.world_mut().resources.insert(FrameSnapshot {
+            dt,
+            dt_ns,
             screen_w: frame.screen_w,
             screen_h: frame.screen_h,
             dpi_scale: frame.dpi_scale,
             input: frame.input.clone(),
-        };
-        self.world.resources.insert(snapshot.clone());
-        let mut schedules = std::mem::take(&mut self.schedules);
-        for phase in RustPhase::SIM_ORDER {
-            schedules.run_phase(*phase, &mut self.world, &snapshot);
+        });
+    }
+
+    /// 通过唯一 [`Runtime`] 内核推进一个视觉帧，返回共享帧报告。
+    ///
+    /// 每个逻辑步的 `Input` 后写入该步的 `FrameSnapshot`，`FrameEnd` 后恢复为整帧
+    /// 原始快照供渲染读取；所有仿真系统都经 `Runtime::Systems` 相位调用。
+    pub fn advance_frame(&mut self, frame: &FrameCtx<'_>) -> Result<FrameReport, RuntimeError> {
+        self.core.begin_frame(frame.dt_ns)?;
+        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
+        loop {
+            match self.core.run_next_phase() {
+                Advance::Phase { phase: Phase::Input, .. } => {
+                    let dt = self.core.clock().step_seconds();
+                    let dt_ns = self.core.clock().step_nanos();
+                    self.insert_frame_snapshot(dt, dt_ns, frame);
+                }
+                Advance::Phase { phase: Phase::FrameEnd, .. } => {
+                    self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
+                }
+                Advance::FrameComplete { committed_steps, .. } => {
+                    self.core.clock_mut().record_committed_steps(committed_steps);
+                    let report = self.core.clock().last_report();
+                    self.core.world_mut().resources.insert(report);
+                    return Ok(report);
+                }
+                Advance::Failed { message, .. } => return Err(RuntimeError::Failed(message)),
+                Advance::Idle => return Err(RuntimeError::NoPendingFrame),
+                Advance::Phase { .. } => {}
+            }
         }
-        self.schedules = schedules;
+    }
+
+    /// 兼容旧调用：经唯一内核推进一个逻辑子步（记录失败而非绕过内核）。
+    pub fn tick_sim(&mut self, frame: &FrameCtx<'_>) {
+        if let Err(error) = self.advance_frame(frame) {
+            self.record_failure("RUNTIME_STEP_FAILED", error.to_string());
+        }
     }
 
     /// 视觉帧末尾：刷新帧快照，供下一帧的渲染与只读访问使用。
     pub fn tick_frame_end(&mut self, frame: &FrameCtx<'_>) {
-        let snapshot = FrameSnapshot {
-            dt: frame.dt,
-            screen_w: frame.screen_w,
-            screen_h: frame.screen_h,
-            dpi_scale: frame.dpi_scale,
-            input: frame.input.clone(),
-        };
-        self.world.resources.insert(snapshot);
+        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
     }
 
     /// 渲染 2D 世界层：运行渲染相位，取出 `DrawBuffer2d` 或执行 `RenderSchedule2d`。
     pub fn render_world(&mut self, draw: &mut DrawList) {
         let snapshot = self
-            .world
+            .core
+            .world()
             .resources
             .get::<FrameSnapshot>()
             .cloned()
             .unwrap_or_else(FrameSnapshot::empty);
-        let mut schedules = std::mem::take(&mut self.schedules);
-        for phase in RustPhase::RENDER_ORDER {
-            schedules.run_phase(*phase, &mut self.world, &snapshot);
+        {
+            let mut schedules = self.schedules.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let world = self.core.world_mut();
+            for phase in RustPhase::RENDER_ORDER {
+                schedules.run_phase(*phase, world, &snapshot);
+            }
         }
-        self.schedules = schedules;
 
-        if let Some(buffer) = self.world.resources.get_mut::<DrawBuffer2d>() {
+        if let Some(buffer) = self.core.world_mut().resources.get_mut::<DrawBuffer2d>() {
             if let Some(list) = buffer.list.take() {
                 *draw = list;
                 return;
             }
         }
-        if let Some(camera) = self.world.resources.get::<Camera2d>().copied() {
+        if let Some(camera) = self.core.world().resources.get::<Camera2d>().copied() {
             draw.set_camera(camera);
         }
         if !self.renderer.is_empty() {
             let frame = RenderFrame2d { screen_w: snapshot.screen_w, screen_h: snapshot.screen_h, clear: draw.clear };
-            self.renderer.draw(&mut self.world, &frame, draw);
+            self.renderer.draw(self.core.world_mut(), &frame, draw);
         }
     }
 
     /// 渲染 UI 层：取出 `UiBuffer2d` 批次。
     pub fn render_ui(&mut self, ui: &mut UiRenderBatch) {
-        if let Some(buffer) = self.world.resources.get_mut::<UiBuffer2d>() {
+        if let Some(buffer) = self.core.world_mut().resources.get_mut::<UiBuffer2d>() {
             if let Some(batch) = buffer.batch.take() {
                 *ui = batch;
             }
@@ -607,7 +669,7 @@ impl SparkRuntime {
         let code = code.into();
         let message = message.into();
         self.failure = Some(RuntimeFailure { code: code.clone(), message });
-        if let Some(exit) = self.world.resources.get_mut::<AppExit>() {
+        if let Some(exit) = self.core.world_mut().resources.get_mut::<AppExit>() {
             exit.request();
         }
         self.host_exit = true;
@@ -620,12 +682,12 @@ impl SparkRuntime {
 
     /// 是否请求退出。
     pub fn should_exit(&self) -> bool {
-        self.host_exit || self.world.resources.get::<AppExit>().is_some_and(|exit| exit.requested)
+        self.host_exit || self.core.world().resources.get::<AppExit>().is_some_and(|exit| exit.requested)
     }
 
     /// 请求退出。
     pub fn request_exit(&mut self) {
-        if let Some(exit) = self.world.resources.get_mut::<AppExit>() {
+        if let Some(exit) = self.core.world_mut().resources.get_mut::<AppExit>() {
             exit.request();
         }
         self.host_exit = true;
@@ -633,12 +695,12 @@ impl SparkRuntime {
 
     /// 操作系统光标是否可见。
     pub fn cursor_visible(&self) -> bool {
-        self.world.resources.get::<OsCursorVisible>().map(|visible| visible.0).unwrap_or(true)
+        self.core.world().resources.get::<OsCursorVisible>().map(|visible| visible.0).unwrap_or(true)
     }
 
     /// 是否抓取指针。
     pub fn cursor_grab(&self) -> bool {
-        if let Some(preference) = self.world.resources.get::<CursorGrabPref>() {
+        if let Some(preference) = self.core.world().resources.get::<CursorGrabPref>() {
             return preference.0;
         }
         self.cursor_grab
@@ -657,38 +719,36 @@ impl SparkRuntime {
     }
 }
 
-/// 持有 [`SparkRuntime`] 的 2D 窗口泵适配器。
+/// 持有 [`SparkRuntime`] 的 2D 窗口泵适配器；窗口与无头宿主共用运行时内部时钟。
 pub struct RuntimeHost2d {
-    /// 权威运行时。
+    /// 权威运行时（其内部 [`Runtime`] 内核持有唯一帧循环）。
     pub runtime: SparkRuntime,
-    loop_: FrameLoop,
 }
 
 impl RuntimeHost2d {
-    /// 用帧循环配置包装运行时。
-    pub fn new(runtime: SparkRuntime, loop_config: FrameLoopConfig) -> Self {
-        Self { runtime, loop_: FrameLoop::new(&loop_config) }
+    /// 用帧循环配置包装运行时；配置写入运行时内部唯一内核。
+    pub fn new(mut runtime: SparkRuntime, loop_config: FrameLoopConfig) -> Self {
+        runtime.loop_config = loop_config.clone();
+        runtime.core_runtime_mut().clock_mut().replace_config(&loop_config);
+        Self { runtime }
     }
 
-    /// 只读访问帧编排器。
+    /// 只读访问运行时内核的帧编排器。
     pub fn frame_loop(&self) -> &FrameLoop {
-        &self.loop_
+        self.runtime.core_runtime().clock()
     }
 
-    /// 可变访问帧编排器。
+    /// 可变访问运行时内核的帧编排器。
     pub fn frame_loop_mut(&mut self) -> &mut FrameLoop {
-        &mut self.loop_
+        self.runtime.core_runtime_mut().clock_mut()
     }
 }
 
 impl WindowPump2d for RuntimeHost2d {
     fn simulate(&mut self, frame: &FrameCtx<'_>) {
-        let report = self.loop_.plan_frame(frame);
-        self.runtime.world_mut().resources.insert(report);
-        let runtime = &mut self.runtime;
-        let loop_ = &mut self.loop_;
-        loop_.run_planned_steps(frame, report, &mut |stepped| runtime.tick_sim(stepped));
-        runtime.tick_frame_end(frame);
+        if let Err(error) = self.runtime.advance_frame(frame) {
+            self.runtime.record_failure("RUNTIME_STEP_FAILED", error.to_string());
+        }
     }
 
     fn present_world(&mut self, draw: &mut DrawList) {
@@ -711,4 +771,5 @@ impl WindowPump2d for RuntimeHost2d {
         self.runtime.cursor_grab()
     }
 }
+
 

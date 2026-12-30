@@ -120,6 +120,11 @@ impl FrameLoop {
         }
     }
 
+    /// 替换帧循环配置（宿主在启动前配置；重置时钟、帧号与余量）。
+    pub fn replace_config(&mut self, config: &FrameLoopConfig) {
+        *self = Self::new(config);
+    }
+
     /// 最近一帧的时钟规划报告（含追帧上限、截断、余量、丢弃步数与策略）。
     pub fn last_report(&self) -> FrameReport {
         self.last_report
@@ -146,7 +151,7 @@ impl FrameLoop {
     }
 
     /// 规划本帧（不执行子步），更新并返回显式时钟报告。
-    pub fn plan_frame(&mut self, frame: &FrameCtx<'_>) -> FrameReport {
+    pub fn plan_input(&mut self, dt_ns: u64) -> FrameReport {
         self.frame = self.frame.saturating_add(1);
         let frame_index = self.frame;
         let paused = self.paused || self.time_scale == 0.0;
@@ -154,7 +159,7 @@ impl FrameLoop {
             0
         }
         else {
-            scaled_ns(frame.dt_ns, self.time_scale)
+            scaled_ns(dt_ns, self.time_scale)
         };
 
         let report = if paused {
@@ -162,19 +167,19 @@ impl FrameLoop {
                 LoopClock::Variable => {
                     self.step_ns = 0;
                     self.step_seconds = 0.0;
-                    report_zero(frame_index, frame.dt_ns, 1)
+                    report_zero(frame_index, dt_ns, 1)
                 }
                 LoopClock::Fixed { step_ns, max_substeps, accumulator_ns } => {
                     self.step_ns = *step_ns;
                     self.step_seconds = *step_ns as f32 / NANOS_PER_SECOND as f32;
-                    report_zero_fixed(frame_index, frame.dt_ns, *max_substeps, *accumulator_ns, 1)
+                    report_zero_fixed(frame_index, dt_ns, *max_substeps, *accumulator_ns, 1)
                 }
                 LoopClock::FixedHz(clock) => {
                     self.step_ns = clock.step_nanos();
                     self.step_seconds = 1.0 / clock.hz() as f32;
                     report_zero_fixed(
                         frame_index,
-                        frame.dt_ns,
+                        dt_ns,
                         clock.max_steps_per_frame(),
                         clock.remainder_scaled(),
                         u64::from(clock.hz()),
@@ -189,7 +194,7 @@ impl FrameLoop {
                     self.step_seconds = scaled_ns as f32 / NANOS_PER_SECOND as f32;
                     FrameReport {
                         frame: frame_index,
-                        input_ns: frame.dt_ns,
+                        input_ns: dt_ns,
                         requested_steps: 1,
                         planned_steps: 1,
                         committed_steps: 0,
@@ -219,7 +224,7 @@ impl FrameLoop {
                     self.step_seconds = *step_ns as f32 / NANOS_PER_SECOND as f32;
                     FrameReport {
                         frame: frame_index,
-                        input_ns: frame.dt_ns,
+                        input_ns: dt_ns,
                         requested_steps: requested,
                         planned_steps: steps,
                         committed_steps: 0,
@@ -238,7 +243,7 @@ impl FrameLoop {
                     self.step_seconds = 1.0 / clock.hz() as f32;
                     FrameReport {
                         frame: frame_index,
-                        input_ns: frame.dt_ns,
+                        input_ns: dt_ns,
                         requested_steps: plan.requested_steps,
                         planned_steps: plan.steps,
                         committed_steps: 0,
@@ -256,6 +261,50 @@ impl FrameLoop {
 
         self.last_report = report;
         report
+    }
+
+    /// 规划本帧（使用完整帧上下文中的整数纳秒时间戳）。
+    pub fn plan_frame(&mut self, frame: &FrameCtx<'_>) -> FrameReport {
+        self.plan_input(frame.dt_ns)
+    }
+
+    /// 当前逻辑步长（秒，由整数步长换算）。
+    pub fn step_seconds(&self) -> f32 {
+        self.step_seconds
+    }
+
+    /// 当前逻辑步长（纳秒整数）。
+    pub fn step_nanos(&self) -> u64 {
+        self.step_ns
+    }
+
+    /// 当前逻辑步长（纳秒，向上取整；供一次一帧调用方）。
+    pub fn step_nanos_ceil(&self) -> u64 {
+        let hz = self.hz();
+        if hz > 0 { NANOS_PER_SECOND.div_ceil(u64::from(hz)) } else { self.step_ns }
+    }
+
+    /// 当前时钟逻辑步频。
+    pub fn hz(&self) -> u32 {
+        match &self.clock {
+            LoopClock::FixedHz(clock) => clock.hz(),
+            LoopClock::Fixed { step_ns, .. } if *step_ns > 0 => (NANOS_PER_SECOND / *step_ns) as u32,
+            _ => 0,
+        }
+    }
+
+    /// 每帧最大逻辑子步数。
+    pub fn max_steps_per_frame(&self) -> u32 {
+        match &self.clock {
+            LoopClock::Fixed { max_substeps, .. } => *max_substeps,
+            LoopClock::FixedHz(clock) => clock.max_steps_per_frame(),
+            LoopClock::Variable => 1,
+        }
+    }
+
+    /// 写回本帧实际提交步数，供 Host 与 Runtime 共享同一报告。
+    pub fn record_committed_steps(&mut self, committed_steps: u32) {
+        self.last_report.committed_steps = committed_steps;
     }
 
     /// 执行报告中的逻辑子步；每个子步以整数时钟步长构造 `FrameCtx`。
@@ -342,3 +391,4 @@ fn report_zero_fixed(frame: u64, input_ns: u64, max_substeps: u32, remainder_sca
         drop_policy: DropPolicy::DropExcessWholeSteps,
     }
 }
+

@@ -5,6 +5,7 @@ use std::{collections::VecDeque, fmt};
 use sparkle_ecs::{Schedule, System, World};
 
 use crate::{
+    frame_loop::{FrameLoop, FrameLoopConfig, StepMode},
     input::{InputError, InputEventKind, InputQueue, InputSnapshot, InputState, KeyCode, ScheduledInput},
     time::{DropPolicy, FixedClock, FixedClockError},
 };
@@ -391,7 +392,7 @@ struct PendingFrame {
 pub struct Runtime {
     world: World,
     schedule: Schedule,
-    clock: FixedClock,
+    clock: FrameLoop,
     input_queue: InputQueue,
     input_state: InputState,
     script_handlers: Vec<(String, ScriptHandler)>,
@@ -426,10 +427,23 @@ impl Runtime {
 
     /// 构造指定步频与最大追帧步数的运行时。
     pub fn with_clock(hz: u32, max_steps_per_frame: u32) -> Result<Self, FixedClockError> {
-        Ok(Self {
+        FixedClock::new(hz, max_steps_per_frame)?;
+        Ok(Self::from_frame_loop(FrameLoop::new(&FrameLoopConfig::fixed_hz(hz, max_steps_per_frame))))
+    }
+
+    /// 使用与窗口/Harness 共用的帧循环配置构造运行时。
+    pub fn with_loop_config(config: FrameLoopConfig) -> Result<Self, FixedClockError> {
+        if let StepMode::FixedHz { hz, max_substeps } = config.step {
+            FixedClock::new(hz, max_substeps)?;
+        }
+        Ok(Self::from_frame_loop(FrameLoop::new(&config)))
+    }
+
+    fn from_frame_loop(clock: FrameLoop) -> Self {
+        Self {
             world: World::new(),
             schedule: Schedule::new(),
-            clock: FixedClock::new(hz, max_steps_per_frame)?,
+            clock,
             input_queue: InputQueue::new(),
             input_state: InputState::new(),
             script_handlers: Vec::new(),
@@ -448,7 +462,7 @@ impl Runtime {
             last_edges: (Vec::new(), Vec::new()),
             last_events: Vec::new(),
             last_commands: Vec::new(),
-        })
+        }
     }
 
     /// 权威世界（只读）。
@@ -534,9 +548,14 @@ impl Runtime {
         }
     }
 
-    /// 时钟配置（只读）。
-    pub fn clock(&self) -> &FixedClock {
+    /// 时钟与帧循环（只读；比独立 FixedClock 多暂停/时间缩放/帧报告）。
+    pub fn clock(&self) -> &FrameLoop {
         &self.clock
+    }
+
+    /// 时钟与帧循环（可变；宿主设置暂停或时间缩放）。
+    pub fn clock_mut(&mut self) -> &mut FrameLoop {
+        &mut self.clock
     }
 
     /// 单步纳秒数（向上取整）。
@@ -628,19 +647,20 @@ impl Runtime {
         if self.status != RuntimeStatus::Running {
             return Err(RuntimeError::NotRunning);
         }
-        let plan = self.clock.plan(dt_nanos);
+        let report = self.clock.plan_input(dt_nanos);
+        let plan = report;
         self.counters.frames_started += 1;
         if plan.clamped {
             self.counters.clamped_frames += 1;
         }
         self.counters.dropped_steps_total += plan.dropped_steps;
-        self.counters.max_steps_in_frame = self.counters.max_steps_in_frame.max(plan.steps);
+        self.counters.max_steps_in_frame = self.counters.max_steps_in_frame.max(plan.planned_steps);
         let frame = self.counters.frames_started;
-        let next_phase = if plan.steps == 0 { Phase::FrameEnd } else { Phase::Input };
+        let next_phase = if plan.planned_steps == 0 { Phase::FrameEnd } else { Phase::Input };
         self.pending = Some(PendingFrame {
             frame,
-            planned_steps: plan.steps,
-            steps_remaining: plan.steps,
+            planned_steps: plan.planned_steps,
+            steps_remaining: plan.planned_steps,
             committed_steps: 0,
             next_phase,
             current_step: None,
@@ -650,7 +670,7 @@ impl Runtime {
             frame,
             input_ns: plan.input_ns,
             requested_steps: plan.requested_steps,
-            planned_steps: plan.steps,
+            planned_steps: plan.planned_steps,
             max_substeps: plan.max_substeps,
             clamped: plan.clamped,
             dropped_steps: plan.dropped_steps,
@@ -823,24 +843,12 @@ impl Runtime {
 
     /// 生产帧路径：规划一帧并执行到帧完成。任何桌面后端与无头驱动都走这条路径。
     pub fn frame(&mut self, dt_nanos: u64) -> Result<FrameReport, RuntimeError> {
-        let info = self.begin_frame(dt_nanos)?;
+        self.begin_frame(dt_nanos)?;
         loop {
             match self.run_next_phase() {
                 Advance::FrameComplete { committed_steps, .. } => {
-                    return Ok(FrameReport {
-                        frame: info.frame,
-                        input_ns: info.input_ns,
-                        requested_steps: info.requested_steps,
-                        planned_steps: info.planned_steps,
-                        committed_steps,
-                        paused: false,
-                        max_substeps: info.max_substeps,
-                        clamped: info.clamped,
-                        dropped_steps: info.dropped_steps,
-                        remainder_ns: info.remainder_ns,
-                        remainder_scaled: info.remainder_scaled,
-                        drop_policy: info.drop_policy,
-                    });
+                    self.clock.record_committed_steps(committed_steps);
+                    return Ok(self.clock.last_report());
                 }
                 Advance::Failed { message, .. } => return Err(RuntimeError::Failed(message)),
                 Advance::Phase { .. } => {}
