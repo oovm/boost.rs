@@ -65,6 +65,8 @@ pub struct AggregateLayoutPlan {
     pub synthetic_layouts: BTreeMap<LayoutKey, LayoutId>,
     /// 结构声明到布局的稳定绑定；语义消费者不得从名称反查布局。
     pub declaration_to_layout: BTreeMap<compiler_types::ItemId, LayoutId>,
+    /// Frozen display names used when resolving fields of a synthetic aggregate.
+    pub(crate) declaration_spellings: std::sync::Arc<BTreeMap<compiler_types::ItemId, String>>,
     /// 按 declaration 登记的 value 存储结构；禁止靠短名判断 `MirStorageKind::Value`。
     pub value_type_declarations: BTreeSet<compiler_types::ItemId>,
     /// 声明携带 `[host_projection]` 的聚合声明身份；实例布局登记按声明身份继承该授权。

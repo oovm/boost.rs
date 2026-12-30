@@ -69,16 +69,32 @@ pub fn value_copy_supported(plan: &mut AggregateLayoutPlan, ty: &ValkyrieType) -
 
 /// 为合成 tuple / fixed array 类型生成结构化布局键；名义类型返回 `None`。
 ///
-/// 键只由平台类型身份构成；元素类型无法严格 concretize 时不产生键，
-/// 由后续布局构造失败关闭，禁止回落到名称。
-fn synthetic_layout_key(ty: &ValkyrieType) -> Option<LayoutKey> {
+/// 元素类型按冻结声明身份或结构形状解析，无法解析时不产生键。
+fn synthetic_layout_key(ty: &ValkyrieType, plan: &AggregateLayoutPlan) -> Option<LayoutKey> {
+    use crate::compiler::valkyrie_mir::types::SemanticType;
+
+    // The declaration-layout pass permits unresolved nominal forward
+    // references on its first pass. A synthetic identity cannot use one.
+    fn has_unresolved_name(ty: &SemanticType) -> bool {
+        match ty {
+            SemanticType::Named(_) => true,
+            SemanticType::Apply(base, arguments) => has_unresolved_name(base) || arguments.iter().any(has_unresolved_name),
+            SemanticType::Tuple(items) | SemanticType::Union(items) => items.iter().any(has_unresolved_name),
+            SemanticType::Array(element) | SemanticType::Nullable(element) | SemanticType::FixedArray { element, .. }
+            | SemanticType::RawPointer { pointee: element, .. } => has_unresolved_name(element),
+            SemanticType::Function(function) => has_unresolved_name(&function.return_type) || function.params.iter().any(has_unresolved_name),
+            SemanticType::TraitObject(object) => object.type_arguments.iter().any(has_unresolved_name),
+            _ => false,
+        }
+    }
+    let field_type = |ty| layout_field_type(ty, &plan.declaration_spellings, plan).filter(|ty| !has_unresolved_name(ty));
     match ty {
         ValkyrieType::Tuple(types) => {
-            let elements = types.iter().map(concretize_type).collect::<Result<Vec<_>, _>>().ok()?;
+            let elements = types.iter().map(field_type).collect::<Option<Vec<_>>>()?;
             Some(LayoutKey::Tuple(elements))
         }
         ValkyrieType::FixedArray { element, length } => {
-            Some(LayoutKey::FixedArray { element: Box::new(concretize_type(element).ok()?), length: *length })
+            Some(LayoutKey::FixedArray { element: Box::new(field_type(element)?), length: *length })
         }
         _ => None,
     }
@@ -124,7 +140,7 @@ pub fn layout_id_for_type(ty: &ValkyrieType, plan: &AggregateLayoutPlan) -> Opti
         return plan.declaration_to_layout.get(&declaration).copied();
     }
     // 合成 tuple / fixedarray 结构键；禁止 Future/Promise 等短名透明解包。
-    let key = synthetic_layout_key(ty)?;
+    let key = synthetic_layout_key(ty, plan)?;
     plan.synthetic_layouts.get(&key).copied()
 }
 
@@ -399,6 +415,7 @@ fn compute_declaration_layouts(
             existing.fields = resolved.fields;
         }
     }
+    plan.declaration_spellings = facts.declaration_spellings.into();
     plan
 }
 
@@ -632,13 +649,17 @@ pub fn is_type_level_marker_field(ty: &ValkyrieType, markers: &BTreeSet<compiler
 
 /// 确保类型已在计划中有布局：缺失时为 tuple / fixed array 合成并登记新布局。
 pub fn ensure_layout_for_type(plan: &mut AggregateLayoutPlan, ty: &ValkyrieType) -> Option<LayoutId> {
-    if let Some(id) = layout_id_for_type(ty, plan) {
+    let key = synthetic_layout_key(ty, plan)?;
+    if let Some(&id) = plan.synthetic_layouts.get(&key) {
         return Some(id);
     }
-    let layout = match ty {
-        ValkyrieType::Tuple(types) => layout_for_tuple(types, plan),
-        ValkyrieType::FixedArray { element, length } => layout_for_fixed_array(element, *length, plan),
-        _ => return None,
+    let field = |index: usize, ty: &crate::compiler::valkyrie_mir::types::SemanticType| FieldLayout { name: index.to_string(), ty: ty.clone() };
+    let (name, fields) = match &key {
+        LayoutKey::Tuple(types) => ("tuple", types.iter().enumerate().map(|(index, ty)| field(index, ty)).collect()),
+        LayoutKey::FixedArray { element, length } => ("fixedarray", (0..*length).map(|index| field(index, element)).collect()),
+    };
+    let layout = AggregateLayout {
+        id: next_layout_id(plan), name: name.into(), namespace: String::new(), key: Some(key), storage: MirStorageKind::Value, fields,
     };
     let id = layout.id;
     register_layout(plan, layout);
@@ -690,35 +711,6 @@ pub fn ensure_unite_layouts_for_sums(plan: &mut AggregateLayoutPlan, sum_types: 
         };
         ensure_unite_tagged_layout(plan, declaration, &sum.name);
     }
-}
-
-pub fn layout_for_tuple(element_types: &[ValkyrieType], plan: &AggregateLayoutPlan) -> AggregateLayout {
-    let mut layout = build_semantic_layout(next_layout_id(plan), "tuple", String::new(), MirStorageKind::Value, element_fields(element_types));
-    layout.key = synthetic_layout_key(&ValkyrieType::Tuple(element_types.to_vec()));
-    layout
-}
-
-pub fn layout_for_fixed_array(element_type: &ValkyrieType, length: usize, plan: &AggregateLayoutPlan) -> AggregateLayout {
-    let fields =
-        (0..length).map(|index| FieldSpec { name: index.to_string(), ty: element_type.clone(), size: 0, align: 1 }).collect::<Vec<_>>();
-    let mut layout = build_semantic_layout(next_layout_id(plan), "fixedarray", String::new(), MirStorageKind::Value, fields);
-    layout.key = synthetic_layout_key(&ValkyrieType::FixedArray { element: Box::new(element_type.clone()), length });
-    layout
-}
-
-/// 由字段规格构造**语义布局**：只冻结字段名、类型与顺序。
-///
-/// `FieldSpec` 只提供字段身份与类型；物理 extent 由目标表示计划计算。
-fn build_semantic_layout(id: LayoutId, name: &str, namespace: String, storage: MirStorageKind, specs: Vec<FieldSpec>) -> AggregateLayout {
-    let fields = specs
-        .into_iter()
-        .map(|spec| {
-            let ty = concretize_type(&spec.ty)
-                .unwrap_or_else(|err| panic!("aggregate layout `{namespace}::{name}` field `{}` 无法严格 concretize: {err}", spec.name));
-            FieldLayout { name: spec.name, ty }
-        })
-        .collect();
-    AggregateLayout { id, name: name.to_string(), namespace, key: None, storage, fields }
 }
 
 /// 递归应用 primitive 载体：结构容器内的 `Nominal{core primitive}` 同样映射到平台载体。
@@ -838,10 +830,6 @@ pub struct FieldSpec {
     pub size: u32,
     /// 字段字节对齐。
     pub align: u32,
-}
-
-fn element_fields(element_types: &[ValkyrieType]) -> Vec<FieldSpec> {
-    element_types.iter().enumerate().map(|(index, ty)| FieldSpec { name: index.to_string(), ty: ty.clone(), size: 0, align: 1 }).collect()
 }
 
 /// 按字段规格构造**语义**聚合布局；字段类型必须严格 concretize。

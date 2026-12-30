@@ -4141,13 +4141,15 @@ micro make(seed: i64) -> Reading {
 
 micro make_absent(value: i64) -> Reading { return Reading::Absent { value: value } }
 
+micro bundle(value: Reading, number: i64) -> (Reading, i64) { return (value, number) }
+
 micro churn(seed: i64) -> (i64, i64) { return (seed, 73_i64) }
 
 [export(name: "run")]
 micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: bool) -> i64 {
-    let live: Reading = make(seed)
+    let pair: (Reading, i64) = bundle(make(seed), expected)
     let assertion: Reading = make_absent(340_i64)
-    let temporary: (i64, i64) = churn(expected)
+    let temporary: (i64, i64) = churn(pair.1)
     if stress { churn_batch_14(seed) }
     if check_absent {
         return match assertion {
@@ -4155,7 +4157,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             case Absent(code): code
         }
     }
-    match live {
+    match pair.0 {
         case Present(record):
             let mut copy: Pair = record
             copy.number = expected
