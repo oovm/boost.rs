@@ -102,6 +102,168 @@ pub fn allocate_untraced_bytes_win64(
     emit_region_allocation_win64(runtime, heap, LoadSlot(byte_count), alignment, &[], scratch, success, failure)
 }
 
+/// A fixed physical region or one element in a trailing allocation.
+/// The machine emitter consumes this layout; it does not infer references.
+#[derive(Debug, Clone, Copy)]
+pub struct Win64TraceRegion<'a> {
+    /// Physical bytes occupied by the region, including padding.
+    pub bytes: u32,
+    /// Offsets of unconditionally active managed allocation bases.
+    pub references: &'a [u32],
+    /// Tag-dependent reference paths.
+    pub conditional: &'a [Win64ConditionalReference<'a>],
+}
+
+/// A managed allocation base whose slot is active only under all listed tests.
+#[derive(Debug, Clone, Copy)]
+pub struct Win64ConditionalReference<'a> {
+    /// Byte offset of the managed base pointer in the region.
+    pub offset: u32,
+    /// Outer-to-inner tests, so an inactive outer variant short-circuits inner tests.
+    pub tests: &'a [Win64TagTest],
+}
+
+/// Physical integer discriminant test in a trace region.
+#[derive(Debug, Clone, Copy)]
+pub enum Win64TagTest {
+    /// Test an aligned 32-bit tag (which may occupy the upper half of a word).
+    U32 {
+        /// Physical byte offset.
+        offset: u32,
+        /// Value of the active discriminant.
+        expected: u32,
+    },
+    /// Test an aligned 64-bit tag.
+    U64 {
+        /// Physical byte offset.
+        offset: u32,
+        /// Value of the active discriminant.
+        expected: u64,
+    },
+}
+
+impl Win64TagTest {
+    fn parts(self) -> (u32, u32, u64) {
+        match self {
+            Self::U32 { offset, expected } => (offset, 4, u64::from(expected)),
+            Self::U64 { offset, expected } => (offset, 8, expected),
+        }
+    }
+}
+
+/// Allocation ABI operands. For a trailing region, capacity is read from a
+/// slot and the visible extent starts at zero, even when requested capacity is nonzero.
+#[derive(Debug, Clone, Copy)]
+pub struct Win64GuardedAllocation<'a> {
+    /// Physical base alignment, in bytes.
+    pub alignment: u32,
+    /// Fixed prefix layout.
+    pub prefix: Win64TraceRegion<'a>,
+    /// Element layout and runtime capacity slot, or no trailing elements.
+    pub tail: Option<(Win64TraceRegion<'a>, u16)>,
+}
+
+struct Win64DescriptorWriter {
+    cursor: u16,
+    instructions: Vec<X64TextInstruction>,
+}
+
+impl Win64DescriptorWriter {
+    fn reserve(&mut self, words: usize) -> Result<u16, String> {
+        let words = u16::try_from(words).map_err(|_| "Win64 trace descriptor exceeds frame capacity")?;
+        self.cursor = self.cursor.checked_add(words).ok_or("Win64 trace descriptor exceeds frame capacity")?;
+        Ok(self.cursor - 1)
+    }
+
+    fn store(&mut self, value: u64, slot: u16) {
+        self.instructions.extend([LoadI64(value as i64), StoreSlot(slot)]);
+    }
+
+    fn address(&mut self, first: Option<u16>, target: u16) {
+        self.instructions.extend([first.map_or(LoadI64(0), LoadSlotAddress), StoreSlot(target)]);
+    }
+
+    fn region(&mut self, region: Win64TraceRegion<'_>) -> Result<u16, String> {
+        let valid = |offset: u32, width| offset % width == 0 && region.bytes.checked_sub(offset).is_some_and(|n| n >= width);
+        let descriptor = self.reserve(5)?;
+        self.store(u64::from(region.bytes), descriptor);
+        let offsets = if region.references.is_empty() { None } else { Some(self.reserve(region.references.len())?) };
+        for (index, &offset) in region.references.iter().enumerate() {
+            if !valid(offset, 8) { return Err("invalid unconditional reference offset".into()); }
+            self.store(u64::from(offset), offsets.unwrap() - index as u16);
+        }
+        self.address(offsets, descriptor - 1);
+        self.store(region.references.len() as u64, descriptor - 2);
+        let conditional = if region.conditional.is_empty() { None } else {
+            Some(self.reserve(region.conditional.len().checked_mul(3).ok_or("too many conditional references")?)?)
+        };
+        for (index, reference) in region.conditional.iter().enumerate() {
+            if !valid(reference.offset, 8) || reference.tests.is_empty() {
+                return Err("invalid conditional reference path".into());
+            }
+            let entry = conditional.unwrap() - (index * 3) as u16;
+            let tests = self.reserve(reference.tests.len().checked_mul(3).ok_or("too many reference tag tests")?)?;
+            for (index, test) in reference.tests.iter().enumerate() {
+                let (offset, width, expected) = test.parts();
+                if !valid(offset, width) || offset / 8 == reference.offset / 8 {
+                    return Err("invalid reference tag test offset".into());
+                }
+                let slot = tests - (index * 3) as u16;
+                self.store(u64::from(offset), slot);
+                self.store(u64::from(width), slot - 1);
+                self.store(expected, slot - 2);
+            }
+            self.store(u64::from(reference.offset), entry);
+            self.address(Some(tests), entry - 1);
+            self.store(reference.tests.len() as u64, entry - 2);
+        }
+        self.address(conditional, descriptor - 3);
+        self.store(region.conditional.len() as u64, descriptor - 4);
+        Ok(descriptor)
+    }
+}
+
+/// Emits a Win64 guarded allocation. Returns the operations and exclusive end
+/// of their scratch slots; include that range in the caller's frame. Allocation
+/// cannot collect. On success rax contains the base; on failure the code branches.
+pub fn allocate_guarded_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, layout: Win64GuardedAllocation<'_>, scratch: u16,
+    success: u32, failure: u32,
+) -> Result<(Vec<X64TextInstruction>, u16), String> {
+    if !layout.alignment.is_power_of_two() || layout.tail.is_some_and(|(tail, _)| tail.bytes == 0) {
+        return Err("invalid Win64 guarded allocation layout".into());
+    }
+    let mut writer = Win64DescriptorWriter { cursor: scratch, instructions: Vec::new() };
+    let prefix = writer.region(layout.prefix)?;
+    let tail = layout.tail.map(|(region, _)| writer.region(region)).transpose()?;
+    let capacity = layout.tail.map(|(_, slot)| slot);
+    let args = writer.reserve(4)?;
+    let end = writer.cursor;
+    if (scratch..end).contains(&heap) || capacity.is_some_and(|slot| (scratch..end).contains(&slot)) {
+        return Err("Win64 guarded allocation scratch overlaps an input slot".into());
+    }
+    writer.address(Some(prefix), args);
+    writer.address(tail, args - 1);
+    writer.store(u64::from(layout.alignment), args - 2);
+    writer.instructions.extend([
+        LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: args - 2, index: 1 },
+        LoadSlotToArg { slot: args, index: 2 }, LoadSlotToArg { slot: args - 1, index: 3 },
+        capacity.map_or(ZeroStackArg(0), |slot| StoreSlotToStackArg { slot, index: 0 }),
+        StoreSlotAddressToStackArg { slot: args - 3, index: 1 },
+        runtime.call("nyar_gc_v0_allocate_guarded"),
+        ZeroExtend32, JumpIfZero(success), Jump(failure), Label(success), LoadSlot(args - 3),
+    ]);
+    Ok((writer.instructions, end))
+}
+
+/// Set the initialized extent after all new active references are valid. The
+/// caller owns the visibility proof, including any existing views. The status
+/// is returned in rax; this operation cannot collect.
+pub fn publish_initialized_extent_win64(runtime: NativeRuntimeLink<'_>, heap: u16, base: u16, count: u16) -> [X64TextInstruction; 5] {
+    [LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: base, index: 1 },
+        LoadSlotToArg { slot: count, index: 2 }, runtime.call("nyar_gc_v0_set_initialized"), ZeroExtend32]
+}
+
 fn emit_region_allocation_win64(
     runtime: NativeRuntimeLink<'_>, heap: u16, load_size: X64TextInstruction, alignment: u32, offsets: &[u32], scratch: u16,
     success: u32, failure: u32,

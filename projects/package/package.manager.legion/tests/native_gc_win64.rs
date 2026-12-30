@@ -6,7 +6,8 @@ use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
     NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
-    allocate_untraced_bytes_win64, replace_root_snapshot,
+    Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
+    allocate_guarded_win64, allocate_untraced_bytes_win64, publish_initialized_extent_win64, replace_root_snapshot,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -140,9 +141,29 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let mut allocate_bytes = vec![Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }];
     allocate_bytes.extend(allocate_untraced_bytes_win64(NativeRuntimeLink::Import(name), 0, 1, 32, 2, 1, 0).unwrap());
     allocate_bytes.extend([Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
+    let runtime_link = NativeRuntimeLink::Import(name);
+    let mut allocate_elements = vec![Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }];
+    let layout = Win64GuardedAllocation {
+        alignment: 16,
+        prefix: Win64TraceRegion { bytes: 8, references: &[0], conditional: &[] },
+        tail: Some((Win64TraceRegion {
+            bytes: 24, references: &[], conditional: &[Win64ConditionalReference {
+                offset: 16, tests: &[Win64TagTest::U32 { offset: 4, expected: 7 }, Win64TagTest::U64 { offset: 8, expected: 91 }],
+            }],
+        }, 1)),
+    };
+    assert!(allocate_guarded_win64(runtime_link, 0, layout, 1, 1, 0).is_err());
+    let (allocation, scratch_end) = allocate_guarded_win64(runtime_link, 0, layout, 2, 1, 0).unwrap();
+    allocate_elements.extend(allocation);
+    allocate_elements.extend([Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
+    let mut extent: Vec<_> = (0..3).map(|index| Lir::LoadParam { index, slot: u16::from(index) }).collect();
+    extent.extend(publish_initialized_extent_win64(runtime_link, 0, 1, 2));
+    extent.push(Lir::Return);
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         X64ProgramFunction { name: "allocate_bytes".into(), slot_count: 9, instructions: allocate_bytes },
+        X64ProgramFunction { name: "allocate_elements".into(), slot_count: scratch_end, instructions: allocate_elements },
+        X64ProgramFunction { name: "publish_extent".into(), slot_count: 3, instructions: extent },
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
@@ -175,6 +196,10 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
             std::mem::transmute(symbol(&module, c"allocate"));
         let allocate_bytes: unsafe extern "system" fn(*mut c_void, usize) -> *mut u8 =
             std::mem::transmute(symbol(&module, c"allocate_bytes"));
+        let allocate_elements: unsafe extern "system" fn(*mut c_void, usize) -> *mut u8 =
+            std::mem::transmute(symbol(&module, c"allocate_elements"));
+        let publish_extent: unsafe extern "system" fn(*mut c_void, *mut u8, usize) -> u32 =
+            std::mem::transmute(symbol(&module, c"publish_extent"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
@@ -314,6 +339,47 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(accounting.live_backing_bytes, 0);
         assert_eq!(accounting.allocations, 4);
         assert_eq!(pop_frame(foreign), 0);
+
+        let array = allocate_elements(heap, 3);
+        assert!(!array.is_null());
+        assert_eq!(array.addr() % 16, 0);
+        assert!(allocate_elements(heap, usize::MAX).is_null());
+        let (mut metadata, mut element_value) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut metadata), 0);
+        assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut element_value), 0);
+        element_value.cast::<usize>().write(741);
+        array.cast::<*mut u8>().write(metadata);
+        let span = array.add(8);
+        let write = |element: usize, tag: u32, inner: usize, payload: usize| {
+            let base = span.add(element * 24);
+            base.add(4).cast::<u32>().write(tag);
+            base.add(8).cast::<usize>().write(inner);
+            base.add(16).cast::<usize>().write(payload);
+        };
+        write(0, 7, 91, element_value.addr());
+        write(1, 7, 92, usize::MAX);
+        write(2, 7, 91, usize::MAX);
+        assert_eq!(push_frame(heap, 2), 0);
+        // Before publication the array does not trace any element. A temporary
+        // root protects the known live value while initialization is in progress.
+        assert_eq!(publish_two(heap, array.addr(), element_value.addr()), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 0);
+        assert_eq!(publish_extent(heap, array, 4), 1);
+        assert_eq!(publish_extent(heap, array, 2), 0);
+        assert_eq!(publish_one(heap, array.addr()), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 0);
+        assert_eq!(element_value.cast::<usize>().read(), 741);
+        // Change the outer tag; the stale payload must not retain the child.
+        span.add(4).cast::<u32>().write(8);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 1);
+        assert_eq!(stats(heap, &mut accounting), 0);
+        assert_eq!(accounting.live_objects, 2);
+        assert_eq!(pop_frame(heap), 0);
+        assert_eq!(collect(heap, &mut count), 0);
+        assert_eq!(count, 2);
         destroy(foreign);
         destroy(heap);
     }

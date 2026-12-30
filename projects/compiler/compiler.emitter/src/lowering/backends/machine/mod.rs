@@ -41,6 +41,7 @@ pub use array_runtime::{
 pub use extension::{MachineHostExport, Win64ManagedExtensionObject, X64ExtensionProgramInput, X64LoweredExtension, assemble_win64_managed_extension_object};
 pub use library::{MachineLibraryExport, X64LibraryProgramInput, X64LoweredLibrary};
 pub use managed_runtime::{NativeRuntimeLink, allocate_traced_object_win64, allocate_untraced_bytes_win64, publish_safepoint, replace_root_snapshot};
+pub use managed_runtime::{Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion, allocate_guarded_win64, publish_initialized_extent_win64};
 pub use win64_link::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, assemble_win64_managed_extension_image};
 
 pub use carrier::{
