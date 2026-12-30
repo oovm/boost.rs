@@ -1,0 +1,11 @@
+[package]
+name = "sparkle-audio"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+spark-types = { package = "sparkle-types", path = "../sparkle.types" }
+spark-media = { package = "sparkle-media", path = "../sparkle.media" }
+rodio = { version = "0.22", default-features = true }
+tracing = "0.1"

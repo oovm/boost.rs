@@ -1,0 +1,10 @@
+[package]
+name = "sparkle-media"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+spark-types = { package = "sparkle-types", path = "../sparkle.types" }
+symphonia = { version = "0.6.1", features = ["aac", "adpcm", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+tracing = "0.1"

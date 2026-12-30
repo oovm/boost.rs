@@ -1,0 +1,12 @@
+[package]
+name = "sparkle-widget"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+spark-types = { package = "sparkle-types", path = "../sparkle.types" }
+spark-input = { package = "sparkle-input", path = "../sparkle.input" }
+spark-renderer = { package = "sparkle-renderer", path = "../sparkle.renderer" }
+spark-font = { package = "sparkle-font", path = "../sparkle.font" }
+spark-asset = { package = "sparkle-asset", path = "../sparkle.asset" }
