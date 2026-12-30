@@ -1009,6 +1009,11 @@ pub(super) fn node_method_wrapper_with_runtime(
     let object_repr_store = repr_field;
     let object_field_slots = text_carrier.map(|carrier| carrier.object_field_slots as i64);
     let text_u8_array = text_carrier.map(|carrier| carrier.u8_array);
+    if !managed && method.parameters.contains(&HostParameterKind::Utf8)
+        && !text_u8_array.is_some_and(|layout| layout.element_stride == 1)
+    {
+        return Err("Node UTF-8 input requires a contiguous byte carrier".into());
+    }
     const ENV_SLOT: u16 = 0;
     const INFO_SLOT: u16 = 1;
     const ARGC_SLOT: u16 = 2;
@@ -1059,7 +1064,7 @@ pub(super) fn node_method_wrapper_with_runtime(
     // `utf8` 实参的编组区：每个文本实参独立一段，排在数组区之后。
     // 偏移：长度、暂存缓冲指针/计数/字节数/辅助/条件/分配标记、字节数组
     // 指针/计数/字节数/辅助/条件/分配标记、对象块指针/计数/字节数/辅助/条件/
-    // 分配标记、下标、元素、字节游标、数组元素缓冲基址、Storage 指针、数组周转值。
+    // 分配标记、实际写入量、元素、数组元素缓冲基址、Storage 指针、数组周转值。
     let text_param_count = method.parameters.iter().filter(|kind| matches!(kind, HostParameterKind::Utf8)).count();
     let text_param_base = array_slot_base + 12 * array_count as u16;
     let text_param_ordinal =
@@ -1086,7 +1091,6 @@ pub(super) fn node_method_wrapper_with_runtime(
     const TP_OBJECT_FLAG: u16 = 18;
     const TP_INDEX: u16 = 19;
     const TP_ELEMENT: u16 = 20;
-    const TP_CURSOR: u16 = 21;
     const TP_ARRAY_BASE: u16 = 22;
     const TP_ARRAY_STORAGE: u16 = 23;
     const TP_ARRAY_VALUE: u16 = 24;
@@ -1511,15 +1515,12 @@ pub(super) fn node_method_wrapper_with_runtime(
                 node_checked_status(&mut instructions, allocation_failure_label, label + 5);
             }
             HostParameterKind::Utf8 => {
-                // 字符串 → `Utf8Text` 对象：与编译期文本常量同一载体
-                // （`{ [0] = _repr }`，字节逐槽 8 字节）。先探长度，再用
-                // 连续暂存缓冲接收 UTF-8 字节，最后分散进字节数组。
+                // Materialize the existing contiguous carrier after N-API
+                // confirms that the counted source range was initialized.
                 let ordinal = text_param_ordinal(index);
                 let label_base = 700u32 + u32::from(ordinal) * 10;
                 let length_ok = label_base;
                 let copy_ok = label_base + 1;
-                let copy_loop = label_base + 2;
-                let copy_end = label_base + 3;
                 let mut block = vec![
                     Lir::LoadI64(0),
                     Lir::StoreSlot(text_param_slot(index, TP_LEN)),
@@ -1545,6 +1546,7 @@ pub(super) fn node_method_wrapper_with_runtime(
                     // 暂存缓冲：count = 字节数 + 1（尾部留给 NUL），payload 为 8 字节槽。
                     Lir::LoadSlot(text_param_slot(index, TP_LEN)),
                     Lir::AddRaxImmediate(1),
+                    Lir::JumpIfZero(allocation_failure_label),
                 ]);
                 block.extend(array_runtime::array_allocate(
                     allocator,
@@ -1586,6 +1588,10 @@ pub(super) fn node_method_wrapper_with_runtime(
                     // 已分配暂存缓冲：走分配失败出口，先释放再报错。
                     Lir::Jump(allocation_failure_label),
                     Lir::Label(copy_ok),
+                    Lir::LoadSlot(text_param_slot(index, TP_INDEX)),
+                    Lir::LoadSlotToRcx(text_param_slot(index, TP_LEN)),
+                    Lir::Eq,
+                    Lir::JumpIfZero(allocation_failure_label),
                     // 字节数组：count = 字节数；按 `Array<u8>` + `Storage<u8>` 对象链分配。
                     Lir::LoadSlot(text_param_slot(index, TP_LEN)),
                 ]);
@@ -1626,38 +1632,15 @@ pub(super) fn node_method_wrapper_with_runtime(
                     Lir::LoadSlotToRcx(text_param_slot(index, TP_ARRAY)),
                     Lir::LoadSlot(text_param_slot(index, TP_OBJECT)),
                     Lir::StoreRcxToRaxDisplacement(object_repr_store.expect(TEXT_CARRIER_INVARIANT)),
-                    // 连续暂存字节 → 数组元素缓冲（u8 步长 1）。
+                    // The finalized carrier uses the fresh storage just
+                    // allocated above. Copy exactly the verified bytes.
                     Lir::LoadSlot(text_param_slot(index, TP_SCRATCH)),
                     Lir::AddRaxImmediate(array_runtime::ARRAY_ELEMENT_OFFSET),
                     Lir::StoreSlot(text_param_slot(index, TP_ELEMENT)),
-                    Lir::LoadSlot(text_param_slot(index, TP_ARRAY)),
-                    Lir::LoadFromRaxDisplacement(u8_layout.array_storage_offset),
-                    Lir::LoadFromRaxDisplacement(u8_layout.storage_base_offset),
-                    Lir::StoreSlot(text_param_slot(index, TP_CURSOR)),
-                    Lir::LoadI64(0),
-                    Lir::StoreSlot(text_param_slot(index, TP_INDEX)),
-                    Lir::Label(copy_loop),
-                    Lir::LoadSlot(text_param_slot(index, TP_INDEX)),
-                    Lir::LoadSlotToRcx(text_param_slot(index, TP_LEN)),
-                    Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
-                    Lir::JumpIfZero(copy_end),
-                    Lir::LoadSlot(text_param_slot(index, TP_ELEMENT)),
-                    Lir::LoadMemoryAtRax { width: 1, signed: false },
-                    Lir::StoreSlot(text_param_slot(index, TP_ARRAY_VALUE)),
-                    Lir::LoadSlot(text_param_slot(index, TP_CURSOR)),
-                    Lir::LoadSlotToRdx(text_param_slot(index, TP_ARRAY_VALUE)),
-                    Lir::StoreByteAtRaxFromRdx,
-                    Lir::LoadSlot(text_param_slot(index, TP_ELEMENT)),
-                    Lir::AddRaxImmediate(1),
-                    Lir::StoreSlot(text_param_slot(index, TP_ELEMENT)),
-                    Lir::LoadSlot(text_param_slot(index, TP_CURSOR)),
-                    Lir::AddRaxImmediate(1),
-                    Lir::StoreSlot(text_param_slot(index, TP_CURSOR)),
-                    Lir::LoadSlot(text_param_slot(index, TP_INDEX)),
-                    Lir::AddRaxImmediate(1),
-                    Lir::StoreSlot(text_param_slot(index, TP_INDEX)),
-                    Lir::Jump(copy_loop),
-                    Lir::Label(copy_end),
+                    Lir::LoadSlot(text_param_slot(index, TP_ARRAY_BASE)),
+                    Lir::LoadSlotToRcx(text_param_slot(index, TP_ELEMENT)),
+                    Lir::LoadSlotToRdx(text_param_slot(index, TP_LEN)),
+                    Lir::CopyBytes,
                 ]);
                 instructions.extend(block);
             }
@@ -2170,6 +2153,49 @@ mod tests {
             .count();
         assert!(frees >= 3, "暂存缓冲、字节数组、对象块都必须释放（实际 {frees} 次）");
         assert!(max_referenced_slot(&wrapper) < wrapper.slot_count, "文本编组槽必须落在帧内");
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn node_utf8_input_bulk_copy_preserves_the_counted_range() {
+        use super::super::{HostModule, X64ExtensionProgramInput, assemble_x64_extension_image};
+
+        // Win64 ABI: echo the already materialized guest object. Node's
+        // round trip observes the published length and every copied byte.
+        let method = HostMethod {
+            name: "echo".into(), symbol: "echo".into(),
+            parameters: vec![HostParameterKind::Utf8], returns: HostValueKind::Utf8,
+        };
+        let platform = X64Platform::windows_x64();
+        let guest = X64ProgramFunction {
+            name: "echo".into(), slot_count: 1,
+            instructions: vec![X64TextInstruction::LoadParam { index: 0, slot: 0 },
+                X64TextInstruction::LoadSlot(0), X64TextInstruction::Return],
+        };
+        let input = |carrier| X64ExtensionProgramInput::new(
+            platform, HostModule::Node, "node.exe".into(), Vec::new(), vec![guest.clone()], vec![method.clone()],
+            Vec::new(), None, ".node".into(), Some(carrier), None,
+        );
+        let mut incompatible = TEST_TEXT_CARRIER;
+        incompatible.u8_array.element_stride = 8;
+        let error = assemble_x64_extension_image(&input(incompatible)).unwrap_err();
+        assert!(error.contains("contiguous byte carrier"), "{error}");
+
+        let image = assemble_x64_extension_image(&input(TEST_TEXT_CARRIER)).unwrap();
+        let folder = boost_fs::temp::create_folder().unwrap();
+        let addon = folder.path().join("text.node");
+        std::fs::write(&addon, image.executable).unwrap();
+        let output = std::process::Command::new("node").args(["-e", r#"
+const assert = require('node:assert/strict');
+const {echo} = require(process.argv[1]);
+const mixed = String.fromCodePoint(0x4e2d, 0x1f600, 0, 0x7a);
+for (const text of ['', 'ASCII', mixed, mixed.repeat(4097), 'after large input']) {
+    assert.equal(echo(text), text);
+}
+assert.throws(() => echo(17), TypeError);
+assert.equal(echo(mixed), mixed);
+"#]).arg(addon).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 
     /// 只有文本返回、没有任何实参编组时，暂存缓冲的分配失败出口也必须定义。
