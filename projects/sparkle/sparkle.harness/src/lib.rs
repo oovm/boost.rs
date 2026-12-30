@@ -52,7 +52,7 @@ pub use scenario::{
 #[cfg(feature = "dx12")]
 pub use scene3d::{Dx12Scene3dRenderer, default_scene3d_renderer};
 pub use scene3d::{
-    Scene3d, Scene3dBlend, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dPresented, Scene3dRecord, Scene3dRenderer, Scene3dRun,
+    Scene3d, Scene3dBlend, Scene3dFrame, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dPresented, Scene3dRecord, Scene3dRenderer, Scene3dRun, Scene3dSky,
     Scene3dTexture, Scene3dView, run_scene3d_scenario,
 };
 pub use schedule::{

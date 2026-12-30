@@ -263,6 +263,24 @@ pub struct ResidentEvidence {
     pub depth: Vec<f32>,
 }
 
+/// Six-direction sky environment colours, in linear RGB (alpha ignored).
+/// Axes follow the view-projection world convention: +X/-X/+Y/-Y/+Z/-Z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneSky {
+    /// Direction towards +X.
+    pub positive_x: [f32; 4],
+    /// Direction towards -X.
+    pub negative_x: [f32; 4],
+    /// Direction towards +Y (up in the product projection).
+    pub positive_y: [f32; 4],
+    /// Direction towards -Y.
+    pub negative_y: [f32; 4],
+    /// Direction towards +Z.
+    pub positive_z: [f32; 4],
+    /// Direction towards -Z.
+    pub negative_z: [f32; 4],
+}
+
 /// One observation target of a resident scene.
 #[derive(Clone, Debug)]
 pub struct ResidentViewDesc {

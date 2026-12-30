@@ -87,11 +87,43 @@ pub struct Scene3dView {
     pub view_projection: [[f32; 4]; 4],
 }
 
+/// 六方向天空环境颜色（线性 RGB，alpha 忽略）；方向轴为 +X/-X/+Y/-Y/+Z/-Z。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scene3dSky {
+    /// 朝 +X 方向。
+    pub positive_x: [f32; 4],
+    /// 朝 -X 方向。
+    pub negative_x: [f32; 4],
+    /// 朝 +Y 方向。
+    pub positive_y: [f32; 4],
+    /// 朝 -Y 方向。
+    pub negative_y: [f32; 4],
+    /// 朝 +Z 方向。
+    pub positive_z: [f32; 4],
+    /// 朝 -Z 方向。
+    pub negative_z: [f32; 4],
+}
+
+impl Scene3dSky {
+    fn colors(&self) -> [[f32; 4]; 6] {
+        [
+            self.positive_x,
+            self.negative_x,
+            self.positive_y,
+            self.negative_y,
+            self.positive_z,
+            self.negative_z,
+        ]
+    }
+}
+
 /// 一个正式三维离屏场景：视图、几何表、材质表与实例表。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene3d {
     /// 观察视图。
     pub view: Scene3dView,
+    /// 可选六方向天空环境；不写对象 ID/深度，由视图投影反算方向。
+    pub sky: Option<Scene3dSky>,
     /// 几何表，不能为空。
     pub geometries: Vec<Scene3dGeometry>,
     /// 材质表，不能为空。
@@ -108,9 +140,16 @@ impl Scene3d {
         materials: Vec<Scene3dMaterial>,
         instances: Vec<Scene3dInstance>,
     ) -> Result<Self, OffscreenError> {
-        let scene = Self { view, geometries, materials, instances };
+        let scene = Self { view, sky: None, geometries, materials, instances };
         scene.validate()?;
         Ok(scene)
+    }
+
+    /// 设置六方向天空环境并校验颜色。
+    pub fn with_sky(mut self, sky: Scene3dSky) -> Result<Self, OffscreenError> {
+        self.sky = Some(sky);
+        self.validate()?;
+        Ok(self)
     }
 
     /// 校验视图尺寸、矩阵、几何/材质/实例引用与数值有限性。
@@ -124,6 +163,15 @@ impl Scene3d {
         }
         if has_non_finite_matrix(&self.view.view_projection) {
             return Err(OffscreenError::InvalidScene("view_projection contains non-finite values".to_string()));
+        }
+        if let Some(sky) = &self.sky {
+            for (index, colour) in sky.colors().into_iter().enumerate() {
+                if colour[..3].iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                    return Err(OffscreenError::InvalidScene(format!(
+                        "sky direction {index} must have finite RGB in 0..=1"
+                    )));
+                }
+            }
         }
         if self.geometries.is_empty() {
             return Err(OffscreenError::InvalidScene("3d scene needs at least one geometry".to_string()));
@@ -774,10 +822,24 @@ impl Dx12Scene3dRenderer {
                 .set_visibility(view_id, &visible)
                 .map_err(|error| OffscreenError::Device(error.to_string()))?;
         }
-        let stats = self
+        let resident = self
             .resident
             .as_mut()
-            .expect("resident scene exists after update")
+            .expect("resident scene exists after update");
+        resident
+            .set_view_sky(
+                view_id,
+                scene.sky.map(|sky| hardware_backend_dx12::SceneSky {
+                    positive_x: sky.positive_x,
+                    negative_x: sky.negative_x,
+                    positive_y: sky.positive_y,
+                    negative_y: sky.negative_y,
+                    positive_z: sky.positive_z,
+                    negative_z: sky.negative_z,
+                }),
+            )
+            .map_err(|error| OffscreenError::Device(error.to_string()))?;
+        let stats = resident
             .render(view_id)
             .map_err(|error| OffscreenError::Device(error.to_string()))?;
         #[cfg(windows)]

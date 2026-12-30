@@ -66,7 +66,7 @@ use windows::{
 
 use crate::{
     AdapterInfo, ComputeAdapterInfo, Probe3dCapability, Probe3dFrame, Probe3dRequest, ProgramCacheStats, ResidentEvidence, ResidentInstance,
-    ResidentSceneDesc, ResidentViewDesc, SceneBlendMode, SceneGeometry, SceneMaterial, SceneStats, SceneTexture, SharedBufferId, Vertex,
+    ResidentSceneDesc, ResidentViewDesc, SceneBlendMode, SceneGeometry, SceneMaterial, SceneSky, SceneStats, SceneTexture, SharedBufferId, Vertex,
     ViewFrameStats,
     ViewVisibility, classify_software,
     params::{BackendError, f32_param, resource_param, str_param, u32_param},
@@ -2463,6 +2463,7 @@ struct SceneView {
     groups: BTreeMap<BatchKey, SceneBatch>,
     object_group: BTreeMap<u32, BatchKey>,
     clear_color: [f32; 4],
+    sky: Option<SceneSky>,
 }
 
 struct SceneGpuGeometry {
@@ -2489,6 +2490,8 @@ struct SceneGpu {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
     pso_additive: ID3D12PipelineState,
+    sky_root: ID3D12RootSignature,
+    sky_pso: ID3D12PipelineState,
     geometries: BTreeMap<u64, SceneGpuGeometry>,
     views: BTreeMap<String, SceneGpuTargets>,
     /// One instance upload buffer per (view, batch group).
@@ -2774,6 +2777,81 @@ unsafe fn scene_upload_texture(
 /// PSO of the resident scene: vertex slot 0 holds `POSITION` + `TEXCOORD0`;
 /// instance slot 1 holds four matrix columns, the RGBA tint and the object id;
 /// materials sample an SRV table with a static wrapping linear sampler.
+unsafe fn scene_sky_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_BLEND_DESC, D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
+        D3D12_SHADER_BYTECODE,
+    };
+    unsafe {
+        let vs = include_bytes!(concat!(env!("OUT_DIR"), "/sky.vs"));
+        let ps = include_bytes!(concat!(env!("OUT_DIR"), "/sky.ps"));
+        let sky_root = D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 40 },
+            },
+        };
+        let root_desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: 1,
+            pParameters: &sky_root,
+            NumStaticSamplers: 0,
+            pStaticSamplers: std::ptr::null(),
+            Flags: windows::Win32::Graphics::Direct3D12::D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+        };
+        let mut blob = None;
+        let mut error_blob = None;
+        D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, Some(&mut error_blob)).map_err(dx_err)?;
+        let blob = blob.ok_or_else(|| dx_err_msg("sky root signature serialize null"))?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes).map_err(dx_err)?;
+        let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
+            VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() },
+            PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.as_ptr().cast(), BytecodeLength: ps.len() },
+            BlendState: D3D12_BLEND_DESC {
+                AlphaToCoverageEnable: false.into(),
+                IndependentBlendEnable: true.into(),
+                RenderTarget: std::mem::zeroed(),
+            },
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID,
+                CullMode: D3D12_CULL_MODE_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthClipEnable: true.into(),
+                ..Default::default()
+            },
+            DepthStencilState: D3D12_DEPTH_STENCIL_DESC {
+                DepthEnable: false.into(),
+                DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
+                ..Default::default()
+            },
+            InputLayout: D3D12_INPUT_LAYOUT_DESC::default(),
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 2,
+            RTVFormats: [
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                DXGI_FORMAT_R32_UINT,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_FORMAT_UNKNOWN,
+            ],
+            DSVFormat: DXGI_FORMAT_D32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let mut pso_desc = desc;
+        pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 0x0f;
+        pso_desc.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+        let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+        Ok((root, pso))
+    }
+}
+
 unsafe fn scene_pso(device: &ID3D12Device, additive: bool) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_BLEND_DESC, D3D12_COMPARISON_FUNC_LESS, D3D12_DEPTH_WRITE_MASK_ALL, D3D12_DEPTH_WRITE_MASK_ZERO,
@@ -2957,6 +3035,49 @@ unsafe fn scene_pso(device: &ID3D12Device, additive: bool) -> Result<(ID3D12Root
         let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
         Ok((root, pso))
     }
+}
+
+/// Inverts a row-vector 4x4 matrix; returns None when singular.
+pub(crate) fn invert_view_projection(matrix: [[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
+    let mut a = [[0f64; 8]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            a[row][col] = f64::from(matrix[row][col]);
+        }
+        a[row][4 + row] = 1.0;
+    }
+    for col in 0..4 {
+        let mut pivot = col;
+        for row in col + 1..4 {
+            if a[row][col].abs() > a[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        let divisor = a[col][col];
+        for value in &mut a[col] {
+            *value /= divisor;
+        }
+        for row in 0..4 {
+            if row == col {
+                continue;
+            }
+            let factor = a[row][col];
+            for k in 0..8 {
+                a[row][k] -= factor * a[col][k];
+            }
+        }
+    }
+    let mut out = [[0f32; 4]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            out[row][col] = a[row][4 + col] as f32;
+        }
+    }
+    Some(out)
 }
 
 fn scene_projection_constants(matrix: [[f32; 4]; 4]) -> [f32; 16] {
@@ -3200,6 +3321,18 @@ impl ResidentScene {
         Ok(())
     }
 
+    /// Sets or clears the six-direction sky environment for one view.
+    /// Colours are linear RGB; the sky pass is drawn behind opaque geometry and
+    /// does not depend on camera translation because directions come from inverse view-projection rays.
+    pub fn set_view_sky(&mut self, view_id: &str, sky: Option<SceneSky>) -> Result<()> {
+        let view = self
+            .views
+            .get_mut(view_id)
+            .ok_or_else(|| map_backend_err(BackendError(format!("scene view {view_id} is not defined"))))?;
+        view.sky = sky;
+        Ok(())
+    }
+
     /// Declares or updates a view; targets are recreated only when the size changes.
     ///
     /// # Errors
@@ -3229,7 +3362,7 @@ impl ResidentScene {
             None => {
                 self.views.insert(
                     desc.id.clone(),
-                    SceneView { desc: desc.clone(), groups: BTreeMap::new(), object_group: BTreeMap::new(), clear_color: [0.0; 4] },
+                    SceneView { desc: desc.clone(), groups: BTreeMap::new(), object_group: BTreeMap::new(), clear_color: [0.0; 4], sky: None },
                 );
             }
         }
@@ -3337,6 +3470,32 @@ impl ResidentScene {
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             let vp = scene_projection_constants(view.desc.view_projection);
             list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
+
+            if let Some(sky) = view.sky {
+                let inverse = invert_view_projection(view.desc.view_projection)
+                    .ok_or_else(|| dx_err_msg("sky view-projection is singular"))?;
+                let mut constants = [0f32; 40];
+                constants[..16].copy_from_slice(&scene_projection_constants(inverse));
+                for (slot, colour) in [
+                    sky.positive_x,
+                    sky.negative_x,
+                    sky.positive_y,
+                    sky.negative_y,
+                    sky.positive_z,
+                    sky.negative_z,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    constants[16 + slot * 4..16 + slot * 4 + 4].copy_from_slice(&colour);
+                }
+                list.SetPipelineState(&gpu.sky_pso);
+                list.SetGraphicsRootSignature(&gpu.sky_root);
+                list.SetGraphicsRoot32BitConstants(0, 40, constants.as_ptr().cast(), 0);
+                list.DrawInstanced(3, 1, 0, 0);
+                list.SetGraphicsRootSignature(&gpu.root);
+                list.SetGraphicsRoot32BitConstants(0, 16, vp.as_ptr().cast(), 0);
+            }
 
             // Opaque and alpha-masked batches first, then additive batches over the resolved frame.
             let mut ordered: Vec<_> = view.groups.iter().collect();
@@ -4004,6 +4163,7 @@ impl ResidentScene {
         }
         let (root, pso) = unsafe { scene_pso(&self.device, false)? };
         let (_, pso_additive) = unsafe { scene_pso(&self.device, true)? };
+        let (sky_root, sky_pso) = unsafe { scene_sky_pso(&self.device)? };
         let mut targets = BTreeMap::new();
         for (id, view) in &self.views {
             targets.insert(id.clone(), unsafe { scene_gpu_view(&self.device, &view.desc)? });
@@ -4023,6 +4183,8 @@ impl ResidentScene {
             root,
             pso,
             pso_additive,
+            sky_root,
+            sky_pso,
             geometries: geometry_gpu,
             views: targets,
             buffers: BTreeMap::new(),

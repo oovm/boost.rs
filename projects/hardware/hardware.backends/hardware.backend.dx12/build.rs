@@ -26,6 +26,7 @@ fn compile_shaders() {
     }
     let source = include_bytes!("src/preview.hlsl");
     let scene_source = include_bytes!("src/scene.hlsl");
+    let sky_source = include_bytes!("src/sky.hlsl");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let msaa = [Define { name: c"MSAA".as_ptr(), definition: c"1".as_ptr() }, Define { name: ptr::null(), definition: ptr::null() }];
     for (source, name, entry, target, artifact, multi) in [
@@ -41,6 +42,8 @@ fn compile_shaders() {
         (source.as_slice(), c"preview.hlsl", c"ps_post", c"ps_5_1", "preview.post", false),
         (scene_source.as_slice(), c"scene.hlsl", c"vs_main", c"vs_5_0", "scene.vs", false),
         (scene_source.as_slice(), c"scene.hlsl", c"ps_main", c"ps_5_0", "scene.ps", false),
+        (sky_source.as_slice(), c"sky.hlsl", c"vs_sky", c"vs_5_0", "sky.vs", false),
+        (sky_source.as_slice(), c"sky.hlsl", c"ps_sky", c"ps_5_0", "sky.ps", false),
     ] {
         let (mut code, mut log) = (ptr::null_mut(), ptr::null_mut());
         let defines = if multi { msaa.as_ptr().cast() } else { ptr::null() };
@@ -66,6 +69,7 @@ fn compile_shaders() {
 fn main() {
     println!("cargo:rerun-if-changed=src/preview.hlsl");
     println!("cargo:rerun-if-changed=src/scene.hlsl");
+    println!("cargo:rerun-if-changed=src/sky.hlsl");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         compile_shaders();
