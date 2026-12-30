@@ -18,6 +18,8 @@ pub enum NativeHeapError {
     InvalidReferenceOffset,
     /// The requested object alignment is not a nonzero power of two.
     InvalidAlignment,
+    /// The initialized element count exceeds the allocation.
+    InvalidElementExtent,
     /// The requested object size or allocation cannot be represented.
     AllocationTooLarge,
     /// A nonzero pointer did not identify a live object in this heap domain.
@@ -57,18 +59,64 @@ struct PublishedFrame {
 pub struct TraceRegion {
     bytes: usize,
     reference_offsets: Arc<[usize]>,
+    conditional: Arc<[ConditionalReference]>,
+}
+
+/// An aligned reference word that exists only under the given discriminants.
+#[derive(Debug, Clone)]
+pub struct ConditionalReference {
+    /// Byte offset of the managed object base pointer.
+    pub offset: usize,
+    /// Outer to inner tests. A failed test skips the remaining tests and slot.
+    pub guards: Box<[DiscriminantTest]>,
+}
+
+/// Tests an integer tag at an aligned word offset, using its physical width.
+#[derive(Debug, Clone, Copy)]
+pub struct DiscriminantTest {
+    /// Byte offset of the tag, relative to the region.
+    pub offset: usize,
+    /// Activity condition, as a native word or a 32-bit tag.
+    pub value: Discriminant,
+}
+
+/// Supported physical widths for discriminant tests.
+#[derive(Debug, Clone, Copy)]
+pub enum Discriminant {
+    /// A tag stored as a native word.
+    Word(usize),
+    /// A 32-bit tag starting at the word offset.
+    U32(u32),
 }
 
 impl TraceRegion {
     /// Validates byte offsets relative to the start of the region.
     pub fn new(bytes: usize, reference_offsets: impl Into<Arc<[usize]>>) -> Result<Self, NativeHeapError> {
+        Self::with_conditions(bytes, reference_offsets, [])
+    }
+
+    /// Validates unconditional references and ordered conditional paths.
+    pub fn with_conditions(
+        bytes: usize,
+        reference_offsets: impl Into<Arc<[usize]>>,
+        conditional: impl Into<Arc<[ConditionalReference]>>,
+    ) -> Result<Self, NativeHeapError> {
         let reference_offsets = reference_offsets.into();
-        if reference_offsets.iter().any(|offset| {
-            offset % WORD != 0 || offset.checked_add(WORD).is_none_or(|end| end > bytes)
+        let conditional = conditional.into();
+        let valid = |offset: usize, width| offset % WORD == 0 && offset.checked_add(width).is_some_and(|end| end <= bytes);
+        if reference_offsets.iter().any(|&offset| !valid(offset, WORD)) || conditional.iter().any(|reference| {
+            !valid(reference.offset, WORD) || reference.guards.is_empty() || reference.guards.iter().any(|test| {
+                let width = match test.value { Discriminant::Word(_) => WORD, Discriminant::U32(_) => size_of::<u32>() };
+                !valid(test.offset, width) || test.offset == reference.offset
+            })
         }) {
             return Err(NativeHeapError::InvalidReferenceOffset);
         }
-        Ok(Self { bytes, reference_offsets })
+        Ok(Self { bytes, reference_offsets, conditional })
+    }
+
+    fn has_references(&self) -> bool {
+        !self.reference_offsets.is_empty() || !self.conditional.is_empty()
     }
 }
 
@@ -78,6 +126,7 @@ struct Allocation {
     requested_bytes: usize,
     prefix: TraceRegion,
     elements: Option<(TraceRegion, usize)>,
+    initialized: usize,
 }
 
 impl Allocation {
@@ -87,15 +136,30 @@ impl Allocation {
 
     fn visit_references(&self, mut visit: impl FnMut(usize)) {
         let mut region = |shape: &TraceRegion, base: usize| {
+            let read = |offset: usize| self.storage[self.start + (base + offset) / WORD].get();
             for offset in shape.reference_offsets.iter() {
-                visit(self.storage[self.start + (base + *offset) / WORD].get());
+                visit(read(*offset));
+            }
+            for reference in shape.conditional.iter() {
+                if reference.guards.iter().all(|test| {
+                    let word = read(test.offset);
+                    match test.value {
+                        Discriminant::Word(expected) => word == expected,
+                        Discriminant::U32(expected) => {
+                            let bytes = word.to_ne_bytes();
+                            u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == expected
+                        }
+                    }
+                }) {
+                    visit(read(reference.offset));
+                }
             }
         };
         region(&self.prefix, 0);
-        if let Some((element, count)) = &self.elements
-            && !element.reference_offsets.is_empty()
+        if let Some((element, _)) = &self.elements
+            && element.has_references()
         {
-            for index in 0..*count {
+            for index in 0..self.initialized {
                 region(element, self.prefix.bytes + index * element.bytes);
             }
         }
@@ -232,12 +296,29 @@ impl NativeHeap {
         prefix: TraceRegion,
         elements: Option<(TraceRegion, usize)>,
     ) -> Result<*mut u8, NativeHeapError> {
+        let initialized = elements.as_ref().map_or(0, |(_, count)| *count);
+        self.allocate_with_extent(alignment, prefix, elements, initialized)
+    }
+
+    /// Allocates capacity while tracing only the initialized prefix of trailing
+    /// elements. Fixed fields are always covered by their own descriptor.
+    /// The same ownership and safepoint rules as allocate apply.
+    pub fn allocate_with_extent(
+        &mut self,
+        alignment: usize,
+        prefix: TraceRegion,
+        elements: Option<(TraceRegion, usize)>,
+        initialized: usize,
+    ) -> Result<*mut u8, NativeHeapError> {
         if !alignment.is_power_of_two() {
             return Err(NativeHeapError::InvalidAlignment);
         }
+        if initialized > elements.as_ref().map_or(0, |(_, count)| *count) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
         let mut bytes = prefix.bytes;
         if let Some((element, count)) = &elements {
-            if !element.reference_offsets.is_empty() && (prefix.bytes % WORD != 0 || element.bytes % WORD != 0) {
+            if element.has_references() && (prefix.bytes % WORD != 0 || element.bytes % WORD != 0) {
                 return Err(NativeHeapError::InvalidReferenceOffset);
             }
             bytes = element.bytes.checked_mul(*count).and_then(|extra| bytes.checked_add(extra))
@@ -255,7 +336,7 @@ impl NativeHeap {
             return Err(NativeHeapError::InvalidAlignment);
         }
         let pointer = storage.as_mut_ptr().wrapping_add(start).cast::<u8>();
-        let object = Allocation { storage, start, requested_bytes: bytes, prefix, elements };
+        let object = Allocation { storage, start, requested_bytes: bytes, prefix, elements, initialized };
         let backing_bytes = object.backing_bytes();
         let slot = if let Some(slot) = self.free.pop() {
             self.objects[slot] = Some(object);
@@ -276,6 +357,19 @@ impl NativeHeap {
     /// Counts tracked live allocations.
     pub fn live_count(&self) -> usize {
         self.by_address.len()
+    }
+
+    /// Publishes the initialized prefix of this allocation. The caller has
+    /// finished initializing all newly visible reference words before the call.
+    /// Logical container lengths and borrowed views are managed by the caller.
+    pub fn set_initialized(&mut self, base: usize, initialized: usize) -> Result<(), NativeHeapError> {
+        let slot = *self.by_address.get(&base).ok_or(NativeHeapError::UnknownReference(base))?;
+        let object = self.objects[slot].as_mut().expect("mapped native slot must be live");
+        if !object.elements.as_ref().is_some_and(|(_, count)| initialized <= *count) {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        object.initialized = initialized;
+        Ok(())
     }
 
     /// Reads the current counters without collecting or walking the object graph.

@@ -6,7 +6,7 @@
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod file;
 
-use interpreter_gc::native::{NativeHeap, NativeHeapError, TraceRegion};
+use interpreter_gc::native::{ConditionalReference, Discriminant, DiscriminantTest, NativeHeap, NativeHeapError, TraceRegion};
 pub use interpreter_gc::native::{NativeHeapStats as HeapStatsV0, NativeHostRoot as HostRootV0};
 use std::{mem::size_of, ptr, slice};
 
@@ -19,6 +19,30 @@ pub struct RegionV0 {
     pub bytes: usize,
     pub reference_offsets: *const usize,
     pub reference_count: usize,
+}
+
+/// Physical tag in a conditional reference path. Width is 4 or sizeof(usize).
+#[repr(C)]
+pub struct TagTestV0 {
+    pub offset: usize,
+    pub width: usize,
+    pub expected: usize,
+}
+
+/// Reference word active only if every test in the path succeeds, in order.
+#[repr(C)]
+pub struct ConditionalReferenceV0 {
+    pub offset: usize,
+    pub tests: *const TagTestV0,
+    pub test_count: usize,
+}
+
+/// Trace descriptor for a region that can contain tagged values.
+#[repr(C)]
+pub struct GuardedRegionV0 {
+    pub fixed: RegionV0,
+    pub conditional: *const ConditionalReferenceV0,
+    pub conditional_count: usize,
 }
 
 /// Stable status codes. Out parameters are written only on success.
@@ -37,6 +61,7 @@ impl From<NativeHeapError> for Status {
     fn from(error: NativeHeapError) -> Self {
         match error {
             NativeHeapError::InvalidAlignment | NativeHeapError::InvalidReferenceOffset => Self::InvalidLayout,
+            NativeHeapError::InvalidElementExtent => Self::InvalidArgument,
             NativeHeapError::InvalidRootSlot | NativeHeapError::InactiveRootFrame => Self::InvalidRoot,
             NativeHeapError::UnknownReference(_) => Self::UnknownReference,
             NativeHeapError::AllocationTooLarge | NativeHeapError::RootIdentityExhausted => Self::ResourceExhausted,
@@ -164,14 +189,42 @@ pub unsafe extern "C" fn nyar_gc_v0_release_host_root(heap: *mut Heap, root: *co
 }
 
 unsafe fn copy_region(region: &RegionV0) -> Result<TraceRegion, Status> {
-    if region.reference_count == 0 {
-        return TraceRegion::new(region.bytes, []).map_err(Status::from);
+    let offsets = unsafe { descriptor_slice(region.reference_offsets, region.reference_count) }?;
+    TraceRegion::new(region.bytes, offsets).map_err(Status::from)
+}
+
+// The caller provides valid, readable descriptor data for the duration of
+// the call. Check representability before forming the slice.
+unsafe fn descriptor_slice<'a, T>(data: *const T, count: usize) -> Result<&'a [T], Status> {
+    if count == 0 {
+        return Ok(&[]);
     }
-    if region.reference_offsets.is_null() || region.reference_count > isize::MAX as usize / size_of::<usize>() {
+    if data.is_null() || !data.is_aligned() || count > isize::MAX as usize / size_of::<T>() {
         return Err(Status::InvalidLayout);
     }
-    let offsets = unsafe { slice::from_raw_parts(region.reference_offsets, region.reference_count) };
-    TraceRegion::new(region.bytes, offsets).map_err(Status::from)
+    Ok(unsafe { slice::from_raw_parts(data, count) })
+}
+
+unsafe fn copy_guarded_region(region: &GuardedRegionV0) -> Result<TraceRegion, Status> {
+    let offsets = unsafe { descriptor_slice(region.fixed.reference_offsets, region.fixed.reference_count) }?;
+    let conditional = unsafe { descriptor_slice(region.conditional, region.conditional_count) }?;
+    let mut references = Vec::new();
+    references.try_reserve_exact(conditional.len()).map_err(|_| Status::ResourceExhausted)?;
+    for reference in conditional {
+        let tests = unsafe { descriptor_slice(reference.tests, reference.test_count) }?;
+        let mut guards = Vec::new();
+        guards.try_reserve_exact(tests.len()).map_err(|_| Status::ResourceExhausted)?;
+        for test in tests {
+            let value = match test.width {
+                4 => Discriminant::U32(u32::try_from(test.expected).map_err(|_| Status::InvalidLayout)?),
+                n if n == size_of::<usize>() => Discriminant::Word(test.expected),
+                _ => return Err(Status::InvalidLayout),
+            };
+            guards.push(DiscriminantTest { offset: test.offset, value });
+        }
+        references.push(ConditionalReference { offset: reference.offset, guards: guards.into_boxed_slice() });
+    }
+    TraceRegion::with_conditions(region.fixed.bytes, offsets, references).map_err(Status::from)
 }
 
 /// Allocates a zeroed object. A null element descriptor selects a fixed-size object.
@@ -190,6 +243,39 @@ pub unsafe extern "C" fn nyar_gc_v0_allocate(
     count: usize,
     out: *mut *mut u8,
 ) -> Status {
+    unsafe { allocate_with(heap, alignment, prefix, element, count, count, out, copy_region) }
+}
+
+/// Allocates a zeroed object with conditionally traced reference words.
+/// Descriptors are copied. Trailing capacity is initially outside the traced
+/// extent. Publish initialized elements with `nyar_gc_v0_set_initialized`.
+///
+/// # Safety
+/// A non-null heap must be live and exclusively accessible. Descriptors (and
+/// nested slices) must be valid, aligned and readable. A non-null out pointer
+/// must be disjoint from the heap and valid for an aligned pointer write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_allocate_guarded(
+    heap: *mut Heap,
+    alignment: usize,
+    prefix: *const GuardedRegionV0,
+    element: *const GuardedRegionV0,
+    count: usize,
+    out: *mut *mut u8,
+) -> Status {
+    unsafe { allocate_with(heap, alignment, prefix, element, count, 0, out, copy_guarded_region) }
+}
+
+unsafe fn allocate_with<T>(
+    heap: *mut Heap,
+    alignment: usize,
+    prefix: *const T,
+    element: *const T,
+    count: usize,
+    initialized: usize,
+    out: *mut *mut u8,
+    copy: unsafe fn(&T) -> Result<TraceRegion, Status>,
+) -> Status {
     if out.is_null() || (element.is_null() && count != 0) {
         return Status::InvalidArgument;
     }
@@ -201,21 +287,37 @@ pub unsafe extern "C" fn nyar_gc_v0_allocate(
     else {
         return Status::InvalidArgument;
     };
-    let prefix = match unsafe { copy_region(prefix) } {
+    let prefix = match unsafe { copy(prefix) } {
         Ok(region) => region,
         Err(status) => return status,
     };
-    let elements = match unsafe { element.as_ref().map(|region| copy_region(region)).transpose() } {
+    let elements = match unsafe { element.as_ref().map(|region| copy(region)).transpose() } {
         Ok(region) => region.map(|region| (region, count)),
         Err(status) => return status,
     };
-    match heap.0.allocate(alignment, prefix, elements) {
+    match heap.0.allocate_with_extent(alignment, prefix, elements, initialized) {
         Ok(base) => {
             unsafe { ptr::write(out, base) };
             Status::Ok
         }
         Err(error) => error.into(),
     }
+}
+
+/// Publishes a contiguous initialized extent in a trailing array. Reducing
+/// it removes edges beyond that extent. Fixed objects have no such extent.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. Any newly visible active
+/// reference slot must contain null or a live base in this heap, and any view
+/// still able to read removed elements must keep the required objects live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_set_initialized(heap: *mut Heap, base: *const u8, count: usize) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() })
+    else {
+        return Status::InvalidArgument;
+    };
+    heap.0.set_initialized(base.addr(), count).map_or_else(Status::from, |()| Status::Ok)
 }
 
 /// Collects after all live roots have been published; reports the number of swept objects.
@@ -352,6 +454,61 @@ mod tests {
             assert_eq!(nyar_gc_v0_stats(heap.0, &mut stats), Status::Ok);
             assert_eq!(stats.live_backing_bytes, 0);
             assert_eq!(stats.acquired_bytes, stats.reclaimed_bytes);
+        }
+    }
+
+    #[test]
+    fn repeated_tagged_regions_trace_only_active_nested_references() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let empty = RegionV0 { bytes: 0, reference_offsets: ptr::null(), reference_count: 0 };
+        let prefix = GuardedRegionV0 { fixed: empty, conditional: ptr::null(), conditional_count: 0 };
+        let (mut array, mut child, mut swept) = (ptr::null_mut(), ptr::null_mut(), 0);
+        // The array and its child are reachable before collection, and the mutator
+        // finishes each tag transition before reaching a safepoint.
+        unsafe {
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_allocate(heap.0, word, &prefix.fixed, ptr::null(), 0, &mut child), Status::Ok);
+            {
+                let tests = [TagTestV0 { offset: 0, width: 4, expected: 1 },
+                    TagTestV0 { offset: word, width: word, expected: 2 }];
+                let references = [ConditionalReferenceV0 { offset: 2 * word, tests: tests.as_ptr(), test_count: tests.len() }];
+                let element = GuardedRegionV0 {
+                    fixed: RegionV0 { bytes: 3 * word, reference_offsets: ptr::null(), reference_count: 0 },
+                    conditional: references.as_ptr(), conditional_count: references.len(),
+                };
+                assert_eq!(nyar_gc_v0_allocate_guarded(heap.0, word, &prefix, &element, 4, &mut array), Status::Ok);
+                assert_eq!(nyar_gc_v0_set_root(heap.0, 0, array), Status::Ok);
+            }
+            let slot = array.cast::<usize>();
+            // Element zero has a false outer tag, element one a false inner
+            // tag. Their payload bits are deliberately not heap addresses.
+            slot.add(1).write(2);
+            slot.add(2).write(123);
+            slot.add(3).cast::<u32>().write(1);
+            slot.add(4).write(123);
+            slot.add(5).write(456);
+            // The final element owns the only live edge to the child.
+            slot.add(6).write(usize::MAX);
+            slot.add(6).cast::<u32>().write(1);
+            slot.add(7).write(2);
+            slot.add(8).write(child.addr());
+            // This slot is outside the initialized extent. Its active tags
+            // must not cause the collector to read the invalid payload.
+            slot.add(9).cast::<u32>().write(1);
+            slot.add(10).write(2);
+            slot.add(11).write(456);
+            assert_eq!(nyar_gc_v0_set_initialized(heap.0, array, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_initialized(heap.0, array, 5), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 0);
+            slot.add(7).write(0);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1);
+            assert_eq!(slot.add(8).read(), child.addr());
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 1);
         }
     }
 

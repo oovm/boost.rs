@@ -7,7 +7,7 @@ use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 use compiler_emitter::emitter_backend_machine::{
     X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program,
 };
-use interpreter_gc::native::{NativeHeap, TraceRegion};
+use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -131,6 +131,7 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
+        make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("hold_root", "nyar_gc_v0_hold_host_root", 3),
         make_thunk("resolve_root", "nyar_gc_v0_resolve_host_root", 3),
         make_thunk("release_root", "nyar_gc_v0_release_host_root", 2),
@@ -154,6 +155,7 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let allocate: unsafe extern "system" fn(*mut c_void, usize, *const Region, *const Region, usize, *mut *mut u8) -> u32 =
             std::mem::transmute(symbol(&module, c"allocate"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
+        let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         type RootToken = [usize; 2];
         let hold_root: unsafe extern "system" fn(*mut c_void, *mut u8, *mut RootToken) -> u32 =
             std::mem::transmute(symbol(&module, c"hold_root"));
@@ -182,11 +184,18 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(release_root(foreign, &token), 3);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 0);
+        let mut accounting = NativeHeapStats::default();
+        assert_eq!(stats(heap, &mut accounting), 0);
+        assert_eq!(accounting.live_requested_bytes, 3 * word);
+        assert_eq!(accounting.live_objects, 1);
         assert_eq!(resolve_root(heap, &token, &mut borrowed), 0);
         assert_eq!(borrowed, base);
         assert_eq!(release_root(heap, &token), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 1);
+        assert_eq!(stats(heap, &mut accounting), 0);
+        assert_eq!(accounting.live_backing_bytes, 0);
+        assert_eq!(accounting.reclaimed_objects, 1);
         borrowed = ptr::null_mut();
         assert_eq!(resolve_root(heap, &token, &mut borrowed), 3);
         assert!(borrowed.is_null());
