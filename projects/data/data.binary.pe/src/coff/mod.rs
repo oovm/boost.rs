@@ -1,5 +1,12 @@
 use std::fmt;
 
+const RELOCATION_SIZE: usize = 10;
+const IMAGE_SCN_LNK_NRELOC_OVFL: u32 = 0x0100_0000;
+
+fn has_extended_relocations(section: &CoffSection) -> bool {
+    section.relocations.len() > usize::from(u16::MAX)
+}
+
 /// `COFF` 写出错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoffWriteError {
@@ -189,9 +196,13 @@ impl CoffObjectWriter {
 
         for section in &object.sections {
             section_reloc_offsets.push(u32::try_from(raw_data_offset).map_err(|_| CoffWriteError::OffsetOverflow)?);
-            raw_data_offset += section.relocations.len() * 10;
+            let count = section.relocations.len().checked_add(usize::from(has_extended_relocations(section)))
+                .ok_or(CoffWriteError::RelocationCountOverflow)?;
+            u32::try_from(count).map_err(|_| CoffWriteError::RelocationCountOverflow)?;
+            raw_data_offset = count.checked_mul(RELOCATION_SIZE).and_then(|size| raw_data_offset.checked_add(size))
+                .ok_or(CoffWriteError::OffsetOverflow)?;
             section_raw_offsets.push(u32::try_from(raw_data_offset).map_err(|_| CoffWriteError::OffsetOverflow)?);
-            raw_data_offset += section.data.len();
+            raw_data_offset = raw_data_offset.checked_add(section.data.len()).ok_or(CoffWriteError::OffsetOverflow)?;
         }
 
         let symbol_table_offset = u32::try_from(raw_data_offset).map_err(|_| CoffWriteError::OffsetOverflow)?;
@@ -217,14 +228,22 @@ impl CoffObjectWriter {
             bytes.extend_from_slice(&relocation_offset.to_le_bytes());
             // PointerToLinenumbers, even when NumberOfLinenumbers is zero.
             bytes.extend_from_slice(&0u32.to_le_bytes());
-            bytes.extend_from_slice(
-                &(u16::try_from(section.relocations.len()).map_err(|_| CoffWriteError::RelocationCountOverflow)?).to_le_bytes(),
-            );
+            let extended = has_extended_relocations(section);
+            let count = if extended { u16::MAX } else { section.relocations.len() as u16 };
+            let flags = (section.characteristics & !IMAGE_SCN_LNK_NRELOC_OVFL)
+                | if extended { IMAGE_SCN_LNK_NRELOC_OVFL } else { 0 };
+            bytes.extend_from_slice(&count.to_le_bytes());
             bytes.extend_from_slice(&0u16.to_le_bytes());
-            bytes.extend_from_slice(&section.characteristics.to_le_bytes());
+            bytes.extend_from_slice(&flags.to_le_bytes());
         }
 
         for section in &object.sections {
+            if has_extended_relocations(section) {
+                // The first entry is a count, including itself, and is not a fixup.
+                let count = (section.relocations.len() + 1) as u32;
+                bytes.extend_from_slice(&count.to_le_bytes());
+                bytes.extend_from_slice(&[0; RELOCATION_SIZE - 4]);
+            }
             for relocation in &section.relocations {
                 let symbol_index = *symbol_name_to_index
                     .get(&relocation.symbol_name)
