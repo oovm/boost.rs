@@ -325,6 +325,65 @@ layout_alignment:
     }), "{:?}", rejected.diagnostics);
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
+fn selected_array_provider_carries_values_without_the_default_storage() {
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    let folder = boost_fs::temp::create_folder().unwrap();
+    let root = folder.path().to_owned();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let contract = r#"namespace std.collection;
+[host_contract] class Array<T> { fallback: T }
+[host_contract] micro create(value: i64) -> [i64]
+[host_contract] micro read(value: [i64]) -> i64
+"#;
+    let provider = r#"namespace adapter;
+[host_provider(std::collection::Array)] class Representation<U> { tag: u8, value: U }
+[host_provider(std::collection::create)] micro create(value: i64) -> Representation<i64> {
+    return Representation::<i64> { tag: 7_u8, value: value }
+}
+[host_provider(std::collection::read)] micro read(value: Representation<i64>) -> i64 { return value.value }
+"#;
+    let source = r#"namespace app;
+[export] micro probe(seed: i64) -> i64 {
+    let array: [i64] = std::collection::create(seed)
+    return std::collection::read(array)
+}
+"#;
+    let target = "x86_64-pc-windows-msvc";
+    write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
+    write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider)], target, Some("library"));
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
+    let delivery = selected_test_heap();
+    for (output, heap) in [("ordinary", None), ("traced", Some(delivery))] {
+        let mut request = plan(PlanRequest {
+            project_dir: root.join("app"), output_dir: Some(root.join(output)), resolved: resolve_platform_target("node").unwrap(),
+        }).unwrap();
+        request.win64_managed_extension = heap;
+        let outcome = compile(&request, CompileOptions::default()).unwrap();
+        assert!(outcome.success, "{output}: {:?}", outcome.diagnostics);
+        let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+        let run = Command::new("node").args(["-e", r#"
+            const assert = require('node:assert/strict');
+            const addon = require(process.argv[1]);
+            for (const seed of [-45n, 14n]) assert.equal(addon.probe(seed), seed);
+        "#, artifact.as_str()]).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    }
+
+    // A carrier alone does not supply the array literal constructor. The
+    // fallback field must not be used to materialize a selected array.
+    fs::write(root.join("app/source/main.v"), source.replace("std::collection::create(seed)", "[seed]")).unwrap();
+    let request = plan(PlanRequest {
+        project_dir: root.join("app"), output_dir: Some(root.join("missing-constructor")),
+        resolved: resolve_platform_target("node").unwrap(),
+    }).unwrap();
+    let rejected = compile(&request, CompileOptions::default()).unwrap();
+    assert!(!rejected.success && rejected.artifacts.is_empty());
+    assert!(rejected.diagnostics.iter().any(|d| d.message().contains("no selected array construction binding")), "{:?}", rejected.diagnostics);
+}
+
 /// A provider can introduce demand for another contract through an ordinary helper.
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]

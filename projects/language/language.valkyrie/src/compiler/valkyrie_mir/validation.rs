@@ -182,7 +182,9 @@ impl ValkyrieMir {
                                         };
                                         // 泛型 callee 的声明签名带 binder 形参：调用点按结构化匹配代入
                                         // `(owner, ordinal) → 实参类型身份`，同一 binder 只允许一个绑定。
-                                        if !unify_call_signature(linked, *actual, *expected, &mut bindings, true) {
+                                        if !selected_array_representation_pair(linked, *actual, *expected)
+                                            && !unify_call_signature(linked, *actual, *expected, &mut bindings, true)
+                                        {
                                             return Err(ValkyrieMirError::CallArgumentTypeMismatch {
                                                 function: *key,
                                                 callee: *callee,
@@ -205,7 +207,9 @@ impl ValkyrieMir {
                                         // callee 的返回类型可能只由自身 binder 参数化（参数里不出现，如
                                         // `SwissTable.new(capacity) -> SwissTable<K, V>`），因此结果类型也必须
                                         // 作为该返回签名的实例来匹配；参数阶段已建立的绑定仍必须一致。
-                                        if !unify_call_signature(linked, *actual, callee_record.return_type, &mut bindings, true) {
+                                        if !selected_array_representation_pair(linked, *actual, callee_record.return_type)
+                                            && !unify_call_signature(linked, *actual, callee_record.return_type, &mut bindings, true)
+                                        {
                                             return Err(ValkyrieMirError::CallResultTypeMismatch {
                                                 function: *key,
                                                 callee: *callee,
@@ -1066,6 +1070,17 @@ fn host_provider_declarations_compatible(linked: &LinkedSemanticProgram, left: T
         declaration
     }
     canonical(left, &linked.host_provider_type_aliases) == canonical(right, &linked.host_provider_type_aliases)
+}
+
+// The selected closed representation is a witness for these two exact types.
+// In particular a dynamic array keeps its own language identity and is not
+// implicitly interchangeable with any class that happens to have its layout.
+fn selected_array_representation_pair(linked: &LinkedSemanticProgram, left: TypeId, right: TypeId) -> bool {
+    let selected = |array, provider| {
+        matches!(linked.types.get(&array).map(|row| &row.kind), Some(CanonicalTypeKind::Array { length: None, .. }))
+            && linked.closed_host_representations.get(&array) == Some(&provider)
+    };
+    selected(left, right) || selected(right, left)
 }
 
 fn matches_declared_type(linked: &LinkedSemanticProgram, actual: TypeId, declared: TypeId) -> bool {

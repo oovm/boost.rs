@@ -81,6 +81,7 @@ pub(super) fn host_provider_types_compatible(
     declared: &ValkyrieType,
     actual: &ValkyrieType,
     structs: &[crate::compiler::mir::MirStruct],
+    array_owner: Option<compiler_types::ItemId>,
 ) -> bool {
     use std::collections::BTreeMap;
     let aliases: BTreeMap<_, _> = structs
@@ -90,17 +91,29 @@ pub(super) fn host_provider_types_compatible(
     if aliases.is_empty() {
         return false;
     }
-    fn normalize(ty: &ValkyrieType, aliases: &BTreeMap<compiler_types::ItemId, compiler_types::ItemId>) -> ValkyrieType {
-        match ty {
-            ValkyrieType::Nominal { declaration, arguments, primitive_identity } => ValkyrieType::Nominal {
-                declaration: aliases.get(declaration).copied().unwrap_or(*declaration),
-                arguments: arguments.iter().map(|argument| normalize(argument, aliases)).collect(),
+    call_site_type_compatible(
+        &normalize_host_provider_type(declared, &aliases, array_owner),
+        &normalize_host_provider_type(actual, &aliases, array_owner),
+    )
+}
+
+pub(crate) fn normalize_host_provider_type(ty: &ValkyrieType, aliases: &std::collections::BTreeMap<compiler_types::ItemId, compiler_types::ItemId>, array_owner: Option<compiler_types::ItemId>) -> ValkyrieType {
+    let normalize = |ty| normalize_host_provider_type(ty, aliases, array_owner);
+    match ty {
+        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => {
+            let selected = aliases.get(declaration).copied();
+            if selected.is_some() && selected == array_owner && let [element] = arguments.as_slice() {
+                return ValkyrieType::Array(Box::new(normalize(element)));
+            }
+            ValkyrieType::Nominal {
+                declaration: selected.unwrap_or(*declaration),
+                arguments: arguments.iter().map(normalize).collect(),
                 primitive_identity: primitive_identity.clone(),
-            },
-            _ => ty.clone(),
+            }
         }
+        ValkyrieType::Array(element) => ValkyrieType::Array(Box::new(normalize(element))),
+        _ => ty.clone(),
     }
-    call_site_type_compatible(&normalize(declared, &aliases), &normalize(actual, &aliases))
 }
 
 /// 文本编码与名义声明的调用边界兼容：字符串常量按 SMIR007 文本常量条款只携带

@@ -10,6 +10,7 @@ use compiler_types::{ItemId, ItemInstanceId, SourceSpan};
 use crate::compiler::{
     emitter::backend_contract::interop::function_host_provider_target,
     hir::{control_flow_validation::compatibility::display_type, overload::has_unresolved_generic_arguments},
+    mir::validation::normalize_host_provider_type,
     mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
     semantic::{closure::{DeclarationKey, DeclarationKind}, operator_members::MemberSelector},
     syntax::surface::ParseError,
@@ -215,6 +216,7 @@ pub fn resolve_host_provider_bindings(
     hirs: &[&HirModule],
     bindings: &[CompilerHostProviderBinding],
     selected_type_bindings: &BTreeMap<ItemId, ItemId>,
+    array_owner: Option<ItemId>,
 ) -> Result<Vec<ResolvedHostProviderBinding>, ParseError> {
     if bindings.is_empty() {
         return Ok(Vec::new());
@@ -227,9 +229,9 @@ pub fn resolve_host_provider_bindings(
         for family in instances.values_mut() {
             for (parameters, result) in family.signatures.values_mut() {
                 for parameter in parameters {
-                    *parameter = normalize_host_provider_type(parameter, selected_type_bindings);
+                    *parameter = normalize_host_provider_type(parameter, selected_type_bindings, array_owner);
                 }
-                *result = normalize_host_provider_type(result, selected_type_bindings);
+                *result = normalize_host_provider_type(result, selected_type_bindings, array_owner);
             }
         }
     }
@@ -479,17 +481,6 @@ fn host_callable_instances(hirs: &[&HirModule]) -> Result<BTreeMap<DeclarationKe
         }
     }
     Ok(instances)
-}
-
-fn normalize_host_provider_type(ty: &ValkyrieType, aliases: &BTreeMap<ItemId, ItemId>) -> ValkyrieType {
-    match ty {
-        ValkyrieType::Nominal { declaration, arguments, primitive_identity } => ValkyrieType::Nominal {
-            declaration: aliases.get(declaration).copied().unwrap_or(*declaration),
-            arguments: arguments.iter().map(|argument| normalize_host_provider_type(argument, aliases)).collect(),
-            primitive_identity: primitive_identity.clone(),
-        },
-        _ => ty.clone(),
-    }
 }
 
 /// 声明身份 → 实例族条目：按声明 `ItemId` 分桶记录声明侧实例（同一声明出现多个

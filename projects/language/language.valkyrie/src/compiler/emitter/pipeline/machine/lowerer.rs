@@ -749,6 +749,9 @@ impl FunctionLowerer<'_> {
             }
             ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
                 let array_id = *array_type;
+                if self.ctx.linked().closed_host_representations.contains_key(&array_id) {
+                    return Err(format!("no selected array construction binding for {array_id:?}: function={}", self.view.symbol));
+                }
                 let array_type = self
                     .ctx
                     .lower_type(*array_type)

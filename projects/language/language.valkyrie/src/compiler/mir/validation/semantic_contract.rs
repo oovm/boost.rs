@@ -526,7 +526,7 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                             .ok_or_else(|| error("SMIR001", location.clone(), "call argument has no semantic type".to_owned()))?;
                         if !call_site_type_compatible(expected, &actual)
                             && !text_carriers_equivalent(expected, &actual, &module.structs)
-                            && !host_provider_types_compatible(expected, &actual, &module.structs)
+                            && !host_provider_types_compatible(expected, &actual, &module.structs, module.array_owner_declaration)
                         {
                             return Err(error(
                                 "SMIR007",
@@ -545,7 +545,7 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
                         let actual = function.value_types.get(result);
                         if !actual.is_some_and(|actual| {
                             call_site_type_compatible(return_type, actual)
-                                || host_provider_types_compatible(return_type, actual, &module.structs)
+                                || host_provider_types_compatible(return_type, actual, &module.structs, module.array_owner_declaration)
                         }) {
                             return Err(error("SMIR007", location.clone(), "call result type differs from declared signature".to_owned()));
                         }

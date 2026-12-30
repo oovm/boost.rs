@@ -922,6 +922,16 @@ pub(crate) fn lower_unsettled_contract_key(program: &ValkyrieMirProgram, id: com
 
 pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeId) -> Result<SemanticType> {
     let kind = &program.linked.types.get(&id).ok_or_else(|| format!("canonical 类型事实缺失"))?.kind;
+    if let Some(provider) = program.linked.closed_host_representations.get(&id) {
+        let layout = program.linked.aggregate_layout_by_type.get(provider).copied()
+            .ok_or_else(|| format!("selected representation {provider:?} has no physical layout"))?;
+        let spelling = match kind {
+            CanonicalTypeKind::Nominal { declaration, .. } => program.linked.type_surface_spellings.get(&id)
+                .or_else(|| program.linked.type_surface_spellings.get(declaration)),
+            _ => program.linked.type_surface_spellings.get(provider),
+        }.cloned().unwrap_or_default();
+        return Ok(SemanticType::Nominal { layout, spelling });
+    }
     match kind {
         CanonicalTypeKind::Primitive(kind) => match kind {
             CanonicalPrimitiveType::Void => Ok(SemanticType::Bottom),
@@ -960,14 +970,6 @@ pub(crate) fn lower_type(program: &ValkyrieMirProgram, id: compiler_types::TypeI
         }),
         CanonicalTypeKind::Any => Ok(SemanticType::Any),
         CanonicalTypeKind::Nominal { declaration, arguments } => {
-            if let Some(provider) = program.linked.closed_host_representations.get(&id) {
-                let layout = program.linked.aggregate_layout_by_type.get(provider).copied()
-                    .ok_or_else(|| format!("selected representation {provider:?} has no physical layout"))?;
-                let spelling = program.linked.type_surface_spellings.get(&id)
-                    .or_else(|| program.linked.type_surface_spellings.get(declaration)).cloned()
-                    .unwrap_or_else(|| compiler_types::Identifier::new(""));
-                return Ok(SemanticType::Nominal { layout, spelling });
-            }
             if !arguments.is_empty() {
                 // 实例级布局已由 canonical 冻结时，泛型实例必须在计划边界结算为携带
                 // 布局身份的 `Nominal`：存储类、字段与载体由实例布局解析，后端不得把
