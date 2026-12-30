@@ -610,7 +610,19 @@ impl Dx12Scene3dRenderer {
     /// 场景视图同尺寸且宽高非零。
     #[cfg(windows)]
     pub fn attach_swapchain(&mut self, hwnd: isize, width: u32, height: u32) -> Result<(), OffscreenError> {
-        let swapchain = self.backend.create_swapchain(hwnd, width, height).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        if let Some(swapchain) = self.swapchain.as_mut() {
+            if swapchain.hwnd() == hwnd {
+                swapchain
+                    .resize(width, height)
+                    .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                return Ok(());
+            }
+            self.swapchain = None;
+        }
+        let swapchain = self
+            .backend
+            .create_swapchain(hwnd, width, height)
+            .map_err(|error| OffscreenError::Device(error.to_string()))?;
         self.swapchain = Some(swapchain);
         Ok(())
     }

@@ -56,7 +56,7 @@ use windows::{
                     DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
                 },
                 CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4, IDXGISwapChain3, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
             },
         },
         System::Threading::{CreateEventW, INFINITE, WaitForSingleObject},
@@ -2517,6 +2517,37 @@ pub struct Dx12Swapchain {
     swapchain: IDXGISwapChain3,
     width: u32,
     height: u32,
+    hwnd: isize,
+}
+
+impl Dx12Swapchain {
+    /// Resizes the existing swap chain in place for a `WM_SIZE` resize. The same
+    /// HWND keeps owning the flip chain; callers must release their own back-buffer
+    /// references before calling (present drops them before returning).
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(SchedulerError::Backend(
+                "dx12".into(),
+                format!("swap chain dimensions must be non-zero, got {width}x{height}"),
+            ));
+        }
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+        unsafe {
+            self.swapchain
+                .ResizeBuffers(2, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))
+                .map_err(dx_err)?;
+        }
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
+    /// Owning window handle this swap chain was created for.
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
 }
 
 /// Snapshot of a [ResidentScene] kept across frames to compute instance batches,
@@ -4337,7 +4368,7 @@ impl Dx12Backend {
                 .map_err(dx_err)?;
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
             let swapchain: IDXGISwapChain3 = swap1.cast().map_err(dx_err)?;
-            Ok(Dx12Swapchain { swapchain, width, height })
+            Ok(Dx12Swapchain { swapchain, width, height, hwnd: hwnd.0 as isize })
         }
     }
 }

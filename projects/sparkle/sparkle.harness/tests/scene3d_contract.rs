@@ -643,7 +643,15 @@ fn dx12_scene3d_present_scene_skips_full_readback() {
     assert_eq!(second.submit_seq, first.submit_seq + 1);
     assert_eq!(second.readback_seq, 0);
     assert_eq!(renderer.readback_count(), 0, "repeated presentation stays readback-free");
-    let frame = renderer.render(&scene).expect("explicit capture after present");
+    renderer.attach_swapchain(hwnd as isize, 80, 60).expect("resize existing swapchain in place");
+    let mut resized = scene.clone();
+    resized.view.width = 80;
+    resized.view.height = 60;
+    let third = renderer.present_scene(&resized).expect("present after swapchain resize");
+    assert_eq!((third.width, third.height), (80, 60));
+    assert!(third.draw_calls > 0 && third.triangles > 0, "resized view must still draw");
+    assert_eq!(third.readback_seq, 0, "resize present stays readback-free");
+    let frame = renderer.render(&resized).expect("explicit capture after present");
     assert!(frame.readback_seq >= 1);
     assert_eq!(renderer.readback_count(), 1, "only explicit render increments readback");
     unsafe {
