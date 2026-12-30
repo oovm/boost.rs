@@ -125,11 +125,11 @@ impl X64ExtensionProgramInput {
     }
 
     /// Selects the managed guest ABI and binds the representation's text input constructor.
-    /// The local constructor receives (invocation context, rooted byte allocation base,
-    /// initialized UTF-8 byte length), and returns a managed base in the same domain or
+    /// The local constructor receives (invocation context, rooted byte window holder),
+    /// and returns a managed base in the same domain or
     /// sets the invocation failure word. The producer must verify this physical signature
-    /// and the returned representation. The base is windowed byte storage. The
-    /// constructor can copy the initialized bytes or publish a retaining window
+    /// and the returned representation. The published window excludes spare capacity.
+    /// The constructor can copy the visible bytes or retain the published window
     /// from the selected representation before the bridge replaces the temporary
     /// byte root with the result. The bridge does not read guest fields.
     pub fn with_managed_text_input(self, constructor: String) -> Result<Self> {
@@ -279,7 +279,7 @@ pub fn assemble_win64_managed_extension_object(input: &X64ExtensionProgramInput)
 const RUNTIME_SYMBOLS: &[&str] = &[
     "nyar_gc_v0_create", "nyar_gc_v0_destroy", "nyar_gc_v0_push_frame", "nyar_gc_v0_pop_frame",
     "nyar_gc_v0_safepoint", "nyar_gc_v0_allocate", "nyar_gc_v0_allocate_guarded", "nyar_gc_v0_set_initialized",
-    "nyar_gc_v0_allocate_windowed", "nyar_gc_v0_set_trace_window", "nyar_gc_v0_clear_trace_window",
+    "nyar_gc_v0_allocate_windowed", "nyar_gc_v0_set_trace_window", "nyar_gc_v0_clear_trace_window", "nyar_gc_v0_retain_trace_window",
     "nyar_gc_v0_byte_window_len", "nyar_gc_v0_read_window_byte",
     "nyar_gc_v0_collect", "nyar_gc_v0_stats", "nyar_gc_v0_set_root",
 ];

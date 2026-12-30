@@ -432,6 +432,22 @@ pub unsafe extern "C" fn nyar_gc_v0_clear_trace_window(heap: *mut Heap, holder: 
     heap.0.clear_trace_window(holder.addr()).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Gives the destination a retaining edge to a subrange of the source's
+/// published window. Rejected requests leave the destination unchanged.
+/// This does not collect or grant a new read or write capability.
+///
+/// # Safety
+/// The heap must be live and exclusively accessible. The caller owns the
+/// representation and access proof and must keep guest state consistent
+/// with the new edge before the next safepoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_retain_trace_window(
+    heap: *mut Heap, holder: *const u8, source: *const u8, start: usize, end: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.retain_trace_window(holder.addr(), source.addr(), start, end).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Returns the receiver's published byte length without collecting or borrowing a pointer.
 ///
 /// # Safety

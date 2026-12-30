@@ -293,6 +293,16 @@ pub fn publish_trace_window_win64(
         StoreSlotToStackArg { slot: end, index: 0 }, runtime.call("nyar_gc_v0_set_trace_window"), ZeroExtend32]
 }
 
+/// Retains a subrange of a published window, using relative start and end.
+/// This cannot collect and returns a zero-extended ABI status in rax.
+pub fn retain_trace_window_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, holder: u16, source: u16, start: u16, end: u16,
+) -> [X64TextInstruction; 7] {
+    [LoadSlotToArg { slot: heap, index: 0 }, LoadSlotToArg { slot: holder, index: 1 },
+        LoadSlotToArg { slot: source, index: 2 }, LoadSlotToArg { slot: start, index: 3 },
+        StoreSlotToStackArg { slot: end, index: 0 }, runtime.call("nyar_gc_v0_retain_trace_window"), ZeroExtend32]
+}
+
 /// Removes a holder's edge after its guest representation stops using it.
 /// This cannot collect and returns a zero-extended ABI status in rax.
 pub fn clear_trace_window_win64(runtime: NativeRuntimeLink<'_>, heap: u16, holder: u16) -> [X64TextInstruction; 4] {

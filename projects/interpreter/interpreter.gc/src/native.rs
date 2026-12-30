@@ -545,6 +545,24 @@ impl NativeHeap {
         Ok(())
     }
 
+    /// Retains a subrange of the source's published range, relative to its start.
+    /// No access beyond that range is inferred from the backing capacity.
+    /// This changes tracing only; the caller still owns the access permissions.
+    pub fn retain_trace_window(&mut self, holder: usize, source: usize, start: usize, end: usize) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        let source = *self.by_address.get(&source).ok_or(NativeHeapError::UnknownReference(source))?;
+        let window = self.windows.get(&source).ok_or(NativeHeapError::InvalidElementExtent)?;
+        if start > end || end > window.elements.len() {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let retained = TraceWindow {
+            storage: window.storage,
+            elements: (window.elements.start + start)..(window.elements.start + end),
+        };
+        self.windows.insert(holder, retained);
+        Ok(())
+    }
+
     fn byte_window(&self, holder: usize) -> Result<(&Allocation, &Range<usize>), NativeHeapError> {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
         let window = self.windows.get(&slot).ok_or(NativeHeapError::InvalidElementExtent)?;

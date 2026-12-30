@@ -1465,9 +1465,8 @@ pub(super) fn node_method_wrapper_with_runtime(
                 instructions.extend([
                     Lir::LoadSlot(length), Lir::AddRaxImmediate(1), Lir::JumpIfZero(allocation_failure_label), Lir::StoreSlot(capacity),
                 ]);
-                // The producer can adopt this backing by publishing a window.
-                // N-API also needs room for a terminator; that extra byte is
-                // not part of the initialized UTF-8 input to the constructor.
+                // N-API needs room for a terminator. Only the initialized
+                // UTF-8 bytes will be published to the guest constructor.
                 let layout = super::Win64GuardedAllocation {
                     alignment: 1,
                     prefix: super::Win64TraceRegion { bytes: 0, references: &[], conditional: &[] },
@@ -1492,8 +1491,14 @@ pub(super) fn node_method_wrapper_with_runtime(
                 node_checked_status(&mut instructions, allocation_failure_label, label + 3);
                 instructions.extend([
                     Lir::LoadSlot(count_written), Lir::LoadSlotToRcx(length), Lir::Eq, Lir::JumpIfZero(allocation_failure_label),
+                ]);
+                // Use the rooted allocation as its own window holder until
+                // the returned object takes over. No guest fields are involved.
+                instructions.extend(super::publish_trace_window_win64(runtime, heap_slot, base, base, ZERO_SLOT, length));
+                node_checked_status(&mut instructions, allocation_failure_label, label + 6);
+                instructions.extend([
                     Lir::LoadSlotToArg { slot: context_slot, index: 0 }, Lir::LoadSlotToArg { slot: base, index: 1 },
-                    Lir::LoadSlotToArg { slot: length, index: 2 }, Lir::Call(constructor.into()), Lir::StoreSlot(object),
+                    Lir::Call(constructor.into()), Lir::StoreSlot(object),
                     Lir::LoadSlot(failure_slot), Lir::JumpIfZero(label + 4), Lir::Jump(allocation_failure_label), Lir::Label(label + 4),
                     Lir::LoadSlot(object), Lir::JumpIfZero(allocation_failure_label),
                     Lir::LoadSlotToArg { slot: heap_slot, index: 0 }, Lir::LoadSlotToArg { slot: root_index, index: 1 },

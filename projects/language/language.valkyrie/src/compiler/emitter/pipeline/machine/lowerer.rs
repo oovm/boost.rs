@@ -4528,7 +4528,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                     *op = NativeRuntimeLink::InImage.call("nyar_gc_v0_stats");
                 }
             }
-            use compiler_emitter::emitter_backend_machine::{allocate_traced_object_win64, publish_trace_window_win64};
+            use compiler_emitter::emitter_backend_machine::{allocate_traced_object_win64, retain_trace_window_win64};
             // The guest fixture exposes bytes only through its published window.
             // Its holder has no byte address or length fields to inspect.
             // Collect on every conversion to test both the current buffer and all
@@ -4540,11 +4540,15 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 runtime.call("nyar_gc_v0_collect"), Lir::ZeroExtend32, Lir::JumpIfZero(ready), Lir::Trap, Lir::Label(ready),
             ];
             let mut construct = vec![
-                Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }, Lir::LoadParam { index: 2, slot: 2 },
+                Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 },
                 Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(3),
             ];
             construct.extend(verify_collect(3, 4, 0));
             construct.extend([
+                Lir::LoadSlotToArg { slot: 3, index: 0 }, Lir::LoadSlotToArg { slot: 1, index: 1 },
+                Lir::LoadSlotAddress(2), Lir::StoreSlot(5), Lir::LoadSlotToArg { slot: 5, index: 2 },
+                runtime.call("nyar_gc_v0_byte_window_len"), Lir::ZeroExtend32,
+                Lir::JumpIfZero(5), Lir::Trap, Lir::Label(5),
                 Lir::LoadI64(13), Lir::LoadSlotToRcx(2), Lir::Eq, Lir::JumpIfZero(1),
                 Lir::LoadI64(1), Lir::StoreSlot(4), Lir::LoadSlot(0), Lir::LoadSlotToRcx(4), Lir::StoreRcxToRaxDisplacement(8),
                 Lir::LoadI64(0), Lir::Return, Lir::Label(1),
@@ -4554,7 +4558,11 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 Lir::StoreSlot(4),
                 Lir::LoadI64(0), Lir::StoreSlot(5),
             ]);
-            construct.extend(publish_trace_window_win64(runtime, 3, 4, 1, 5, 2));
+            // The terminator must not be obtainable by extending the window.
+            construct.extend([Lir::LoadSlot(2), Lir::AddRaxImmediate(1), Lir::StoreSlot(6)]);
+            construct.extend(retain_trace_window_win64(runtime, 3, 4, 1, 5, 6));
+            construct.push(Lir::JumpIfZero(3));
+            construct.extend(retain_trace_window_win64(runtime, 3, 4, 1, 5, 2));
             construct.extend([Lir::JumpIfZero(4), Lir::Jump(3), Lir::Label(4), Lir::LoadSlot(4), Lir::Return, Lir::Label(3), Lir::Trap]);
             guest.push(X64ProgramFunction { name: "fixture_convert_text".into(), slot_count: 13, instructions: construct });
 
