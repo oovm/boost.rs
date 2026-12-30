@@ -6,7 +6,7 @@ use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
     NativeRuntimeLink, X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, publish_safepoint,
-    replace_root_snapshot,
+    allocate_untraced_bytes_win64, replace_root_snapshot,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -137,8 +137,12 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         instructions.push(Lir::Return);
         X64ProgramFunction { name: symbol.into(), slot_count: scratch + roots.len() as u16 + 2, instructions }
     };
+    let mut allocate_bytes = vec![Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 1 }];
+    allocate_bytes.extend(allocate_untraced_bytes_win64(NativeRuntimeLink::Import(name), 0, 1, 32, 2, 1, 0).unwrap());
+    allocate_bytes.extend([Lir::Return, Lir::Label(0), Lir::LoadI64(0), Lir::Return]);
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
+        X64ProgramFunction { name: "allocate_bytes".into(), slot_count: 9, instructions: allocate_bytes },
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
@@ -169,6 +173,8 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let destroy: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(symbol(&runtime, c"nyar_gc_v0_destroy"));
         let allocate: unsafe extern "system" fn(*mut c_void, usize, *const Region, *const Region, usize, *mut *mut u8) -> u32 =
             std::mem::transmute(symbol(&module, c"allocate"));
+        let allocate_bytes: unsafe extern "system" fn(*mut c_void, usize) -> *mut u8 =
+            std::mem::transmute(symbol(&module, c"allocate_bytes"));
         let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(symbol(&module, c"collect"));
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
@@ -283,6 +289,31 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 2);
+        assert_eq!(push_frame(foreign, 1), 0);
+        // A real runtime size crosses the generated call, including zero and
+        // sizes unrelated to the native word. Scalar bytes are never roots.
+        for bytes in [0, 1, 19, 8193] {
+            let buffer = allocate_bytes(foreign, bytes);
+            assert!(!buffer.is_null());
+            assert_eq!(buffer.addr() % 32, 0);
+            assert!(std::slice::from_raw_parts(buffer, bytes).iter().all(|byte| *byte == 0));
+            if bytes >= word {
+                buffer.cast::<usize>().write(usize::MAX);
+            }
+            assert_eq!(publish_one(foreign, buffer.addr()), 0);
+            assert_eq!(collect(foreign, &mut count), 0);
+            assert_eq!(count, 0);
+            assert_eq!(stats(foreign, &mut accounting), 0);
+            assert_eq!(accounting.live_requested_bytes, bytes);
+            assert_eq!(publish_none(foreign), 0);
+            assert_eq!(collect(foreign, &mut count), 0);
+            assert_eq!(count, 1);
+        }
+        assert!(allocate_bytes(foreign, usize::MAX).is_null());
+        assert_eq!(stats(foreign, &mut accounting), 0);
+        assert_eq!(accounting.live_backing_bytes, 0);
+        assert_eq!(accounting.allocations, 4);
+        assert_eq!(pop_frame(foreign), 0);
         destroy(foreign);
         destroy(heap);
     }

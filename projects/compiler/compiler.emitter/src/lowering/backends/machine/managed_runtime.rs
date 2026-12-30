@@ -86,6 +86,26 @@ pub fn allocate_traced_object_win64(
     if !alignment.is_power_of_two() || offsets.iter().any(|&offset| offset % 8 != 0 || bytes.checked_sub(offset).is_none_or(|n| n < 8)) {
         return Err("invalid native object trace layout".into());
     }
+    emit_region_allocation_win64(runtime, heap, LoadI64(i64::from(bytes)), alignment, offsets, scratch, success, failure)
+}
+
+/// Win64 allocation of a zeroed region with a runtime byte count and no reference edges.
+/// The count slot contains an unsigned Win64 size. The runtime checks size arithmetic
+/// and allocation limits. Return and failure rules match [allocate_traced_object_win64].
+/// This does not turn a raw address or a reference-bearing element region into bytes.
+pub fn allocate_untraced_bytes_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, byte_count: u16, alignment: u32, scratch: u16, success: u32, failure: u32,
+) -> Result<Vec<X64TextInstruction>, String> {
+    if !alignment.is_power_of_two() || (scratch..=scratch.saturating_add(6)).contains(&byte_count) {
+        return Err("invalid native byte region allocation".into());
+    }
+    emit_region_allocation_win64(runtime, heap, LoadSlot(byte_count), alignment, &[], scratch, success, failure)
+}
+
+fn emit_region_allocation_win64(
+    runtime: NativeRuntimeLink<'_>, heap: u16, load_size: X64TextInstruction, alignment: u32, offsets: &[u32], scratch: u16,
+    success: u32, failure: u32,
+) -> Result<Vec<X64TextInstruction>, String> {
     let count = u16::try_from(offsets.len()).map_err(|_| "native trace descriptor exceeds frame slot capacity")?;
     let last = scratch.checked_add(count).and_then(|slot| slot.checked_add(6)).filter(|slot| *slot < u16::MAX)
         .ok_or("native trace descriptor exceeds frame slot capacity")?;
@@ -102,7 +122,7 @@ pub fn allocate_traced_object_win64(
     out.extend([
         StoreSlot(start + 1),
         LoadI64(i64::from(count)), StoreSlot(start),
-        LoadI64(i64::from(bytes)), StoreSlot(start + 2),
+        load_size, StoreSlot(start + 2),
         LoadSlotAddress(start + 2), StoreSlot(start + 3),
         LoadI64(i64::from(alignment)), StoreSlot(start + 4),
         LoadI64(0), StoreSlot(start + 5),
