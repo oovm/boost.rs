@@ -279,6 +279,10 @@ fn dx12_offscreen_non_aligned_readback_sequence_and_png() {
 #[cfg(feature = "dx12")]
 #[test]
 fn cli_offscreen_writes_png_frames_through_library_entry() {
+    if let Err(OffscreenError::NoAdapter(reason)) = Dx12OffscreenRenderer::new() {
+        eprintln!("skip dx12 offscreen cli contract: no adapter ({reason})");
+        return;
+    }
     struct Resolver;
     impl ScenarioResolver for Resolver {
         fn resolve(&self, _spec: &ScenarioSpec) -> Result<Box<dyn Scenario>, HarnessError> {

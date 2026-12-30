@@ -1,7 +1,7 @@
 //! TR-3A：窗口泵入口与无头入口共用唯一 Runtime 内核，多逻辑步结果必须一致。
 
 use sparkle_ecs::World;
-use sparkle_input::{Input, Key};
+use sparkle_input::{ButtonState, Input, Key};
 use sparkle_renderer::{FrameCtx, WindowPump2d};
 use sparkle_runtime::{
     FrameLoopConfig, FrameReport, FrameSnapshot, InputEventKind, InputSnapshot, KEY_SPACE, Runtime, RuntimeHost2d,
@@ -155,4 +155,165 @@ fn core_driven_runtime_bridges_key_edges_into_product_frame_input() {
     }
     let counts = core.world().resources.get::<BridgeCounts>().cloned().expect("bridge counts");
     assert_eq!(counts, BridgeCounts { pressed: 1, down_steps: 3, released: 1 });
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HostStepInput {
+    pressed: u64,
+    down: u64,
+    released: u64,
+    wheel: f32,
+    text: String,
+    mouse_dx: f32,
+}
+
+fn record_host_input(runtime: &mut SparkRuntime) -> Vec<HostStepInput> {
+    runtime.insert_resource(Vec::<HostStepInput>::new());
+    runtime.add_system(RustPhase::FixedUpdate, "host_input_recorder", |world| {
+        let input = world.resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty).input;
+        let log = world.resources.get_mut::<Vec<HostStepInput>>().expect("input log");
+        log.push(HostStepInput {
+            pressed: input.keys_pressed().count() as u64,
+            down: [Key::D, Key::A, Key::W, Key::S].iter().filter(|key| input.key_down(**key)).count() as u64,
+            released: input.keys_released().count() as u64,
+            wheel: input.wheel(),
+            text: input.text().to_string(),
+            mouse_dx: input.mouse_delta().0,
+        });
+    });
+    Vec::new()
+}
+
+fn drive(runtime: &mut SparkRuntime, input: &Input, dt_ns: u64) -> FrameReport {
+    let ctx = FrameCtx {
+        input,
+        dt: dt_ns as f32 / 1_000_000_000.0,
+        dt_ns,
+        screen_w: 1280.0,
+        screen_h: 720.0,
+        dpi_scale: 1.0,
+        timing: Default::default(),
+    };
+    runtime.advance_frame(&ctx).expect("advance frame")
+}
+
+fn host_log(runtime: &SparkRuntime) -> Vec<HostStepInput> {
+    runtime.world().resources.get::<Vec<HostStepInput>>().cloned().unwrap_or_default()
+}
+
+#[test]
+fn host_window_input_edges_are_delivered_once_per_logical_step() {
+    let mut runtime = SparkRuntime::new().with_loop_config(FrameLoopConfig::fixed_hz(60, 5));
+    record_host_input(&mut runtime);
+
+    // I01：按下、保持、释放分别只出现一次，保持态跨步保留。
+    let mut down = Input::default();
+    down.on_key(Key::D, ButtonState::Pressed);
+    drive(&mut runtime, &down, 20_000_000);
+    down.begin_frame();
+    drive(&mut runtime, &down, 20_000_000);
+    down.begin_frame();
+    drive(&mut runtime, &down, 20_000_000);
+    down.begin_frame();
+    down.on_key(Key::D, ButtonState::Released);
+    drive(&mut runtime, &down, 20_000_000);
+    let log = host_log(&runtime);
+    assert_eq!(log.len(), 4);
+    assert_eq!(log[0], HostStepInput { pressed: 1, down: 1, ..Default::default() });
+    assert_eq!(log[1], HostStepInput { down: 1, ..Default::default() });
+    assert_eq!(log[2], HostStepInput { down: 1, ..Default::default() });
+    assert_eq!(log[3], HostStepInput { released: 1, ..Default::default() });
+}
+
+#[test]
+fn zero_step_visual_frame_keeps_pressed_wheel_text_and_delta_for_next_step() {
+    let mut runtime = SparkRuntime::new().with_loop_config(FrameLoopConfig::fixed_hz(60, 5));
+    record_host_input(&mut runtime);
+
+    // I02：1ms 视觉帧无逻辑步，事件不得在视觉帧结束被清除。
+    let mut idle = Input::default();
+    idle.on_key(Key::D, ButtonState::Pressed);
+    idle.on_wheel(2.5);
+    idle.on_text("a");
+    idle.on_mouse_delta(4.0, 0.0);
+    let report = drive(&mut runtime, &idle, 1_000_000);
+    assert_eq!(report.committed_steps, 0);
+    assert!(host_log(&runtime).is_empty());
+    idle.begin_frame();
+    let consumed = drive(&mut runtime, &idle, 20_000_000);
+    assert_eq!(consumed.committed_steps, 1);
+    let log = host_log(&runtime);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].pressed, 1);
+    assert_eq!(log[0].down, 1);
+    assert_eq!(log[0].wheel, 2.5);
+    assert_eq!(log[0].text, "a");
+    assert_eq!(log[0].mouse_dx, 4.0);
+    // 事件只消费一次：下一帧仅保持态。
+    idle.begin_frame();
+    drive(&mut runtime, &idle, 20_000_000);
+    let log = host_log(&runtime);
+    assert_eq!(log[1], HostStepInput { down: 1, ..Default::default() });
+}
+
+#[test]
+fn multi_substep_frame_delivers_transient_edges_only_to_first_substep() {
+    let mut runtime = SparkRuntime::new().with_loop_config(FrameLoopConfig::fixed_hz(60, 5));
+    record_host_input(&mut runtime);
+
+    // I03/I04：40ms 一帧产生两个子步，按下沿仅第一步可见；五步追帧同理。
+    let mut input = Input::default();
+    input.on_key(Key::D, ButtonState::Pressed);
+    input.on_wheel(1.0);
+    input.on_text("x");
+    let report = drive(&mut runtime, &input, 40_000_000);
+    assert_eq!(report.committed_steps, 2);
+    let log = host_log(&runtime);
+    assert_eq!(log[0].pressed, 1);
+    assert_eq!(log[0].wheel, 1.0);
+    assert_eq!(log[0].text, "x");
+    assert_eq!(log[1], HostStepInput { down: 1, ..Default::default() });
+
+    input.begin_frame();
+    input.on_key(Key::A, ButtonState::Pressed);
+    input.on_wheel(3.0);
+    input.on_text("j");
+    let report = drive(&mut runtime, &input, 100_000_000);
+    assert_eq!(report.committed_steps, 5);
+    let log = host_log(&runtime);
+    assert_eq!(log[2].pressed, 1);
+    assert_eq!(log[2].wheel, 3.0);
+    assert_eq!(log[2].text, "j");
+    for step in &log[3..] {
+        assert_eq!(step.pressed, 0);
+        assert_eq!(step.wheel, 0.0);
+        assert!(step.text.is_empty());
+    }
+}
+
+#[test]
+fn same_frame_press_and_release_keeps_both_edges_and_pause_drops_stale_input() {
+    let mut runtime = SparkRuntime::new().with_loop_config(FrameLoopConfig::fixed_hz(60, 5));
+    record_host_input(&mut runtime);
+
+    // I05：同帧按下并释放，两者都可追溯，最终保持态为抬起。
+    let mut tap = Input::default();
+    tap.on_key(Key::D, ButtonState::Pressed);
+    tap.on_key(Key::D, ButtonState::Released);
+    drive(&mut runtime, &tap, 20_000_000);
+    let log = host_log(&runtime);
+    assert_eq!(log[0].pressed, 1);
+    assert_eq!(log[0].released, 1);
+    assert_eq!(log[0].down, 0);
+
+    // I06：暂停期间不缓存、不重放旧事件。
+    runtime.core_runtime_mut().clock_mut().set_paused(true);
+    let mut stale = Input::default();
+    stale.on_key(Key::W, ButtonState::Pressed);
+    let report = drive(&mut runtime, &stale, 20_000_000);
+    assert!(report.paused);
+    runtime.core_runtime_mut().clock_mut().set_paused(false);
+    drive(&mut runtime, &Input::default(), 20_000_000);
+    let log = host_log(&runtime);
+    assert_eq!(log.last().unwrap().pressed, 0, "恢复后不得重放暂停期间事件");
 }

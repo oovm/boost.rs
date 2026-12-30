@@ -9,7 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [features]
-default = ["dx12"]
+default = []
 dx12 = ["dep:hardware-backend-dx12", "sparkle-renderer/dx12"]
 
 [dependencies]
@@ -19,3 +19,7 @@ sparkle-runtime = { workspace = true }
 sparkle-types = { workspace = true }
 data-binary-png = { workspace = true }
 hardware-backend-dx12 = { workspace = true, optional = true }
+
+[[example]]
+name = "offscreen_png"
+required-features = ["dx12"]

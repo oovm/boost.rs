@@ -401,6 +401,21 @@ impl Input {
         self.pressed.iter().copied()
     }
 
+    /// 本帧新抬起的键（无序）。
+    pub fn keys_released(&self) -> impl Iterator<Item = Key> + '_ {
+        self.released.iter().copied()
+    }
+
+    /// 本帧新按下的鼠标键（无序）。
+    pub fn mouse_buttons_pressed(&self) -> impl Iterator<Item = MouseBtn> + '_ {
+        self.mouse_pressed.iter().copied()
+    }
+
+    /// 本帧新抬起的鼠标键（无序）。
+    pub fn mouse_buttons_released(&self) -> impl Iterator<Item = MouseBtn> + '_ {
+        self.mouse_released.iter().copied()
+    }
+
     /// 最近一次光标坐标 `(x, y)`。
     pub fn mouse_pos(&self) -> (f32, f32) {
         self.mouse_pos

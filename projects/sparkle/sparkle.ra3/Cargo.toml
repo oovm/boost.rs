@@ -9,5 +9,5 @@ publish.workspace = true
 
 [dependencies]
 sparkle-ecs = { workspace = true }
-sparkle-harness = { workspace = true }
+sparkle-harness = { workspace = true, features = ["dx12"] }
 sparkle-runtime = { workspace = true }

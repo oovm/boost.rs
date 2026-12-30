@@ -184,8 +184,7 @@ fn mouse_button(code: u8) -> Option<MouseBtn> {
 }
 
 /// 把运行时按步输入快照转换为产品框架使用的帧输入对象。
-fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {
-    let pressed_keys: Vec<Key> = snapshot.pressed.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
+fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {    let pressed_keys: Vec<Key> = snapshot.pressed.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let released_keys: Vec<Key> = snapshot.released.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let held_keys: Vec<Key> = snapshot.held.iter().filter_map(|code| Key::from_code(*code as u16)).collect();
     let mut input = Input::default();
@@ -225,6 +224,40 @@ fn bridge_runtime_input(snapshot: &InputSnapshot) -> Input {
     }
     input.on_cursor(snapshot.pointer_x, snapshot.pointer_y);
     input
+}
+
+/// 合并窗口输入：零步视觉帧的边沿、滚轮、鼠标增量与文本保留到下一个有效逻辑步，
+/// 同一视觉帧的多个逻辑子步只让第一个子步看到瞬时沿。
+fn merge_host_input(pending: &mut Option<Input>, frame_input: &Input) -> Input {
+    let Some(acc) = pending.as_mut() else {
+        return frame_input.clone();
+    };
+    for key in frame_input.keys_pressed() {
+        acc.on_key(key, ButtonState::Pressed);
+    }
+    for key in frame_input.keys_released() {
+        acc.on_key(key, ButtonState::Released);
+    }
+    for button in frame_input.mouse_buttons_pressed() {
+        acc.on_mouse_button(button, ButtonState::Pressed);
+    }
+    for button in frame_input.mouse_buttons_released() {
+        acc.on_mouse_button(button, ButtonState::Released);
+    }
+    acc.on_cursor(frame_input.mouse_pos().0, frame_input.mouse_pos().1);
+    let (dx, dy) = frame_input.mouse_delta();
+    if dx != 0.0 || dy != 0.0 {
+        acc.on_mouse_delta(dx, dy);
+    }
+    if frame_input.wheel() != 0.0 {
+        acc.on_wheel(frame_input.wheel());
+    }
+    if !frame_input.text().is_empty() {
+        acc.on_text(frame_input.text());
+    }
+    *acc.gamepad_mut() = frame_input.gamepad().clone();
+    acc.on_ime_preedit(frame_input.composition(), frame_input.composition_cursor());
+    acc.clone()
 }
 
 /// 进程退出请求（游戏系统写入，窗口泵在 `should_exit` 读取）。
@@ -500,6 +533,8 @@ pub struct SparkRuntime {
     host_exit: bool,
     cursor_grab: bool,
     failure: Option<RuntimeFailure>,
+    /// 零步视觉帧保留的窗口输入，供下一个有效逻辑步消费。
+    pending_host_input: Option<Input>,
 }
 
 impl Default for SparkRuntime {
@@ -545,6 +580,7 @@ impl SparkRuntime {
             host_exit: false,
             cursor_grab: false,
             failure: None,
+            pending_host_input: None,
         }
     }
 
@@ -651,7 +687,7 @@ impl SparkRuntime {
     }
 
     /// 写入本步帧快照（运行时系统与渲染读取的唯一帧上下文）。
-    fn insert_frame_snapshot(&mut self, dt: f32, dt_ns: u64, frame: &FrameCtx<'_>) {
+    fn insert_frame_snapshot(&mut self, dt: f32, dt_ns: u64, frame: &FrameCtx<'_>, input: Input) {
         self.core.world_mut().resources.insert(FrameSnapshot {
             dt,
             dt_ns,
@@ -659,7 +695,7 @@ impl SparkRuntime {
             screen_h: frame.screen_h,
             dpi_scale: frame.dpi_scale,
             input_from_host: true,
-            input: frame.input.clone(),
+            input,
         });
     }
 
@@ -668,17 +704,39 @@ impl SparkRuntime {
     /// 每个逻辑步的 `Input` 后写入该步的 `FrameSnapshot`，`FrameEnd` 后恢复为整帧
     /// 原始快照供渲染读取；所有仿真系统都经 `Runtime::Systems` 相位调用。
     pub fn advance_frame(&mut self, frame: &FrameCtx<'_>) -> Result<FrameReport, RuntimeError> {
-        self.core.begin_frame(frame.dt_ns)?;
-        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
+        let info = self.core.begin_frame(frame.dt_ns)?;
+        let hard_paused = self.core.clock().paused() || self.core.clock().time_scale() == 0.0;
+        let step_input = if hard_paused {
+            // 暂停/时间缩放为零时丢弃未消费的旧事件，恢复后不得重放。
+            self.pending_host_input = None;
+            frame.input.clone()
+        }
+        else {
+            let merged = merge_host_input(&mut self.pending_host_input, frame.input);
+            if info.planned_steps == 0 {
+                // 零步视觉帧（例如 144Hz 下尚未积累到一个逻辑步）：保留边沿与瞬时输入。
+                self.pending_host_input = Some(merged.clone());
+            }
+            else {
+                self.pending_host_input = None;
+            }
+            merged
+        };
+        let mut held_only = step_input.clone();
+        held_only.begin_frame();
+        let mut step_index = 0u32;
+        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame, frame.input.clone());
         loop {
             match self.core.run_next_phase() {
                 Advance::Phase { phase: Phase::Input, .. } => {
                     let dt = self.core.clock().step_seconds();
                     let dt_ns = self.core.clock().step_nanos();
-                    self.insert_frame_snapshot(dt, dt_ns, frame);
+                    let input = if step_index == 0 { step_input.clone() } else { held_only.clone() };
+                    step_index = step_index.saturating_add(1);
+                    self.insert_frame_snapshot(dt, dt_ns, frame, input);
                 }
                 Advance::Phase { phase: Phase::FrameEnd, .. } => {
-                    self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
+                    self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame, frame.input.clone());
                 }
                 Advance::FrameComplete { committed_steps, .. } => {
                     self.core.clock_mut().record_committed_steps(committed_steps);
@@ -702,7 +760,7 @@ impl SparkRuntime {
 
     /// 视觉帧末尾：刷新帧快照，供下一帧的渲染与只读访问使用。
     pub fn tick_frame_end(&mut self, frame: &FrameCtx<'_>) {
-        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame);
+        self.insert_frame_snapshot(frame.dt, frame.dt_ns, frame, frame.input.clone());
     }
 
     /// 渲染 2D 世界层：运行渲染相位，取出 `DrawBuffer2d` 或执行 `RenderSchedule2d`。

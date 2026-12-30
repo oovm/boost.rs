@@ -79,8 +79,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
-      - name: Runtime and harness contracts
+      - name: Runtime and harness contracts (headless, no device)
         run: cargo test -p sparkle-runtime -p sparkle-harness --locked
+      - name: DX12 feature compile and device-gated contracts
+        run: cargo test -p sparkle-harness --features dx12 --locked --no-fail-fast
 
   # The complete workspace sweep. It stays available for a release branch, a
   # manual run, or a PR labelled `full-test`; it is not the default gate.

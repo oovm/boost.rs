@@ -146,6 +146,11 @@ impl Dx12Backend {
     pub fn probe_3d(&mut self, _request: &Probe3dRequest<'_>) -> Result<Probe3dFrame> {
         Err(unsupported())
     }
+
+    /// Resident GPU scenes, rejected on non-Windows hosts.
+    pub fn resident_scene(&self, _desc: &ResidentSceneDesc) -> Result<ResidentScene> {
+        Err(unsupported())
+    }
 }
 
 impl Default for Dx12Backend {
@@ -165,10 +170,6 @@ impl Backend for Dx12Backend {
 
     fn submit_task(&mut self, _graph: &Graph, _task: &TaskNode) -> Result<()> {
         Err(hardware_scheduler::Error::Backend("dx12".into(), "DirectX 12 backend requires Windows".into()))
-    }
-    /// Resident GPU scenes, rejected on non-Windows hosts.
-    pub fn resident_scene(&self, _desc: &ResidentSceneDesc) -> Result<ResidentScene> {
-        Err(unsupported())
     }
 }
 /// Non-Windows stub of the resident GPU scene: every call fails explicitly.
