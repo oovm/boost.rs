@@ -294,6 +294,7 @@ struct ManagedFrame<'a> {
     safepoints: BTreeMap<compiler_types::semantic_ids::InstructionId, Vec<u16>>,
     root_capacity: usize,
     entry_failure_label: u32,
+    corrupt_frame_label: u32,
 }
 
 /// This representation is valid only for an image using the same managed
@@ -316,7 +317,7 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
 impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
-        module: &'a str, entry_failure_label: u32,
+        module: &'a str, entry_failure_label: u32, corrupt_frame_label: u32,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| Ok((value, managed_reference(ctx, ty)?)))
@@ -386,7 +387,7 @@ impl<'a> ManagedFrame<'a> {
                 safepoints.insert(instruction.id, roots.into_iter().collect());
             },
         );
-        Ok(Self { module, safepoints, root_capacity, entry_failure_label })
+        Ok(Self { module, safepoints, root_capacity, entry_failure_label, corrupt_frame_label })
     }
 }
 
@@ -404,7 +405,7 @@ impl FunctionLowerer<'_> {
 
     /// 分配一个跨指令存活的持久槽（出参地址载体）。
     fn alloc_persistent_slot(&mut self) -> Result<u16, String> {
-        if self.persistent_used >= BRIDGE_PERSISTENT_SLOTS - u16::from(self.managed.is_some()) {
+        if self.persistent_used >= BRIDGE_PERSISTENT_SLOTS - 2 * u16::from(self.managed.is_some()) {
             return Err(format!(
                 "x86_64 lowering：函数 `{}` 的 provider 持久槽数量超过 {BRIDGE_PERSISTENT_SLOTS}",
                 self.view.symbol
@@ -430,6 +431,8 @@ impl FunctionLowerer<'_> {
 
     fn heap_slot(&self) -> u16 { self.local_count + BRIDGE_PERSISTENT_SLOTS - 1 }
 
+    fn context_slot(&self) -> u16 { self.heap_slot() - 1 }
+
     fn enter_managed_frame(&mut self) -> Result<(), String> {
         let Some(frame) = &self.managed else { return Ok(()) };
         let (module, root_capacity, failure) = (frame.module, frame.root_capacity, frame.entry_failure_label);
@@ -447,12 +450,45 @@ impl FunctionLowerer<'_> {
 
     fn leave_managed_frame(&mut self) {
         let Some(frame) = &self.managed else { return };
-        let (module, failure) = (frame.module, frame.entry_failure_label);
+        let (module, failure) = (frame.module, frame.corrupt_frame_label);
         let ready = self.fresh_label();
         self.instructions.extend([
             X64TextInstruction::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
             X64TextInstruction::CallImport { module: module.into(), field: "nyar_gc_v0_pop_frame".into() },
             X64TextInstruction::JumpIfZero(ready), X64TextInstruction::Jump(failure), X64TextInstruction::Label(ready),
+        ]);
+    }
+
+    // The hidden Win64 context contains the heap at byte 0 and a failure
+    // word at byte 8. The host initializes it once per invocation. A callee
+    // can report failure without overwriting argument or return conventions.
+    fn check_managed_call(&mut self) {
+        if self.managed.is_none() { return; }
+        let result = self.reserve_temps(1);
+        let success = self.fresh_label();
+        self.instructions.extend([
+            X64TextInstruction::StoreSlot(result),
+            X64TextInstruction::LoadSlot(self.context_slot()),
+            X64TextInstruction::LoadFromRaxDisplacement(8),
+            X64TextInstruction::JumpIfZero(success),
+            X64TextInstruction::Jump(self.failure_label),
+            X64TextInstruction::Label(success),
+            X64TextInstruction::LoadSlot(result),
+        ]);
+        self.uses_failure_exit = true;
+    }
+
+    fn return_managed_failure(&mut self) {
+        let context = self.context_slot();
+        let status = self.reserve_temps(1);
+        self.instructions.extend([
+            X64TextInstruction::LoadI64(1),
+            X64TextInstruction::StoreSlot(status),
+            X64TextInstruction::LoadSlotToRcx(status),
+            X64TextInstruction::LoadSlot(context),
+            X64TextInstruction::StoreRcxToRaxDisplacement(8),
+            X64TextInstruction::LoadI64(0),
+            X64TextInstruction::Return,
         ]);
     }
 
@@ -519,8 +555,11 @@ impl FunctionLowerer<'_> {
         let mut arguments = X64ArgumentAllocator::new();
         let hidden = usize::from(self.managed.is_some());
         if hidden != 0 {
-            arguments.place(self.abi, 0, false).ok_or("managed heap has no parameter placement")?;
-            self.push(X64TextInstruction::LoadParam { index: 0, slot: self.heap_slot() });
+            arguments.place(self.abi, 0, false).ok_or("managed context has no parameter placement")?;
+            self.push(X64TextInstruction::LoadParam { index: 0, slot: self.context_slot() });
+            self.push(X64TextInstruction::LoadSlot(self.context_slot()));
+            self.push(X64TextInstruction::LoadFromRax);
+            self.push(X64TextInstruction::StoreSlot(self.heap_slot()));
         }
         for (index, (parameter, _)) in entry_block.parameters.iter().enumerate() {
             let local = self
@@ -1047,8 +1086,12 @@ impl FunctionLowerer<'_> {
             // 无人接手的 `raise`（panic 路径）：原生没有 effect 运行时，与 wasm 同构
             // 以 `ud2` 终止；不伪造返回，也不尝试格式化消息（原生文本载体尚未冻结）。
             ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, .. } => {
-                self.leave_managed_frame();
-                self.push(X64TextInstruction::Trap);
+                if self.managed.is_some() {
+                    self.uses_failure_exit = true;
+                    self.push(X64TextInstruction::Jump(self.failure_label));
+                } else {
+                    self.push(X64TextInstruction::Trap);
+                }
                 Ok(())
             }
             ValkyrieMirTerminator::Unreachable => {
@@ -1177,6 +1220,7 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少镜像符号名: function={}", self.view.symbol))?;
         self.emit_guest_call_arguments(&callee_view.symbol, &callee_view.param_types, arguments)?;
         self.push(X64TextInstruction::Call(name));
+        self.check_managed_call();
         self.store_call_result(instruction, &callee_view.symbol, &callee_view.return_type)
     }
 
@@ -1246,6 +1290,7 @@ impl FunctionLowerer<'_> {
         slots.push((env_slot, None));
         self.emit_guest_call_slots(&symbol, slots)?;
         self.push(X64TextInstruction::CallSlot { slot: code_slot });
+        self.check_managed_call();
         self.store_call_result(instruction, &symbol, &return_type)
     }
 
@@ -1260,8 +1305,8 @@ impl FunctionLowerer<'_> {
     }
 
     fn emit_guest_call_slots(&mut self, symbol: &str, slots: Vec<(u16, Option<bool>)>) -> Result<(), String> {
-        let heap = self.managed.as_ref().map(|_| (self.heap_slot(), None));
-        self.emit_call_slots(symbol, heap.into_iter().chain(slots))
+        let context = self.managed.as_ref().map(|_| (self.context_slot(), None));
+        self.emit_call_slots(symbol, context.into_iter().chain(slots))
     }
 
     fn stage_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<Vec<(u16, Option<bool>)>, String> {
@@ -3819,7 +3864,7 @@ pub(crate) fn lower_function(
 }
 
 // A resolved product must opt in as a whole. A native or host wrapper calling
-// these functions passes the selected domain before any visible arguments.
+// these functions passes its domain and failure context before visible arguments.
 fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime_module: Option<&str>,
@@ -3843,12 +3888,13 @@ fn lower_function_with_runtime(
         .checked_add(1)
         .ok_or_else(|| "x86_64 lowering：块标签编号已耗尽，无法分配数组失败出口".to_string())?;
     let entry_failure = failure_label.checked_add(1).ok_or("native failure label capacity exhausted")?;
-    let next_label = if runtime_module.is_some() {
+    let corrupt_frame = if runtime_module.is_some() {
         entry_failure.checked_add(1).ok_or("managed frame label capacity exhausted")?
     } else {
         entry_failure
     };
-    let managed = runtime_module.map(|module| ManagedFrame::plan(ctx, function, view, &slots, module, entry_failure)).transpose()?;
+    let next_label = if runtime_module.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
+    let managed = runtime_module.map(|module| ManagedFrame::plan(ctx, function, view, &slots, module, entry_failure, corrupt_frame)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,
@@ -3890,6 +3936,8 @@ fn lower_function_with_runtime(
             lowerer.leave_managed_frame();
         }
         lowerer.push(X64TextInstruction::Label(entry_failure));
+        lowerer.return_managed_failure();
+        lowerer.push(X64TextInstruction::Label(corrupt_frame));
         lowerer.push(X64TextInstruction::Trap);
     } else if lowerer.uses_failure_exit {
         // 定义好的数组失败出口：显式陷入，不伪造返回、不把空指针留到后续故障。
@@ -4117,6 +4165,11 @@ micro run(address: ◇i64) -> ◇i64 { return address }
             allocations: u64, requested: u64, acquired: u64, swept: u64, released: u64,
             live_requested: usize, live_backing: usize, live_objects: usize,
         }
+        #[repr(C)]
+        struct Invocation {
+            heap: *mut c_void,
+            failed: u64,
+        }
         let runtime = std::env::var_os("NYAR_GC_RUNTIME_DLL").expect("runtime DLL path");
         let runtime = Path::new(&runtime);
         let runtime_name = runtime.file_name().unwrap().to_str().unwrap();
@@ -4165,7 +4218,10 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             alias.value = temporary.0
             let cell: Cell = record.cell
             let callback: micro(i64) -> i64 = micro(x: i64) -> i64 {
-                if use_cell { return cell.value }
+                if use_cell {
+                    let returned: (i64, i64) = churn(cell.value)
+                    return returned.0
+                }
                 return x
             }
             let transient: (i64, i64) = churn(record.number)
@@ -4193,25 +4249,34 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
         let runtime = Module::open(&runtime_copy);
         let entry = std::ffi::CString::new(entry).unwrap();
         unsafe {
-            let run: unsafe extern "system" fn(*mut c_void, i64, u64, u64, i64, u64) -> i64 = std::mem::transmute(guest.address(&entry));
+            let run: unsafe extern "system" fn(*mut Invocation, i64, u64, u64, i64, u64) -> i64 = std::mem::transmute(guest.address(&entry));
             let create: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(runtime.address(c"nyar_gc_v0_create"));
+            let create_bounded: unsafe extern "system" fn(usize) -> *mut c_void = std::mem::transmute(runtime.address(c"nyar_gc_v0_create_bounded"));
             let destroy: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(runtime.address(c"nyar_gc_v0_destroy"));
             let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(runtime.address(c"nyar_gc_v0_collect"));
             let stats: unsafe extern "system" fn(*mut c_void, *mut Stats) -> u32 = std::mem::transmute(runtime.address(c"nyar_gc_v0_stats"));
+            let pop: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(runtime.address(c"nyar_gc_v0_pop_frame"));
+            let mut failed_entry = Invocation { heap: ptr::null_mut(), failed: 0 };
+            let _ = run(&mut failed_entry, 33, 1, 0, 79, 0);
+            assert_eq!(failed_entry.failed, 1, "failed frame entry did not reach the host");
             let heap = create();
+            let mut invoke = Invocation { heap, failed: 0 };
             let mut progress = Stats::default();
-            assert_eq!(run(heap, 1123, 1, 0, 7291, 1), 7291);
+            assert_eq!(run(&mut invoke, 1123, 1, 0, 7291, 1), 7291);
+            assert_eq!(invoke.failed, 0);
             assert_eq!(stats(heap, &mut progress), 0);
             assert!(progress.swept > 0, "no allocation debt collected in the nested call");
             let previously_swept = progress.swept;
-            assert_eq!(run(heap, 1123, 0, 1, 7291, 1), 340);
+            assert_eq!(run(&mut invoke, 1123, 0, 1, 7291, 1), 340);
+            assert_eq!(invoke.failed, 0);
             assert_eq!(stats(heap, &mut progress), 0);
             assert!(progress.swept > previously_swept, "the scalar sum branch did not cross collection");
             for turn in 1..=16_384 {
                 let from_cell = turn % 2 == 0;
                 let absent = turn % 7 == 0;
-                assert_eq!(run(heap, turn, from_cell.into(), absent.into(), 2 * turn, 0),
+                assert_eq!(run(&mut invoke, turn, from_cell.into(), absent.into(), 2 * turn, 0),
                     if absent { 340 } else if from_cell { 2 * turn } else { 887 });
+                assert_eq!(invoke.failed, 0);
                 if turn % 512 == 0 {
                     assert_eq!(stats(heap, &mut progress), 0);
                     assert!(progress.live_backing <= 320 * 1024, "unbounded live heap at turn {turn}");
@@ -4226,6 +4291,34 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             eprintln!("managed Win64: {} allocations, {} requested and {} backing bytes; {} swept, {} live objects after final sweep",
                 progress.allocations, progress.requested, progress.acquired, progress.swept, progress.live_objects);
             destroy(heap);
+
+            // Measure the deterministic no-stress call to constrain the heap
+            // by one byte, so the final allocation inside the captured call
+            // is refused. The short variant must still run on the same heap.
+            let measuring = create();
+            invoke = Invocation { heap: measuring, failed: 0 };
+            assert_eq!(run(&mut invoke, 33, 1, 0, 79, 0), 79);
+            assert_eq!(invoke.failed, 0);
+            assert_eq!(stats(measuring, &mut progress), 0);
+            let limit = usize::try_from(progress.acquired).unwrap() - 1;
+            assert!(limit < 256 * 1024);
+            destroy(measuring);
+            let bounded = create_bounded(limit);
+            for _ in 0..8 {
+                invoke = Invocation { heap: bounded, failed: 0 };
+                let _ = run(&mut invoke, 33, 1, 0, 79, 0);
+                assert_eq!(invoke.failed, 1);
+                assert_eq!(pop(bounded), 3, "a caller root frame survived failure");
+                assert_eq!(collect(bounded, &mut swept), 0);
+                assert_eq!(stats(bounded, &mut progress), 0);
+                assert_eq!(progress.live_objects, 0);
+                invoke.failed = 0;
+                assert_eq!(run(&mut invoke, 33, 0, 1, 79, 0), 340);
+                assert_eq!(invoke.failed, 0);
+                assert_eq!(collect(bounded, &mut swept), 0);
+            }
+            eprintln!("managed Win64: 8 allocation rejections at {limit} backing bytes; each unwound all frames and allowed a second call");
+            destroy(bounded);
         }
         drop(guest);
         drop(runtime);

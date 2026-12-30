@@ -209,9 +209,16 @@ pub struct NativeHeap {
     stats: NativeHeapStats,
     allocation_debt_bytes: usize,
     post_collection_bytes: usize,
+    backing_limit: Option<usize>,
 }
 
 impl NativeHeap {
+    /// Creates a domain with a limit on tracked object backing bytes.
+    /// Collector metadata and system allocator retention are accounted separately.
+    pub fn with_backing_limit(bytes: usize) -> Self {
+        Self { backing_limit: Some(bytes), ..Self::default() }
+    }
+
     fn next_root_identity(&mut self) -> Result<RootIdentity, NativeHeapError> {
         static NEXT_DOMAIN: AtomicUsize = AtomicUsize::new(1);
         if self.root_domain == 0 {
@@ -348,6 +355,11 @@ impl NativeHeap {
         let words = bytes.div_ceil(WORD).max(1);
         let padding = (alignment / WORD).saturating_sub(1);
         let capacity = words.checked_add(padding).ok_or(NativeHeapError::AllocationTooLarge)?;
+        let live = capacity.checked_mul(WORD).and_then(|bytes| self.stats.live_backing_bytes.checked_add(bytes))
+            .ok_or(NativeHeapError::AllocationTooLarge)?;
+        if self.backing_limit.is_some_and(|limit| live > limit) {
+            return Err(NativeHeapError::AllocationTooLarge);
+        }
         // Reserve once. The mutator can edit the cells through the returned address.
         let mut storage = Vec::<Cell<usize>>::new();
         storage.try_reserve_exact(capacity).map_err(|_| NativeHeapError::AllocationTooLarge)?;

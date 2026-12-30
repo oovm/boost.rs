@@ -74,6 +74,14 @@ pub extern "C" fn nyar_gc_v0_create() -> *mut Heap {
     Box::into_raw(Box::new(Heap(NativeHeap::default())))
 }
 
+/// Creates a heap with an admission limit on tracked object backing bytes.
+/// Exceeding the limit rejects the allocation with ResourceExhausted. This
+/// does not cap collector metadata, allocator retention or the process.
+#[unsafe(no_mangle)]
+pub extern "C" fn nyar_gc_v0_create_bounded(backing_bytes: usize) -> *mut Heap {
+    Box::into_raw(Box::new(Heap(NativeHeap::with_backing_limit(backing_bytes))))
+}
+
 /// # Safety
 /// A non-null heap must be the owned pointer from create. Call once after all uses.
 #[unsafe(no_mangle)]
