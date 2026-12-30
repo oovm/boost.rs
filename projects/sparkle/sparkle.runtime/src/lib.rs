@@ -24,7 +24,7 @@ pub use input::{
 };
 pub use runtime::{
     Advance, DEFAULT_MAX_STEPS_PER_FRAME, DEFAULT_STEP_HZ, DeliveredInput, FrameInfo, FrameReport, PendingPoint, Phase, PhaseRecord, Runtime,
-    RuntimeCommand, RuntimeCounters, RuntimeError, RuntimeStatus, ScriptEvent, ScriptHandler, StepContext, StepMailbox,
+    RuntimeCommand, RuntimeCounters, RuntimeError, RuntimeStatus, ScriptEvent, ScriptHandler, StepContext, StepMailbox, StepTime,
 };
 pub use time::{DropPolicy, FixedClock, FixedClockError, FramePlan, NANOS_PER_SECOND};
 #[cfg(feature = "dx12")]

@@ -16,7 +16,7 @@ use sparkle_types::Color;
 
 use crate::{
     frame_loop::{FrameLoop, FrameLoopConfig},
-    runtime::{Advance, FrameReport, Phase, Runtime, RuntimeError},
+    runtime::{Advance, FrameReport, Phase, Runtime, RuntimeError, StepTime},
 };
 
 /// Rust 原生游戏系统所属相位。
@@ -454,7 +454,12 @@ impl SparkRuntime {
         let schedules = Arc::new(Mutex::new(HostSchedules::default()));
         let adapter = Arc::clone(&schedules);
         core.add_system_fn("sparkle_host_native_phases", move |world| {
-            let snapshot = world.resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty);
+            let mut snapshot = world.resources.get::<FrameSnapshot>().cloned().unwrap_or_else(FrameSnapshot::empty);
+            if let Some(step_time) = world.resources.get::<StepTime>().copied() {
+                snapshot.dt = step_time.dt;
+                snapshot.dt_ns = step_time.dt_ns;
+            }
+            world.resources.insert(snapshot.clone());
             let mut guard = match adapter.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -494,6 +499,13 @@ impl SparkRuntime {
     /// 可变访问唯一运行时核心（输入排程与宿主配置用）。
     pub fn core_runtime_mut(&mut self) -> &mut Runtime {
         &mut self.core
+    }
+
+    /// 取出内部唯一 [`Runtime`] 核心供 Harness 无头驱动直接推进。
+    ///
+    /// 已登记的原生相位适配器随核心保留；窗口渲染表被丢弃。
+    pub fn into_core_runtime(self) -> Runtime {
+        self.core
     }
 
     /// 只读访问权威 ECS 世界。

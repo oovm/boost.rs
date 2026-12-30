@@ -113,6 +113,15 @@ pub struct StepContext {
     pub step: u64,
 }
 
+/// 当前逻辑步时长资源（在 `Input` 相位写入 `World`，供核心直驱的无头产品系统读取）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepTime {
+    /// 逻辑步长（整数纳秒）。
+    pub dt_ns: u64,
+    /// 逻辑步长（秒）。
+    pub dt: f32,
+}
+
 /// 脚本事件处理函数。
 pub type ScriptHandler = Box<dyn FnMut(&mut World, &ScriptEvent) -> Result<(), String> + Send>;
 
@@ -720,6 +729,7 @@ impl Runtime {
 
         self.world.resources.insert(snapshot);
         self.world.resources.insert(StepContext { frame, step });
+        self.world.resources.insert(StepTime { dt_ns: self.clock.step_nanos(), dt: self.clock.step_seconds() });
         self.world.resources.insert(mailbox);
 
         if let Some(p) = self.pending.as_mut() {
