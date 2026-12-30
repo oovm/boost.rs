@@ -700,3 +700,22 @@ fn first_diff_json(diff: &FirstDiff) -> String {
 pub fn report_status(report: &TestReport) -> &'static str {
     report.status.as_str()
 }
+
+#[cfg(test)]
+mod write_report_tests {
+    use super::write_report;
+
+    #[test]
+    fn report_write_failure_is_reported_not_treated_as_success() {
+        let dir = std::env::temp_dir().join(format!("sparkle-harness-report-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let error = write_report(Some(&dir), "{}").expect_err("目录不能作为报告文件写入");
+        assert!(error.to_string().contains("failed to write"), "{error}");
+        assert!(dir.is_dir());
+        let file = dir.join("report.json");
+        write_report(Some(&file), "{\"status\":\"passed\"}").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"status\":\"passed\"}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

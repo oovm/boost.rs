@@ -610,3 +610,33 @@ fn tolerance_accepts_float_within_abs_or_rel() {
     let report = run_scenario(&scenario);
     assert_eq!(report.status, RunStatus::Passed, "{report:?}");
 }
+
+#[test]
+fn empty_expectations_do_not_count_as_pass() {
+    let scenario = CounterScenario::with_spec(press_release_spec("empty-assertions"));
+    let report = run_scenario(&scenario);
+    assert_eq!(report.status, RunStatus::AssertionFailed);
+    assert_eq!(report.assertions.len(), 1);
+    assert!(!report.assertions[0].passed);
+    assert!(report.assertions[0].expectation.contains("at least one expectation"));
+    assert!(report.failure.is_some(), "空断言失败必须保留现场包");
+}
+
+#[test]
+fn replay_rejects_missing_report_version_and_bad_recorded_input() {
+    let mut scenario = CounterScenario::with_spec(press_release_spec("replay-validation"));
+    scenario.expectations = vec![field_at_end("pressed_edges", ProbeValue::Int(2))];
+    let report = run_scenario(&scenario);
+    assert_eq!(report.status, RunStatus::AssertionFailed);
+    let report_json = report.to_json();
+    let no_schema = report_json.replace("\"schema\":\"sparkle.harness.report/v1\",", "");
+    assert!(matches!(recording_from_report_json(&no_schema), Err(HarnessError::InvalidSpec(_))));
+    let wrong_schema = report_json.replace("sparkle.harness.report/v1", "sparkle.harness.report/v999");
+    assert!(matches!(recording_from_report_json(&wrong_schema), Err(HarnessError::InvalidSpec(_))));
+    let mut recording = recording_from_report_json(&report_json).expect("valid report recovers");
+    recording.events.push(sparkle_harness::RecordedInput { step: 0, seq: 99, kind: press(KEY_SPACE) });
+    let rejected = replay_recording(&scenario, &recording);
+    assert_eq!(rejected.report.status, RunStatus::Blocked);
+    assert!(rejected.report.failure.as_ref().and_then(|b| b.reason.as_deref()).unwrap_or_default().contains("recorded input rejected"));
+    assert!(rejected.diff.is_none());
+}

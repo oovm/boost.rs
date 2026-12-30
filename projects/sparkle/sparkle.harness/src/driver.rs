@@ -275,6 +275,14 @@ pub fn run_scenario(scenario: &dyn Scenario) -> TestReport {
     };
     let expectations = scenario.expectations();
     let mut assertions: Vec<AssertionOutcome> = evaluate_expectations(&expectations, &driver);
+    if assertions.is_empty() {
+        assertions.push(AssertionOutcome {
+            expectation: "scenario must declare at least one expectation".to_string(),
+            passed: false,
+            detail: Some("空断言不计通过".to_string()),
+            first_diff: None,
+        });
+    }
     let mut runtime_error = execution.failure.clone();
     if let Some(error) = driver.runtime().error_message() {
         runtime_error = Some(error.to_string());

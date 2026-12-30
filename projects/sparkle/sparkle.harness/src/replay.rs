@@ -243,6 +243,13 @@ pub fn export_recording(driver: &HeadlessDriver, spec: &ScenarioSpec) -> Session
 /// 报告必须含非空失败现场包；缺字段或字段类型不符时返回 [`HarnessError::InvalidSpec`]。
 pub fn recording_from_report_json(report_json: &str) -> Result<SessionRecording, HarnessError> {
     let value = json::parse(report_json).map_err(|err| HarnessError::InvalidSpec(format!("invalid report JSON: {err}")))?;
+    let schema = value
+        .get("schema")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| HarnessError::InvalidSpec("report schema version is missing".to_string()))?;
+    if schema != "sparkle.harness.report/v1" {
+        return Err(HarnessError::InvalidSpec(format!("unsupported report schema `{schema}`")));
+    }
     let failure = value
         .get("failure")
         .filter(|failure| !failure.is_null())
