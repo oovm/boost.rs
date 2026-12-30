@@ -240,18 +240,29 @@ pub(crate) fn frozen_python_module_name(target: &X64ProductTarget, host: HostMod
     })
 }
 
-fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId) -> Result<()> {
+fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, exports: &[ProjectedHostExport]) -> Result<()> {
     let function = ctx.function(&instance).ok_or("managed UTF-8 input constructor has no guest body")?;
-    let linked = ctx.linked();
+    let bindings = &ctx.linked().text_encoding_types;
+    // A folded encoding is not a physical representation. Resolve the result
+    // and each destination from its own bound type and compare those layouts.
+    if bindings.get(&function.return_type) != Some(&CanonicalPrimitiveType::Utf8) {
+        return Err("managed UTF-8 input constructor result lacks the frozen UTF-8 carrier identity".into());
+    }
     let result_layout = ctx.layout_for_type(function.return_type).ok_or("managed UTF-8 input constructor result lacks a frozen layout")?;
-    let selected_layouts = linked.text_encoding_types.iter().filter_map(|(&ty, encoding)| {
-        (*encoding == CanonicalPrimitiveType::Utf8).then(|| ctx.layout_for_type(ty)).flatten()
-    }).collect::<std::collections::BTreeSet<_>>();
-    if ctx.lower_type(function.return_type)? != SemanticType::Utf8
-        || selected_layouts.len() != 1 || !selected_layouts.contains(&result_layout)
-        || !ctx.aggregate_layouts().layout(result_layout).is_some_and(|layout| layout.storage == StorageKind::Reference)
-    {
-        return Err("managed UTF-8 input constructor must return the selected UTF-8 reference representation".into());
+    if !ctx.aggregate_layouts().layout(result_layout).is_some_and(|layout| layout.storage == StorageKind::Reference) {
+        return Err(format!("managed UTF-8 input constructor result layout {result_layout:?} is not a reference layout"));
+    }
+    for export in exports {
+        let body = ctx.function(&export.instance).ok_or("managed Node-API export has no guest body")?;
+        for (index, (&carrier, &(_, ty))) in export.method.parameters.iter().zip(&body.parameters).enumerate() {
+            if carrier != HostParameterKind::Utf8 {
+                continue;
+            }
+            let destination_layout = ctx.layout_for_type(ty);
+            if bindings.get(&ty) != Some(&CanonicalPrimitiveType::Utf8) || destination_layout != Some(result_layout) {
+                return Err(format!("managed UTF-8 input constructor result layout {result_layout:?} cannot enter export '{}' parameter {index}: frozen layout {destination_layout:?}", export.public_name));
+            }
+        }
     }
     // Neither a normal class reference nor an address grants a window lease.
     // Keep this closed until the representation plan supplies the byte-window
@@ -300,7 +311,7 @@ pub(crate) fn build_extension_input(
         match (first_text_input, utf8_input_constructor) {
             (Some(method), None) => return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name)),
             (None, Some(_)) => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs".into()),
-            (Some(_), Some(instance)) => verify_managed_text_constructor(ctx, instance)?,
+            (Some(_), Some(instance)) => verify_managed_text_constructor(ctx, instance, &exports)?,
             (None, None) => {}
         }
         for method in &methods {
