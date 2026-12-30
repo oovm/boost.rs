@@ -5,7 +5,7 @@
 use std::{ffi::c_void, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
 
 use compiler_emitter::emitter_backend_machine::{
-    X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program,
+    X64CallConv, X64Platform, X64ProgramFunction, X64TextInstruction as Lir, compile_shared_container, encode_x64_program, replace_root_snapshot,
 };
 use interpreter_gc::native::{NativeHeap, NativeHeapStats, TraceRegion};
 
@@ -128,13 +128,22 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         instructions.push(Lir::Return);
         X64ProgramFunction { name: function.into(), slot_count: arity.into(), instructions }
     };
+    let publish = |symbol: &str, roots: &[u16]| {
+        let scratch = (roots.len() + 1) as u16;
+        let mut instructions = (0..scratch).map(|slot| Lir::LoadParam { index: slot as u8, slot }).collect::<Vec<_>>();
+        instructions.extend(replace_root_snapshot(name, 0, roots, scratch).expect("lower root snapshot"));
+        instructions.push(Lir::Return);
+        X64ProgramFunction { name: symbol.into(), slot_count: scratch + roots.len() as u16 + 2, instructions }
+    };
     let functions = [
         make_thunk("allocate", "nyar_gc_v0_allocate", 6),
         make_thunk("collect", "nyar_gc_v0_collect", 2),
         make_thunk("stats", "nyar_gc_v0_stats", 2),
         make_thunk("push_frame", "nyar_gc_v0_push_frame", 2),
         make_thunk("pop_frame", "nyar_gc_v0_pop_frame", 1),
-        make_thunk("replace_roots", "nyar_gc_v0_replace_roots", 3),
+        publish("publish_two", &[1, 2]),
+        publish("publish_one", &[1]),
+        publish("publish_none", &[]),
         make_thunk("hold_root", "nyar_gc_v0_hold_host_root", 3),
         make_thunk("resolve_root", "nyar_gc_v0_resolve_host_root", 3),
         make_thunk("release_root", "nyar_gc_v0_release_host_root", 2),
@@ -161,8 +170,9 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let stats: unsafe extern "system" fn(*mut c_void, *mut NativeHeapStats) -> u32 = std::mem::transmute(symbol(&module, c"stats"));
         let push_frame: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"push_frame"));
         let pop_frame: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"pop_frame"));
-        let replace_roots: unsafe extern "system" fn(*mut c_void, *const usize, usize) -> u32 =
-            std::mem::transmute(symbol(&module, c"replace_roots"));
+        let publish_two: unsafe extern "system" fn(*mut c_void, usize, usize) -> u32 = std::mem::transmute(symbol(&module, c"publish_two"));
+        let publish_one: unsafe extern "system" fn(*mut c_void, usize) -> u32 = std::mem::transmute(symbol(&module, c"publish_one"));
+        let publish_none: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(symbol(&module, c"publish_none"));
         type RootToken = [usize; 2];
         let hold_root: unsafe extern "system" fn(*mut c_void, *mut u8, *mut RootToken) -> u32 =
             std::mem::transmute(symbol(&module, c"hold_root"));
@@ -214,17 +224,17 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         let scalar = Region { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
         assert_eq!(push_frame(heap, 1), 0);
         assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut caller), 0);
-        assert_eq!(replace_roots(heap, [caller.addr()].as_ptr(), 1), 0);
+        assert_eq!(publish_one(heap, caller.addr()), 0);
         assert_eq!(push_frame(heap, 2), 0);
         assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut keep), 0);
         keep.cast::<usize>().write(23);
         for round in 1..=32 {
             assert_eq!(allocate(heap, word, &scalar, ptr::null(), 0, &mut scratch), 0);
-            assert_eq!(replace_roots(heap, [keep.addr(), scratch.addr()].as_ptr(), 2), 0);
-            assert_eq!(replace_roots(heap, [0, scratch.addr() + 1].as_ptr(), 2), 4);
+            assert_eq!(publish_two(heap, keep.addr(), scratch.addr()), 0);
+            assert_eq!(publish_two(heap, 0, scratch.addr() + 1), 4);
             assert_eq!(collect(heap, &mut count), 0);
             assert_eq!(count, 0, "failed publication must preserve the previous snapshot");
-            assert_eq!(replace_roots(heap, [keep.addr()].as_ptr(), 1), 0);
+            assert_eq!(publish_one(heap, keep.addr()), 0);
             assert_eq!(collect(heap, &mut count), 0);
             assert_eq!(count, 1);
             assert_eq!(stats(heap, &mut accounting), 0);
@@ -236,11 +246,11 @@ fn emitted_win64_code_calls_the_runtime_through_pe_imports() {
         assert_eq!(pop_frame(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 1);
-        assert_eq!(replace_roots(heap, ptr::null(), 0), 0);
+        assert_eq!(publish_none(heap), 0);
         assert_eq!(collect(heap, &mut count), 0);
         assert_eq!(count, 1);
         assert_eq!(pop_frame(heap), 0);
-        assert_eq!(replace_roots(heap, ptr::null(), 0), 3);
+        assert_eq!(publish_none(heap), 3);
         assert_eq!(stats(heap, &mut accounting), 0);
         assert_eq!(accounting.live_objects, 0);
         assert_eq!(accounting.acquired_bytes, accounting.reclaimed_bytes);

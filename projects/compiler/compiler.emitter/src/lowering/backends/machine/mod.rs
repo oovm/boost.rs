@@ -25,6 +25,7 @@ mod container;
 mod extension;
 mod host;
 mod library;
+mod managed_runtime;
 mod x64_lir;
 mod x64_program;
 pub mod x86_64;
@@ -38,6 +39,7 @@ pub use array_runtime::{
 };
 pub use extension::{MachineHostExport, X64ExtensionProgramInput, X64LoweredExtension};
 pub use library::{MachineLibraryExport, X64LibraryProgramInput, X64LoweredLibrary};
+pub use managed_runtime::replace_root_snapshot;
 
 pub use carrier::{
     HostMethod, HostParameterKind, HostProperty, HostValueKind, MachineTextCarrier, PYTHON_EXEC_NAME, X64_TEXT_ARENA_CAPACITY, any_returns_bool,
