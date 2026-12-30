@@ -52,3 +52,48 @@ fn emit_root_snapshot(runtime_module: &str, symbol: &str, heap: u16, roots: &[u1
     ]);
     Ok(operations)
 }
+
+/// Win64 allocation of a fixed, zeroed object. Offsets are computed by the
+/// target adapter from physical layout facts. This call cannot collect; emit
+/// a safepoint before it when collection is permitted.
+///
+/// Scratch requires offsets.len() + 7 disjoint frame slots. On success the
+/// object base is in rax. Failure branches without using the out parameter.
+pub fn allocate_traced_object_win64(
+    runtime_module: &str, heap: u16, bytes: u32, alignment: u32, offsets: &[u32], scratch: u16,
+    success: u32, failure: u32,
+) -> Result<Vec<X64TextInstruction>, String> {
+    if !alignment.is_power_of_two() || offsets.iter().any(|&offset| offset % 8 != 0 || bytes.checked_sub(offset).is_none_or(|n| n < 8)) {
+        return Err("invalid native object trace layout".into());
+    }
+    let count = u16::try_from(offsets.len()).map_err(|_| "native trace descriptor exceeds frame slot capacity")?;
+    let last = scratch.checked_add(count).and_then(|slot| slot.checked_add(6)).filter(|slot| *slot < u16::MAX)
+        .ok_or("native trace descriptor exceeds frame slot capacity")?;
+    if (scratch..=last).contains(&heap) {
+        return Err("native trace descriptor scratch overlaps heap slot".into());
+    }
+    let start = scratch + count;
+    let mut out = Vec::with_capacity(2 * offsets.len() + 32);
+    for (&offset, slot) in offsets.iter().zip((scratch..start).rev()) {
+        out.extend([LoadI64(i64::from(offset)), StoreSlot(slot)]);
+    }
+    if count == 0 { out.push(LoadI64(0)); } else { out.push(LoadSlotAddress(start - 1)); }
+    // The frame slot numbering is inverse to a C struct's field addresses.
+    out.extend([
+        StoreSlot(start + 1),
+        LoadI64(i64::from(count)), StoreSlot(start),
+        LoadI64(i64::from(bytes)), StoreSlot(start + 2),
+        LoadSlotAddress(start + 2), StoreSlot(start + 3),
+        LoadI64(i64::from(alignment)), StoreSlot(start + 4),
+        LoadI64(0), StoreSlot(start + 5),
+        LoadSlotToArg { slot: heap, index: 0 },
+        LoadSlotToArg { slot: start + 4, index: 1 },
+        LoadSlotToArg { slot: start + 3, index: 2 },
+        LoadSlotToArg { slot: start + 5, index: 3 },
+        ZeroStackArg(0),
+        StoreSlotAddressToStackArg { slot: last, index: 1 },
+        CallImport { module: runtime_module.into(), field: "nyar_gc_v0_allocate".into() },
+        JumpIfZero(success), Jump(failure), Label(success), LoadSlot(last),
+    ]);
+    Ok(out)
+}

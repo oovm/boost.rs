@@ -10,7 +10,7 @@
 //! 未冻结或超出边界的形状一律结构化失败。
 
 use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, CanonicalTypeKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::{
     emitter_backend_machine::{
@@ -28,7 +28,7 @@ use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::valkyrie_mir::{
     UTF8_TEXT_CARRIER_LAYOUT, ValkyrieMirArrayInitialization, ValkyrieMirBlock, ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirConstant,
-    ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator,
+    ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator, MirLivePoint, visit_live_values,
 };
 use super::super::lane::{FunctionView, LaneContext};
 
@@ -286,6 +286,108 @@ struct FunctionLowerer<'a> {
     uses_failure_exit: bool,
     /// 已分配的持久槽数量（从 `local_count` 起）。
     persistent_used: u16,
+    managed: Option<ManagedFrame<'a>>,
+}
+
+struct ManagedFrame<'a> {
+    module: &'a str,
+    safepoints: BTreeMap<compiler_types::semantic_ids::InstructionId, Vec<u16>>,
+    root_capacity: usize,
+    entry_failure_label: u32,
+}
+
+/// This representation is valid only for an image using the same managed
+/// allocation and call convention throughout. Unclassified carriers fail
+/// lowering, including any word that could be an unmanaged object address.
+fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, String> {
+    match ty {
+        SemanticType::Bottom | SemanticType::Unit | SemanticType::Boolean | SemanticType::Character
+        | SemanticType::Integer8 { .. } | SemanticType::Integer16 { .. } | SemanticType::Integer32 { .. }
+        | SemanticType::Integer64 { .. } | SemanticType::Float32 | SemanticType::Float64 => Ok(false),
+        SemanticType::Function(_) | SemanticType::Tuple(_) => Ok(true),
+        SemanticType::Apply(..) | SemanticType::Nominal { .. }
+            if ctx.linked().aggregate_layouts.frozen_layout(ty).is_some()
+                || ctx.sum_layout_by_semantic_type().contains_key(ty)
+                || ctx.sum_layout_by_semantic_type().contains_key(&ty.contract_key()) => Ok(true),
+        _ => Err(format!("managed Win64 representation is not established for {ty}")),
+    }
+}
+
+impl<'a> ManagedFrame<'a> {
+    fn plan(
+        ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
+        module: &'a str, entry_failure_label: u32,
+    ) -> Result<Self, String> {
+        use ValkyrieMirOperation as Op;
+        let references = view.value_types.iter().map(|(&value, ty)| Ok((value, managed_reference(ctx, ty)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut projected = BTreeMap::new();
+        let mut sum_payloads = BTreeMap::new();
+        let mut points = BTreeSet::new();
+        for block in function.blocks.values() {
+            for instruction in &block.instructions {
+                let output = instruction.results.first();
+                match &instruction.operation {
+                    Op::TupleNew { fields, .. } => {
+                        let output = output.ok_or("missing managed tuple result")?;
+                        if let Some(fields_slots) = slots.direct_tuple_fields.get(output) {
+                            projected.insert(*output, fields.iter().zip(fields_slots).filter(|(value, _)| references[value]).map(|(_, &slot)| slot).collect::<Vec<_>>());
+                            continue;
+                        }
+                    }
+                    Op::SumNew { payload, .. } => {
+                        let output = output.ok_or("missing managed sum result")?;
+                        if let Some(&[_, slot]) = slots.direct_sum_fields.get(output) {
+                            // Projection-only sums keep this one SSA constructor's tag
+                            // and payload together; aliases share its slots.
+                            sum_payloads.insert(slot, payload.is_some_and(|value| references[&value]));
+                            continue;
+                        }
+                    }
+                    Op::Cast { source, .. } if references[source] || output.is_some_and(|value| references[value]) => {
+                        return Err("managed Win64 cannot cast an object carrier".into());
+                    }
+                    Op::LoadConstant { .. } if output.is_some_and(|value| references[value]) => {
+                        return Err("managed Win64 does not have a managed constant representation for this value".into());
+                    }
+                    _ => {}
+                }
+                let can_collect = match &instruction.operation {
+                    Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => ctx.function(instance).is_some(),
+                    Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
+                    | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
+                    _ => false,
+                };
+                if can_collect { points.insert(instruction.id); }
+            }
+        }
+        for (&value, &[_, slot]) in &slots.direct_sum_fields {
+            if *sum_payloads.get(&slot).ok_or("managed projected sum has no originating constructor")? {
+                projected.insert(value, vec![slot]);
+            } else {
+                projected.insert(value, Vec::new());
+            }
+        }
+        let mut safepoints = BTreeMap::new();
+        let mut root_capacity = 0;
+        visit_live_values(function,
+            |_, p| matches!(p, MirLivePoint::Instruction(instruction) if points.contains(&instruction.id)),
+            |_, point, live| {
+                let MirLivePoint::Instruction(instruction) = point else { unreachable!() };
+                let mut roots = BTreeSet::new();
+                for value in live {
+                    if let Some(fields) = projected.get(value) {
+                        roots.extend(fields.iter().copied());
+                    } else if references[value] {
+                        roots.insert(slots.value_locals[value]);
+                    }
+                }
+                root_capacity = root_capacity.max(roots.len());
+                safepoints.insert(instruction.id, roots.into_iter().collect());
+            },
+        );
+        Ok(Self { module, safepoints, root_capacity, entry_failure_label })
+    }
 }
 
 impl FunctionLowerer<'_> {
@@ -302,7 +404,7 @@ impl FunctionLowerer<'_> {
 
     /// 分配一个跨指令存活的持久槽（出参地址载体）。
     fn alloc_persistent_slot(&mut self) -> Result<u16, String> {
-        if self.persistent_used >= BRIDGE_PERSISTENT_SLOTS {
+        if self.persistent_used >= BRIDGE_PERSISTENT_SLOTS - u16::from(self.managed.is_some()) {
             return Err(format!(
                 "x86_64 lowering：函数 `{}` 的 provider 持久槽数量超过 {BRIDGE_PERSISTENT_SLOTS}",
                 self.view.symbol
@@ -326,6 +428,80 @@ impl FunctionLowerer<'_> {
         label
     }
 
+    fn heap_slot(&self) -> u16 { self.local_count + BRIDGE_PERSISTENT_SLOTS - 1 }
+
+    fn enter_managed_frame(&mut self) -> Result<(), String> {
+        let Some(frame) = &self.managed else { return Ok(()) };
+        let (module, root_capacity, failure) = (frame.module, frame.root_capacity, frame.entry_failure_label);
+        let scratch = self.reserve_temps(1);
+        self.push(X64TextInstruction::LoadI64(root_capacity as i64));
+        self.push(X64TextInstruction::StoreSlot(scratch));
+        self.emit_integer_call_slots("native push frame", &[self.heap_slot(), scratch])?;
+        self.push(X64TextInstruction::CallImport { module: module.into(), field: "nyar_gc_v0_push_frame".into() });
+        let ready = self.fresh_label();
+        self.push(X64TextInstruction::JumpIfZero(ready));
+        self.push(X64TextInstruction::Jump(failure));
+        self.push(X64TextInstruction::Label(ready));
+        Ok(())
+    }
+
+    fn leave_managed_frame(&mut self) {
+        let Some(frame) = &self.managed else { return };
+        let (module, failure) = (frame.module, frame.entry_failure_label);
+        let ready = self.fresh_label();
+        self.instructions.extend([
+            X64TextInstruction::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
+            X64TextInstruction::CallImport { module: module.into(), field: "nyar_gc_v0_pop_frame".into() },
+            X64TextInstruction::JumpIfZero(ready), X64TextInstruction::Jump(failure), X64TextInstruction::Label(ready),
+        ]);
+    }
+
+    fn publish_managed_roots(&mut self, instruction: &ValkyrieMirInstruction) -> Result<(), String> {
+        let Some(frame) = &self.managed else { return Ok(()) };
+        let Some(roots) = frame.safepoints.get(&instruction.id).cloned() else { return Ok(()) };
+        let module = frame.module;
+        let scratch = self.reserve_temps(roots.len() + 2);
+        self.instructions.extend(compiler_emitter::emitter_backend_machine::publish_safepoint(module, self.heap_slot(), &roots, scratch)?);
+        let ready = self.fresh_label();
+        self.push(X64TextInstruction::JumpIfZero(ready));
+        self.push(X64TextInstruction::Jump(self.failure_label));
+        self.push(X64TextInstruction::Label(ready));
+        self.uses_failure_exit = true;
+        Ok(())
+    }
+
+    fn emit_object_allocation(
+        &mut self, bytes: i64, trace: impl FnOnce(&Self) -> Result<Vec<u32>, String>,
+        size_slot: u16, auxiliary: u16, condition: u16,
+    ) -> Result<(), String> {
+        self.uses_failure_exit = true;
+        if let Some(frame) = &self.managed {
+            let module = frame.module;
+            let refs = trace(self)?;
+            let scratch = self.reserve_temps(refs.len() + 16).checked_add(9).ok_or("managed allocation scratch overflow")?;
+            let ready = self.fresh_label();
+            let bytes = u32::try_from(bytes).map_err(|_| "managed allocation size exceeds fixed object layout")?;
+            self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
+                module, self.heap_slot(), bytes, 8, &refs, scratch, ready, self.failure_label,
+            )?);
+        } else {
+            self.push(X64TextInstruction::LoadI64(bytes));
+            self.instructions.extend(object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label));
+        }
+        Ok(())
+    }
+
+    fn traced_fields(&self, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
+        let mut offsets = Vec::new();
+        for (offset, width, ty) in layout_fields {
+            if managed_reference(self.ctx, ty)? {
+                if *width != 8 { return Err(format!("reference field {ty} is not a word at offset {offset}")); }
+                offsets.push(*offset);
+            }
+        }
+        Ok(offsets)
+    }
+
     fn store_entry_parameters(&mut self) -> Result<(), String> {
         let entry_block = self
             .function
@@ -341,6 +517,11 @@ impl FunctionLowerer<'_> {
             ));
         }
         let mut arguments = X64ArgumentAllocator::new();
+        let hidden = usize::from(self.managed.is_some());
+        if hidden != 0 {
+            arguments.place(self.abi, 0, false).ok_or("managed heap has no parameter placement")?;
+            self.push(X64TextInstruction::LoadParam { index: 0, slot: self.heap_slot() });
+        }
         for (index, (parameter, _)) in entry_block.parameters.iter().enumerate() {
             let local = self
                 .slots
@@ -361,7 +542,7 @@ impl FunctionLowerer<'_> {
             }
             let is_float = matches!(ty, Some(SemanticType::Float32 | SemanticType::Float64));
             let single = matches!(ty, Some(SemanticType::Float32));
-            let placement = arguments.place(self.abi, index, is_float).ok_or_else(|| {
+            let placement = arguments.place(self.abi, index + hidden, is_float).ok_or_else(|| {
                 format!("x86_64 lowering：函数 `{}` 的形参超过 {} 寄存器传参上限", self.view.symbol, self.abi.name())
             })?;
             match placement {
@@ -385,6 +566,7 @@ impl FunctionLowerer<'_> {
     fn lower_block(&mut self, block: &ValkyrieMirBlock) -> Result<(), String> {
         self.push(X64TextInstruction::Label(block.id.0));
         for instruction in &block.instructions {
+            self.publish_managed_roots(instruction)?;
             self.lower_instruction(instruction)?;
         }
         self.lower_terminator(&block.terminator)
@@ -810,11 +992,15 @@ impl FunctionLowerer<'_> {
                 let auxiliary = self.temp_slot(base, 2)?;
                 let condition = self.temp_slot(base, 3)?;
                 let env_slot = self.temp_slot(base, 4)?;
-                self.push(X64TextInstruction::LoadI64(CLOSURE_OBJECT_BYTES));
-                self.uses_failure_exit = true;
-                for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
-                    self.push(item);
-                }
+                self.emit_object_allocation(CLOSURE_OBJECT_BYTES, |this| {
+                    if let Some(value) = environment_value {
+                        if !managed_reference(this.ctx, &this.view.value_types[&value])? {
+                            return Err("managed closure environment is not an object base".into());
+                        }
+                        return Ok(vec![CLOSURE_ENV_OFFSET as u32]);
+                    }
+                    Ok(Vec::new())
+                }, size_slot, auxiliary, condition)?;
                 self.push(X64TextInstruction::StoreSlot(pointer_slot));
                 // 槽 0：函数代码地址（`LoadFunctionAddress` 由程序编码器回填 rel32）。
                 self.push(X64TextInstruction::LoadFunctionAddress(name));
@@ -861,11 +1047,13 @@ impl FunctionLowerer<'_> {
             // 无人接手的 `raise`（panic 路径）：原生没有 effect 运行时，与 wasm 同构
             // 以 `ud2` 终止；不伪造返回，也不尝试格式化消息（原生文本载体尚未冻结）。
             ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, .. } => {
+                self.leave_managed_frame();
                 self.push(X64TextInstruction::Trap);
                 Ok(())
             }
             ValkyrieMirTerminator::Unreachable => {
                 // `ud2`：到达即故障，不伪造返回。
+                self.leave_managed_frame();
                 self.push(X64TextInstruction::Trap);
                 Ok(())
             }
@@ -874,6 +1062,7 @@ impl FunctionLowerer<'_> {
     }
 
     fn emit_return(&mut self, value: Option<&MirValueId>) -> Result<(), String> {
+        self.leave_managed_frame();
         let returns_unit = matches!(self.view.return_type, SemanticType::Unit | SemanticType::Bottom);
         match (value, returns_unit) {
             (None, true) => self.push(X64TextInstruction::LoadI64(0)),
@@ -952,6 +1141,10 @@ impl FunctionLowerer<'_> {
             }
         };
         if let Some(import) = self.ctx.imports().get(&instance) {
+            if self.managed.is_some() && (self.names.contains_key(&instance)
+                || import.links.iter().any(|link| link.matches_host_platform("c") || x86_64_operator_target(link).is_some_and(is_typed_bridge_operator))) {
+                return Err(format!("managed Win64 import lacks a heap-domain contract: {instance:?}"));
+            }
             // Statically resolved imports have an ordinary function in this image.
             if let Some(name) = self.names.get(&instance) {
                 let signature = &self.ctx.linked().imports[&import.index];
@@ -982,7 +1175,7 @@ impl FunctionLowerer<'_> {
             .get(&instance)
             .cloned()
             .ok_or_else(|| format!("x86_64 lowering：调用目标 `{instance:?}` 缺少镜像符号名: function={}", self.view.symbol))?;
-        self.emit_call_arguments(&callee_view.symbol, &callee_view.param_types, arguments)?;
+        self.emit_guest_call_arguments(&callee_view.symbol, &callee_view.param_types, arguments)?;
         self.push(X64TextInstruction::Call(name));
         self.store_call_result(instruction, &callee_view.symbol, &callee_view.return_type)
     }
@@ -1051,12 +1244,27 @@ impl FunctionLowerer<'_> {
         }
         // 尾环境形参恒为整数/指针载体，位于全部可见实参之后。
         slots.push((env_slot, None));
-        self.emit_call_slots(&symbol, slots)?;
+        self.emit_guest_call_slots(&symbol, slots)?;
         self.push(X64TextInstruction::CallSlot { slot: code_slot });
         self.store_call_result(instruction, &symbol, &return_type)
     }
 
     fn emit_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
+        let slots = self.stage_call_arguments(symbol, parameter_types, arguments)?;
+        self.emit_call_slots(symbol, slots)
+    }
+
+    fn emit_guest_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<(), String> {
+        let slots = self.stage_call_arguments(symbol, parameter_types, arguments)?;
+        self.emit_guest_call_slots(symbol, slots)
+    }
+
+    fn emit_guest_call_slots(&mut self, symbol: &str, slots: Vec<(u16, Option<bool>)>) -> Result<(), String> {
+        let heap = self.managed.as_ref().map(|_| (self.heap_slot(), None));
+        self.emit_call_slots(symbol, heap.into_iter().chain(slots))
+    }
+
+    fn stage_call_arguments(&mut self, symbol: &str, parameter_types: &[SemanticType], arguments: &[MirValueId]) -> Result<Vec<(u16, Option<bool>)>, String> {
         if parameter_types.len() != arguments.len() {
             return Err(format!(
                 "x86_64 lowering：调用 `{}` 实参数量与冻结签名不符: function={} expected={} actual={}",
@@ -1080,7 +1288,7 @@ impl FunctionLowerer<'_> {
             };
             slots.push((slot, float_width));
         }
-        self.emit_call_slots(symbol, slots)
+        Ok(slots)
     }
 
     // ABI pointers and out parameters are already materialized in physical slots.
@@ -1753,6 +1961,9 @@ impl FunctionLowerer<'_> {
             ));
         };
         let plan = match binding {
+            X86OperatorBinding::Array(_) | X86OperatorBinding::Console(_) if self.managed.is_some() => {
+                return Err("managed Win64 import lacks a heap-domain contract".into());
+            }
             X86OperatorBinding::Array(plan) => return self.emit_array_operator_call(instruction, plan, arguments),
             X86OperatorBinding::Console(operation) => return self.emit_console_write(instruction, operation, arguments),
             X86OperatorBinding::Frozen(plan) => plan,
@@ -2553,11 +2764,7 @@ impl FunctionLowerer<'_> {
         let size_slot = self.temp_slot(base, 1)?;
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
-        self.push(X64TextInstruction::LoadI64(object_bytes as i64));
-        self.uses_failure_exit = true;
-        for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
-            self.push(item);
-        }
+        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(&layout_fields), size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (index, value) in slot_values.iter().enumerate() {
             let value = value.expect("字段完整性已校验");
@@ -2738,11 +2945,13 @@ impl FunctionLowerer<'_> {
         let size_slot = self.temp_slot(base, 1)?;
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
-        self.push(X64TextInstruction::LoadI64(object_bytes as i64));
-        self.uses_failure_exit = true;
-        for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
-            self.push(item);
-        }
+        self.emit_object_allocation(object_bytes as i64, |this| {
+            let mut refs = Vec::new();
+            for (&value, &offset) in fields.iter().zip(&offsets) {
+                if managed_reference(this.ctx, &this.view.value_types[&value])? { refs.push(offset); }
+            }
+            Ok(refs)
+        }, size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (index, value) in fields.iter().enumerate() {
             self.emit_operand_to_rdx(*value)?;
@@ -2795,11 +3004,7 @@ impl FunctionLowerer<'_> {
         let field_slot = self.temp_slot(base, 5)?;
         self.emit_operand_to_rax(source)?;
         self.push(X64TextInstruction::StoreSlot(source_slot));
-        self.push(X64TextInstruction::LoadI64(object_bytes as i64));
-        self.uses_failure_exit = true;
-        for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
-            self.push(item);
-        }
+        self.emit_object_allocation(object_bytes as i64, |this| this.traced_fields(&layout_fields), size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         for (offset, width, _) in &layout_fields {
             let offset = *offset;
@@ -2853,11 +3058,12 @@ impl FunctionLowerer<'_> {
         let size_slot = self.temp_slot(base, 1)?;
         let auxiliary = self.temp_slot(base, 2)?;
         let condition = self.temp_slot(base, 3)?;
-        self.push(X64TextInstruction::LoadI64(SUM_CARRIER_BYTES));
-        self.uses_failure_exit = true;
-        for item in object_allocate(self.allocator, size_slot, auxiliary, condition, self.failure_label) {
-            self.push(item);
-        }
+        self.emit_object_allocation(SUM_CARRIER_BYTES, |this| {
+            if let Some(value) = payload
+                && managed_reference(this.ctx, &this.view.value_types[value])?
+            { return Ok(vec![SUM_PAYLOAD_OFFSET as u32]); }
+            Ok(Vec::new())
+        }, size_slot, auxiliary, condition)?;
         self.push(X64TextInstruction::StoreSlot(pointer_slot));
         self.push(X64TextInstruction::LoadI64(tag as i64));
         self.push(X64TextInstruction::StoreSlot(condition));
@@ -3609,6 +3815,18 @@ pub(crate) fn lower_function(
     platform: X64Platform,
     layouts: &ResolvedLayoutPlan,
 ) -> Result<X64ProgramFunction, String> {
+    lower_function_with_runtime(ctx, instance, reachable, names, platform, layouts, None)
+}
+
+// A resolved product must opt in as a whole. A native or host wrapper calling
+// these functions passes the selected domain before any visible arguments.
+fn lower_function_with_runtime(
+    ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
+    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime_module: Option<&str>,
+) -> Result<X64ProgramFunction, String> {
+    if runtime_module.is_some() && !platform.is_windows() {
+        return Err("managed program calling convention currently requires Win64".into());
+    }
     let function = ctx
         .function(instance)
         .ok_or_else(|| format!("x86_64 lowering：可达操作 `{instance:?}` 缺少函数体: function={instance:?}"))?;
@@ -3624,6 +3842,13 @@ pub(crate) fn lower_function(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| "x86_64 lowering：块标签编号已耗尽，无法分配数组失败出口".to_string())?;
+    let entry_failure = failure_label.checked_add(1).ok_or("native failure label capacity exhausted")?;
+    let next_label = if runtime_module.is_some() {
+        entry_failure.checked_add(1).ok_or("managed frame label capacity exhausted")?
+    } else {
+        entry_failure
+    };
+    let managed = runtime_module.map(|module| ManagedFrame::plan(ctx, function, view, &slots, module, entry_failure)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,
@@ -3638,11 +3863,13 @@ pub(crate) fn lower_function(
         temps_used: 0,
         instructions: Vec::new(),
         failure_label,
-        next_label: failure_label + 1,
+        next_label,
         uses_failure_exit: false,
         persistent_used: 0,
+        managed,
     };
     lowerer.store_entry_parameters()?;
+    lowerer.enter_managed_frame()?;
 
     let mut order = vec![function.entry];
     for block in collect_reachable_blocks(function) {
@@ -3657,7 +3884,14 @@ pub(crate) fn lower_function(
         lowerer.lower_block(block)?;
     }
 
-    if lowerer.uses_failure_exit {
+    if lowerer.managed.is_some() {
+        if lowerer.uses_failure_exit {
+            lowerer.push(X64TextInstruction::Label(failure_label));
+            lowerer.leave_managed_frame();
+        }
+        lowerer.push(X64TextInstruction::Label(entry_failure));
+        lowerer.push(X64TextInstruction::Trap);
+    } else if lowerer.uses_failure_exit {
         // 定义好的数组失败出口：显式陷入，不伪造返回、不把空指针留到后续故障。
         for instruction in array_failure_exit(lowerer.failure_label) {
             lowerer.push(instruction);
@@ -3788,6 +4022,10 @@ unite Reading {
     }
 
     fn lower_source_for_platform(source: &str, platform: X64Platform) -> Result<(Vec<X64ProgramFunction>, String), String> {
+        lower_source_with_runtime(source, platform, None)
+    }
+
+    fn lower_source_with_runtime(source: &str, platform: X64Platform, runtime_module: Option<&str>) -> Result<(Vec<X64ProgramFunction>, String), String> {
         let group = CompilerSourceGroup::from_source_files(
             "app",
             "app",
@@ -3824,9 +4062,172 @@ unite Reading {
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
         let mut functions = super::super::runtime::link(&ctx, &mut names)?;
         for instance in &reachable {
-            functions.push(lower_function(&ctx, instance, &reachable, &names, platform, &layouts)?);
+            functions.push(lower_function_with_runtime(&ctx, instance, &reachable, &names, platform, &layouts, runtime_module)?);
         }
         Ok((functions, entry_name))
+    }
+
+    #[test]
+    fn managed_win64_rejects_unclassified_carriers() {
+        let source = r#"namespace app;
+using std.primitive;
+[export(name: "run")]
+micro run(address: ◇i64) -> ◇i64 { return address }
+"#;
+        let platform = X64Platform::windows_x64();
+        lower_source_for_platform(source, platform).expect("unmanaged pointer identity");
+        let error = lower_source_with_runtime(source, platform, Some("runtime.dll")).unwrap_err();
+        assert!(error.contains("managed Win64 representation is not established"), "unexpected refusal: {error}");
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "requires a separately built native runtime DLL in NYAR_GC_RUNTIME_DLL"]
+    fn managed_win64_executes_language_objects_across_collection() {
+        use compiler_emitter::emitter_backend_machine::{compile_shared_container, encode_x64_program};
+        use std::{ffi::{CStr, c_void}, fs, os::windows::ffi::OsStrExt, path::Path, ptr};
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            fn FreeLibrary(module: *mut c_void) -> i32;
+        }
+        struct Module(*mut c_void);
+        impl Module {
+            fn open(path: &Path) -> Self {
+                assert!(path.is_absolute());
+                let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                let handle = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x900) };
+                assert!(!handle.is_null(), "load {}: {}", path.display(), std::io::Error::last_os_error());
+                Self(handle)
+            }
+            fn address(&self, name: &CStr) -> *mut c_void {
+                let address = unsafe { GetProcAddress(self.0, name.as_ptr().cast()) };
+                assert!(!address.is_null(), "missing {name:?}");
+                address
+            }
+        }
+        impl Drop for Module {
+            fn drop(&mut self) { unsafe { FreeLibrary(self.0); } }
+        }
+        #[repr(C)]
+        #[derive(Default)]
+        struct Stats {
+            allocations: u64, requested: u64, acquired: u64, swept: u64, released: u64,
+            live_requested: usize, live_backing: usize, live_objects: usize,
+        }
+        let runtime = std::env::var_os("NYAR_GC_RUNTIME_DLL").expect("runtime DLL path");
+        let runtime = Path::new(&runtime);
+        let runtime_name = runtime.file_name().unwrap().to_str().unwrap();
+        let folder = boost_fs::temp::create_folder().expect("probe directory");
+        let runtime_copy = folder.path().join(runtime_name);
+        fs::copy(runtime, &runtime_copy).expect("stage runtime DLL");
+        let mut source = String::from(r#"namespace app;
+using std.primitive;
+
+class Cell { value: i64 }
+structure Pair { cell: Cell, number: i64 }
+unite Reading {
+    [constructor]
+    Present { value: Pair }
+    [constructor]
+    Absent { value: i64 }
+}
+
+micro make(seed: i64) -> Reading {
+    return Reading::Present { value: Pair { cell: Cell { value: seed }, number: 887_i64 } }
+}
+
+micro make_absent(value: i64) -> Reading { return Reading::Absent { value: value } }
+
+micro churn(seed: i64) -> (i64, i64) { return (seed, 73_i64) }
+
+[export(name: "run")]
+micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: bool) -> i64 {
+    let live: Reading = make(seed)
+    let assertion: Reading = make_absent(340_i64)
+    let temporary: (i64, i64) = churn(expected)
+    if stress { churn_batch_14(seed) }
+    if check_absent {
+        return match assertion {
+            case Present(_): 333_i64
+            case Absent(code): code
+        }
+    }
+    match live {
+        case Present(record):
+            let mut copy: Pair = record
+            copy.number = expected
+            let mut alias: Cell = copy.cell
+            alias.value = temporary.0
+            let cell: Cell = record.cell
+            let callback: micro(i64) -> i64 = micro(x: i64) -> i64 {
+                if use_cell { return cell.value }
+                return x
+            }
+            let transient: (i64, i64) = churn(record.number)
+            if stress { churn_batch_14(seed) }
+            let result: i64 = callback(transient.0)
+            return result
+        case Absent(_): return 111_i64
+    }
+}
+"#);
+        // 16,384 returning tuple allocations in one invocation, after the
+        // parent creates both Reading objects and before it observes them.
+        source.push_str("micro churn_batch_0(seed: i64) { let unused = churn(seed) }\n");
+        for depth in 1..=14 {
+            let child = depth - 1;
+            source.push_str(&format!("micro churn_batch_{depth}(seed: i64) {{ churn_batch_{child}(seed); churn_batch_{child}(seed) }}\n"));
+        }
+        let platform = X64Platform::windows_x64();
+        let (functions, entry) = lower_source_with_runtime(&source, platform, Some(runtime_name)).expect("lower managed source");
+        assert!(functions.iter().flat_map(|f| &f.instructions).all(|op| !matches!(op, X64TextInstruction::CallImport { field, .. } if field == "HeapAlloc")));
+        let image = encode_x64_program(&functions, X64CallConv::Win64).expect("encode the lowered functions");
+        let path = folder.path().join("managed_guest.dll");
+        fs::write(&path, compile_shared_container(platform, &image).expect("assemble PE")).expect("write PE");
+        let guest = Module::open(&path);
+        let runtime = Module::open(&runtime_copy);
+        let entry = std::ffi::CString::new(entry).unwrap();
+        unsafe {
+            let run: unsafe extern "system" fn(*mut c_void, i64, u64, u64, i64, u64) -> i64 = std::mem::transmute(guest.address(&entry));
+            let create: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(runtime.address(c"nyar_gc_v0_create"));
+            let destroy: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(runtime.address(c"nyar_gc_v0_destroy"));
+            let collect: unsafe extern "system" fn(*mut c_void, *mut usize) -> u32 = std::mem::transmute(runtime.address(c"nyar_gc_v0_collect"));
+            let stats: unsafe extern "system" fn(*mut c_void, *mut Stats) -> u32 = std::mem::transmute(runtime.address(c"nyar_gc_v0_stats"));
+            let heap = create();
+            let mut progress = Stats::default();
+            assert_eq!(run(heap, 1123, 1, 0, 7291, 1), 7291);
+            assert_eq!(stats(heap, &mut progress), 0);
+            assert!(progress.swept > 0, "no allocation debt collected in the nested call");
+            let previously_swept = progress.swept;
+            assert_eq!(run(heap, 1123, 0, 1, 7291, 1), 340);
+            assert_eq!(stats(heap, &mut progress), 0);
+            assert!(progress.swept > previously_swept, "the scalar sum branch did not cross collection");
+            for turn in 1..=16_384 {
+                let from_cell = turn % 2 == 0;
+                let absent = turn % 7 == 0;
+                assert_eq!(run(heap, turn, from_cell.into(), absent.into(), 2 * turn, 0),
+                    if absent { 340 } else if from_cell { 2 * turn } else { 887 });
+                if turn % 512 == 0 {
+                    assert_eq!(stats(heap, &mut progress), 0);
+                    assert!(progress.live_backing <= 320 * 1024, "unbounded live heap at turn {turn}");
+                }
+            }
+            assert!(progress.swept > 16_384, "long execution never paid allocation debt");
+            let mut swept = 0;
+            assert_eq!(collect(heap, &mut swept), 0);
+            assert_eq!(stats(heap, &mut progress), 0);
+            assert_eq!(progress.live_objects, 0, "generated frames leaked roots");
+            assert_eq!(progress.acquired, progress.released);
+            eprintln!("managed Win64: {} allocations, {} requested and {} backing bytes; {} swept, {} live objects after final sweep",
+                progress.allocations, progress.requested, progress.acquired, progress.swept, progress.live_objects);
+            destroy(heap);
+        }
+        drop(guest);
+        drop(runtime);
+        folder.close().expect("release probe directory");
     }
 
     /// 从间接调用的函数 LIR 中找出闭包对象读取出的 code/env 槽与调用指令。
