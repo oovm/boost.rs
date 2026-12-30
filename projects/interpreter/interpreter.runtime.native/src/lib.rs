@@ -196,6 +196,9 @@ mod tests {
                 backing.add(index).write(value);
             }
             assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, wrong_shape, 1, 4), Status::Ok);
+            let mut destination = ptr::null_mut();
+            assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(1).fixed, ptr::null(), 0, &mut destination), Status::Ok);
+            assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, destination, holder, 0, 1), Status::InvalidArgument);
             let (mut length, mut byte) = (71, 87);
             assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::InvalidArgument);
             let mut address = ptr::null();
@@ -229,11 +232,22 @@ mod tests {
             assert_eq!(nyar_gc_v0_set_trace_window(heap.0, holder, wrong_shape, 1, 4), Status::InvalidArgument);
             assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, holder, backing, 0, 4), Status::InvalidArgument);
 
+            assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, destination, holder, 0, 4), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, holder, holder, 0, 3), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, destination, holder, 1, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_copy_byte_window_to_storage(heap.0, destination, holder, 0, 3), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 0, &mut byte, 1), Status::Ok);
+            assert_eq!(byte, 0xa9);
+            assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 1, &mut byte, 1), Status::Ok);
+            assert_eq!(byte, 0);
+            assert_eq!(nyar_gc_v0_storage_read(heap.0, destination, 2, &mut byte, 1), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_storage_write(heap.0, destination, 0, &0xffu8, 1, 0), Status::Ok);
+
             assert_eq!(nyar_gc_v0_borrow_byte_window(heap.0, holder, &mut address, &mut length), Status::Ok);
             assert_eq!(length, 3);
             assert_eq!(nyar_gc_v0_set_root(heap.0, 0, ptr::null()), Status::Ok);
             assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
-            assert_eq!(swept, 2, "reclaim the source holder and the displaced backing");
+            assert_eq!(swept, 4, "reclaim the source holder, the displaced backing and the independent copy");
             assert_eq!(slice::from_raw_parts(address, length), b"\xc3\xa9\0");
             assert_eq!(nyar_gc_v0_byte_window_len(heap.0, holder, &mut length), Status::Ok);
             assert_eq!(length, 3);

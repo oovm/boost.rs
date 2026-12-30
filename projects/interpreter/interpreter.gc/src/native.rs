@@ -755,6 +755,35 @@ impl NativeHeap {
         Ok((base.wrapping_add(backing.prefix.bytes + range.start), range.len()))
     }
 
+    /// Copies a verified subrange directly into new, independent byte storage.
+    /// Neither backing address is exposed. The destination cannot already
+    /// have a range, and a failure leaves it unchanged. This does not collect.
+    pub fn copy_byte_window_to_storage(&mut self, holder: usize, source: usize, range: Range<usize>) -> Result<(), NativeHeapError> {
+        let (_, visible) = self.byte_window(source)?;
+        if range.start > range.end || range.end > visible.len() {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.allocate_storage(holder, 1, TraceRegion::new(1, [])?, range.len())?;
+        let (source, visible) = self.byte_window(source).expect("allocation cannot invalidate the source");
+        let slot = self.by_address[&holder];
+        let storage = self.windows[&slot].storage;
+        let backing = self.objects[storage].as_ref().expect("new storage backing");
+        let start = source.prefix.bytes + visible.start + range.start;
+        let skew = start % WORD;
+        for (index, offset) in (0..range.len()).step_by(WORD).enumerate() {
+            let word = source.start + start / WORD + index;
+            let count = (range.len() - offset).min(WORD);
+            let mut bytes = usize::from_le(source.storage[word].get()) >> (skew * 8);
+            if count > WORD - skew {
+                bytes |= usize::from_le(source.storage[word + 1].get()) << ((WORD - skew) * 8);
+            }
+            if count < WORD { bytes &= usize::MAX >> ((WORD - count) * 8); }
+            backing.storage[backing.start + index].set(bytes.to_le());
+        }
+        self.windows.get_mut(&slot).expect("new storage owner").elements.end = range.len();
+        Ok(())
+    }
+
     /// Reads one byte relative to a receiver's published window without exporting an address.
     pub fn read_window_byte(&self, holder: usize, index: usize) -> Result<u8, NativeHeapError> {
         let (backing, range) = self.byte_window(holder)?;

@@ -584,6 +584,22 @@ pub unsafe extern "C" fn nyar_gc_v0_borrow_byte_window(
     }
 }
 
+/// Copies the authorized source subrange to fresh independent byte storage.
+/// This does not allocate a temporary sequence or expose a writable alias to
+/// the source. Only the selected storage implementation should bind this ABI.
+///
+/// # Safety
+/// The destination must be a fresh, unpublished holder for one-byte unsigned
+/// elements. Keep both holders live and access the heap exclusively. The
+/// caller must use the result only on success. This operation cannot collect.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_copy_byte_window_to_storage(
+    heap: *mut Heap, holder: *const u8, source: *const u8, start: usize, end: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.copy_byte_window_to_storage(holder.addr(), source.addr(), start..end).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Reads one scalar byte relative to the receiver's published byte window.
 ///
 /// # Safety

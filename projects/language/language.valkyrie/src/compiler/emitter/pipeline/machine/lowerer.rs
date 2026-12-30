@@ -4725,9 +4725,34 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let inspect_text = HostMethod {
                 name: "inspectText".into(), symbol: "fixture_inspect_text".into(), parameters: vec![Param::Utf8; 4], returns: HostValueKind::Int64,
             };
+            // Copy from a sealed window into a fresh independent holder. The
+            // test reads one slot through the reference ABI after the handoff.
+            let mut bulk_copy = vec![
+                Lir::LoadParam { index: 0, slot: 0 }, Lir::LoadParam { index: 1, slot: 2 },
+                Lir::LoadSlot(0), Lir::LoadFromRax, Lir::StoreSlot(1),
+            ];
+            bulk_copy.extend(allocate_traced_object_win64(runtime, 1, 8, 8, &[], 6, 0, 3).unwrap());
+            bulk_copy.extend([
+                Lir::StoreSlot(3), Lir::LoadI64(1), Lir::StoreSlot(4), Lir::LoadI64(3), Lir::StoreSlot(5),
+                Lir::LoadSlotToArg { slot: 1, index: 0 }, Lir::LoadSlotToArg { slot: 3, index: 1 },
+                Lir::LoadSlotToArg { slot: 2, index: 2 }, Lir::LoadSlotToArg { slot: 4, index: 3 },
+                Lir::StoreSlotToStackArg { slot: 5, index: 0 }, runtime.call("nyar_gc_v0_copy_byte_window_to_storage"),
+                Lir::ZeroExtend32, Lir::JumpIfZero(1), Lir::Jump(3), Lir::Label(1),
+                Lir::LoadI64(0), Lir::StoreSlot(5), Lir::StoreSlot(7),
+                Lir::LoadSlotAddress(7), Lir::StoreSlot(6),
+                Lir::LoadSlotToArg { slot: 1, index: 0 }, Lir::LoadSlotToArg { slot: 3, index: 1 },
+                Lir::LoadSlotToArg { slot: 5, index: 2 }, Lir::LoadSlotToArg { slot: 6, index: 3 },
+                Lir::StoreSlotToStackArg { slot: 4, index: 0 }, runtime.call("nyar_gc_v0_storage_read"),
+                Lir::ZeroExtend32, Lir::JumpIfZero(2), Lir::Jump(3), Lir::Label(2), Lir::LoadSlot(7), Lir::Return,
+                Lir::Label(3), Lir::LoadI64(-1), Lir::Return,
+            ]);
+            guest.push(X64ProgramFunction { name: "fixture_copy_text".into(), slot_count: 16, instructions: bulk_copy });
+            let copy_text = HostMethod {
+                name: "copyText".into(), symbol: "fixture_copy_text".into(), parameters: vec![Param::Utf8], returns: HostValueKind::Int64,
+            };
             let input = X64ExtensionProgramInput::new(
                 X64Platform::windows_x64(), HostModule::Node, "node.exe".into(), Vec::new(), guest,
-                vec![method.clone(), counter.clone(), inspect_text, read_typed], Vec::new(), None, ".node".into(), None, None,
+                vec![method.clone(), counter.clone(), inspect_text, read_typed, copy_text], Vec::new(), None, ".node".into(), None, None,
             ).with_managed_text_input("fixture_convert_text".into()).unwrap();
             use std::path::Path;
             let archive = std::fs::read(archive).expect("read selected runtime archive");
@@ -4758,7 +4783,7 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let static_script = folder.join("probe-static.cjs");
             std::fs::write(&static_script, r#"
 const assert = require('node:assert/strict');
-const { run, heapCounter, inspectText, readTyped } = require('./managed_static.node');
+const { run, heapCounter, inspectText, readTyped, copyText } = require('./managed_static.node');
 assert.equal(heapCounter(false), 0n);
 for (let i = 1n; i <= 1024n; ++i) {
     assert.equal(run(33n, true, false, i, false), i);
@@ -4769,6 +4794,12 @@ for (const byte of [0n, 1n, 0x83n, 0xffn]) {
     assert.equal(heapCounter(true), 0n);
 }
 console.log('managed typed storage: packed bytes through the statically linked ABI, zero live backing after each');
+for (const text of ['中🌱', 'ab\0', 'x🌱', '']) {
+    const oracle = Buffer.from(text);
+    assert.equal(copyText(text), oracle.length >= 3 ? BigInt(oracle[1]) : -1n);
+    assert.equal(heapCounter(true), 0n);
+}
+console.log('sealed host subrange copied once into independent storage, checked with Node Buffer');
 assert.equal(run(9223372036854775806n, true, true, 9223372036854775805n, true), 9223372036854775805n);
 assert.ok(heapCounter(false) > 1024n);
 console.log('managed single image: 1024 successful calls; zero live backing after each call');
