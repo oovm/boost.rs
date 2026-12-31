@@ -632,6 +632,16 @@ impl NativeHeap {
         Ok(())
     }
 
+    /// Returns the bound for future appends. A view cannot use this operation
+    /// to discover or authorize capacity outside its own visible range.
+    pub fn storage_capacity(&self, holder: usize) -> Result<usize, NativeHeapError> {
+        let owner = self.storage_window(holder)?;
+        if owner.access != WindowAccess::StorageOwner { return Err(NativeHeapError::InvalidElementExtent); }
+        let backing = self.objects[owner.storage].as_ref().expect("live storage edge");
+        let (_, capacity) = backing.elements.as_ref().expect("typed storage layout");
+        Ok(*capacity)
+    }
+
     /// Shrinks the owner's visible range without changing its other holders.
     pub fn truncate_storage(&mut self, holder: usize, len: usize) -> Result<(), NativeHeapError> {
         let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;

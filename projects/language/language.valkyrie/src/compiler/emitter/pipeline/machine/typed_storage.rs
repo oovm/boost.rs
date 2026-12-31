@@ -20,6 +20,7 @@ pub(super) enum Access {
     Reserve(LayoutId),
     View { layout: LayoutId, writable: bool },
     Truncate,
+    Capacity,
     Load,
     Replace,
     Append,
@@ -30,7 +31,7 @@ impl Access {
         match self {
             Self::Reserve(_) => None,
             Self::View { writable, .. } => Some(writable),
-            Self::Load => Some(false),
+            Self::Capacity | Self::Load => Some(false),
             Self::Truncate | Self::Replace | Self::Append => Some(true),
         }
     }
@@ -154,6 +155,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
             {
                 Access::View { layout: plain_storage::fresh_holder_layout(ctx, signature.return_type).ok_or_else(invalid)?, writable: *writable }
             }
+            ("capacity", [_], [false]) if import.return_type == size => Access::Capacity,
             ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Access::Truncate,
             ("load", [_, _], [false, false]) if argument_is_size(1) && signature.return_type == element => Access::Load,
             ("replace" | "append", [_, _, value], [true, false, false]) if unit && argument_is_size(1) && *value == element =>
@@ -181,7 +183,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                     let operation = operations[instance];
                     let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
                     let result_ok = match (operation.access, instruction.results.as_slice()) {
-                        (Access::Reserve(_) | Access::View { .. } | Access::Load, [value]) =>
+                        (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Load, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
                         (Access::Truncate | Access::Replace | Access::Append, []) => true,
                         _ => false,

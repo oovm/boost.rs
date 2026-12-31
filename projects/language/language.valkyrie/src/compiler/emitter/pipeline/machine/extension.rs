@@ -856,6 +856,19 @@ private micro literal_text_view() -> RetainedView<utf8> {
 structure StoredEntry { cell: CapturedValue, marker: i64 }
 [runtime("value-storage/v0", "reserve")]
 private micro reserve_entries(capacity: u64) -> Reservation<StoredEntry>
+[runtime("value-storage/v0", "capacity")]
+private micro entry_capacity(reservation: Reservation<StoredEntry>) -> u64
+[runtime("value-storage/v0", "capacity")]
+private micro entry_view_capacity(view: RetainedView<StoredEntry>) -> u64
+private micro reserved_entries(reservation: Reservation<StoredEntry>) -> u64 { return entry_capacity(reservation) }
+private micro reserved_view(view: RetainedView<StoredEntry>) -> u64 { return entry_view_capacity(view) }
+[export] micro entry_reservation(count: i64) -> i64 {
+    let owner: Reservation<StoredEntry> = reserve_entries(count as u64)
+    return reserved_entries(owner) as i64
+}
+[export] micro invalid_view_capacity() -> i64 {
+    return reserved_view(hold_entry(0_i64)) as i64
+}
 [runtime("value-storage/v0", "append")]
 private micro append_entry(mut reservation: Reservation<StoredEntry>, index: u64, entry: StoredEntry) -> unit
 [runtime("value-storage/v0", "replace")]
@@ -1100,6 +1113,10 @@ for (const stress of [false, true]) {
         assert.equal(addon.retainedChoice(seed, stress), seed + 3n);
     }
 }
+for (const capacity of [0n, 1n, 47n]) {
+    assert.equal(addon.entryReservation(capacity), capacity);
+}
+assert.throws(() => addon.invalidViewCapacity(), /native runtime .* failed/);
 assert.equal(addon.justConstructed('\0中'), 123n);
 for (const [index, byte] of Buffer.from('中').entries()) {
     assert.equal(addon.retainedText(BigInt(index)), BigInt(byte));

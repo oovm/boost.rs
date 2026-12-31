@@ -1695,6 +1695,14 @@ impl FunctionLowerer<'_> {
             return self.finish_storage_call(runtime, symbol);
         }
 
+        if matches!(access, Access::Capacity) {
+            let output = self.require_output_local(instruction)?;
+            self.instructions.extend([Lir::LoadSlotAddress(output), Lir::StoreSlot(scratch)]);
+            let symbol = "nyar_gc_v0_storage_capacity";
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], scratch])?;
+            return self.finish_storage_call(runtime, symbol);
+        }
+
         if matches!(access, Access::Truncate) {
             let symbol = "nyar_gc_v0_storage_truncate";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1]])?;
