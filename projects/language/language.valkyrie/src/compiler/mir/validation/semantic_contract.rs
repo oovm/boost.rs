@@ -555,6 +555,9 @@ pub(super) fn validate_semantic_function(module: &MirModule, function: &MirFunct
         }
         let location = format!("block {} terminator", block.id.0);
         match &block.terminator {
+            MirTerminator::RaiseUncaught { payload } if value_type(payload).is_none() => {
+                return Err(error("SMIR001", location, "uncaught raise payload has no SSA type".to_string()));
+            }
             MirTerminator::Return { value: Some(value) } => {
                 let Some(actual) = value_type(value)
                 else {

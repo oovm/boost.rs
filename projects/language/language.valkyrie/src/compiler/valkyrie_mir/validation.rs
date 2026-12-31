@@ -1012,6 +1012,7 @@ impl ValkyrieMir {
                         let payload = payload.ok_or(ValkyrieMirError::MissingEffectPayload { function: *key, block: *block_id })?;
                         (Vec::new(), vec![payload])
                     }
+                    ValkyrieMirTerminator::RaiseUncaught { payload } => (Vec::new(), vec![*payload]),
                     ValkyrieMirTerminator::Unreachable => (Vec::new(), Vec::new()),
                 };
                 for value in terminator_values {

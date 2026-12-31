@@ -736,13 +736,14 @@ fn build_function_view(
                 }
             }
         }
-        // 终结符支持面：Raise 映射为 Trap，其余 effect/dispatch 在 lane 失败闭合。
+        // Each target projects uncaught raises at its execution boundary.
         if !matches!(
             &block.terminator,
             ValkyrieMirTerminator::Return { .. }
                 | ValkyrieMirTerminator::Jump { .. }
                 | ValkyrieMirTerminator::Branch { .. }
                 | ValkyrieMirTerminator::Unreachable
+                | ValkyrieMirTerminator::RaiseUncaught { .. }
                 | ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, .. }
         ) {
             return Err(format!("canonical effect terminator 尚无目标合同: {:?}", block.terminator));

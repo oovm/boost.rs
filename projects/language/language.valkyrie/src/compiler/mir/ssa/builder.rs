@@ -254,7 +254,7 @@ impl<'module> MirBuilder<'module> {
 
     /// 哪些终结符表示离开本函数的阶段作用域。
     ///
-    /// - `Return` / 不可恢复 `Raise`（`YieldToRuntime`）/ `Unreachable`：关闭阶段
+    /// - Return, uncaught raise and unreachable leave this workload phase.
     /// - `Yield` / `DelegateYield`：可 resume，保持阶段
     /// - `PerformEffect`：可能 resume，不在此关闭
     pub(super) fn should_end_workload_phase(&self, terminator: &MirTerminator) -> bool {
@@ -262,7 +262,7 @@ impl<'module> MirBuilder<'module> {
             return false;
         }
         match terminator {
-            MirTerminator::Return { .. } | MirTerminator::Unreachable => true,
+            MirTerminator::Return { .. } | MirTerminator::RaiseUncaught { .. } | MirTerminator::Unreachable => true,
             MirTerminator::YieldToRuntime { effect: MirEffectKind::Raise, .. } => true,
             MirTerminator::YieldToRuntime {
                 effect:

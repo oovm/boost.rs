@@ -21,7 +21,7 @@ pub(super) fn collect_reachable_blocks(function: &MirFunction) -> BTreeSet<MirBl
             MirTerminator::StateDispatch { cases, default_target, .. } => {
                 cases.iter().map(|(_, target)| *target).chain(std::iter::once(*default_target)).collect()
             }
-            MirTerminator::YieldToRuntime { .. } | MirTerminator::Return { .. } | MirTerminator::Unreachable => Vec::new(),
+            MirTerminator::YieldToRuntime { .. } | MirTerminator::Return { .. } | MirTerminator::RaiseUncaught { .. } | MirTerminator::Unreachable => Vec::new(),
         };
         for target in targets {
             if let Some(target_block) = block_map.get(&target) {

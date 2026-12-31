@@ -380,6 +380,11 @@ pub enum ValkyrieMirTerminator {
         /// runtime 恢复时使用的状态编号。
         resume_state: u32,
     },
+    /// An uncaught raise has a payload but no normal or resumption successor.
+    RaiseUncaught {
+        /// Evaluated language payload.
+        payload: MirValueId,
+    },
     /// 不可达终点。
     Unreachable,
 }
@@ -393,6 +398,7 @@ impl ValkyrieMirTerminator {
             Self::Jump { arguments, .. } => arguments.iter().copied().for_each(visit),
             Self::Branch { condition, .. } => visit(*condition),
             Self::StateDispatch { state, .. } => visit(*state),
+            Self::RaiseUncaught { payload } => visit(*payload),
             Self::Unreachable => (),
         }
     }
@@ -408,7 +414,7 @@ impl ValkyrieMirTerminator {
                 cases.iter().for_each(|(_, target)| visit(*target));
                 visit(*default_target);
             }
-            Self::Return { .. } | Self::YieldToRuntime { .. } | Self::Unreachable => (),
+            Self::Return { .. } | Self::YieldToRuntime { .. } | Self::RaiseUncaught { .. } | Self::Unreachable => (),
         }
     }
 }

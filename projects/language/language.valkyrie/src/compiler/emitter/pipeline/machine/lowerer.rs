@@ -28,7 +28,7 @@ use crate::compiler::valkyrie_mir::types::SemanticType;
 
 use crate::compiler::valkyrie_mir::{
     UTF8_TEXT_CARRIER_LAYOUT, ValkyrieMirArrayInitialization, ValkyrieMirBlock, ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirConstant,
-    ValkyrieMirEffectKind, ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator, MirLivePoint, visit_live_values,
+    ValkyrieMirFunction, ValkyrieMirInstruction, ValkyrieMirOperation, ValkyrieMirOperand, ValkyrieMirTerminator, MirLivePoint, visit_live_values,
 };
 use super::super::lane::{FunctionView, LaneContext};
 use compiler_emitter::emitter_backend_machine::{NativeRuntimeLink, object_runtime};
@@ -1160,9 +1160,9 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::Jump(then_target.0));
                 Ok(())
             }
-            // 无人接手的 `raise`（panic 路径）：原生没有 effect 运行时，与 wasm 同构
-            // 以 `ud2` 终止；不伪造返回，也不尝试格式化消息（原生文本载体尚未冻结）。
-            ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, .. } => {
+            // An uncaught payload has no boundary ABI yet. Report the existing
+            // guest invocation failure without attempting to decode its carrier.
+            ValkyrieMirTerminator::RaiseUncaught { .. } => {
                 if self.managed.is_some() {
                     self.uses_failure_exit = true;
                     self.push(X64TextInstruction::Jump(self.failure_label));
@@ -4332,10 +4332,9 @@ fn collect_reachable_blocks(function: &ValkyrieMirFunction) -> Vec<ValkyrieMirBl
     for block in function.blocks.values() {
         let from = block.id;
         let targets: Vec<ValkyrieMirBlockId> = match &block.terminator {
-            ValkyrieMirTerminator::Return { .. } | ValkyrieMirTerminator::Unreachable => Vec::new(),
+            ValkyrieMirTerminator::Return { .. } | ValkyrieMirTerminator::RaiseUncaught { .. } | ValkyrieMirTerminator::Unreachable => Vec::new(),
             ValkyrieMirTerminator::Jump { target, .. } => vec![*target],
             ValkyrieMirTerminator::Branch { then_target, else_target, .. } => vec![*then_target, *else_target],
-            ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, resume_target, .. } => vec![*resume_target],
             _ => Vec::new(),
         };
         adjacency.extend(targets.into_iter().map(|target| (from, target)));
@@ -4629,6 +4628,8 @@ micro bundle(value: Reading, number: i64) -> (Reading, i64) { return (value, num
 
 micro churn(seed: i64) -> (i64, i64) { return (seed, 73_i64) }
 
+private micro reject(seed: i64) -> i64 { raise make(seed) }
+
 [export(name: "run")]
 micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: bool) -> i64 {
     if stress {
@@ -4639,7 +4640,12 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
     let pair: (Reading, i64) = bundle(make(seed), expected)
     let assertion: Reading = make_absent(340_i64)
     let temporary: (i64, i64) = churn(pair.1)
-    if stress { churn_batch_14(seed) }
+    if stress {
+        if use_cell {} else {
+            if check_absent {} else { return reject(seed) }
+        }
+        churn_batch_14(seed)
+    }
     if check_absent {
         return match assertion {
             case Present(_): 333_i64
@@ -4726,6 +4732,19 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             let heap = create();
             let mut invoke = Invocation { heap, failed: 0 };
             let mut progress = Stats::default();
+            let mut swept = 0;
+            for _ in 0..256 {
+                let _ = run(&mut invoke, 1123, 0, 0, 7291, 1);
+                assert_eq!(invoke.failed, 1, "uncaught raise did not reach the host");
+                assert_eq!(pop(heap), 3, "a root frame survived the uncaught raise");
+                assert_eq!(collect(heap, &mut swept), 0);
+                assert_eq!(stats(heap, &mut progress), 0);
+                assert_eq!(progress.live_objects, 0);
+                assert_eq!(progress.live_backing, 0);
+                invoke.failed = 0;
+                assert_eq!(run(&mut invoke, 1123, 0, 1, 7291, 0), 340);
+                assert_eq!(invoke.failed, 0);
+            }
             assert_eq!(run(&mut invoke, 1123, 1, 0, 7291, 1), 7291);
             assert_eq!(invoke.failed, 0);
             assert_eq!(stats(heap, &mut progress), 0);
@@ -4747,7 +4766,6 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
                 }
             }
             assert!(progress.swept > 16_384, "long execution never paid allocation debt");
-            let mut swept = 0;
             assert_eq!(collect(heap, &mut swept), 0);
             assert_eq!(stats(heap, &mut progress), 0);
             assert_eq!(progress.live_objects, 0, "generated frames leaked roots");

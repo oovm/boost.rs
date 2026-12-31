@@ -994,6 +994,11 @@ pub enum MirTerminator {
         /// 恢复用的状态号。
         resume_state: u32,
     },
+    /// A raise with no in-function handler or continuation.
+    RaiseUncaught {
+        /// Evaluated language payload, with no result or successor block.
+        payload: MirOperand,
+    },
     /// 不可达终结符。
     Unreachable,
 }

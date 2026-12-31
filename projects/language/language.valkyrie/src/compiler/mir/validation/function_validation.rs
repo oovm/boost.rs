@@ -72,7 +72,7 @@ pub(super) fn validate_function(function: &MirFunction) -> Result<(), MirValidat
                     validate_effect_payload_static_type(&function.display_symbol, block.label.as_str(), *effect, &payload_type)?;
                 }
             }
-            MirTerminator::Return { .. } | MirTerminator::Unreachable => {}
+            MirTerminator::Return { .. } | MirTerminator::RaiseUncaught { .. } | MirTerminator::Unreachable => {}
         }
     }
     Ok(())

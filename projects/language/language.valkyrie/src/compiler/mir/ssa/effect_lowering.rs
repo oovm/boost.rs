@@ -368,14 +368,23 @@ impl MirBuilder<'_> {
         self.terminator = None;
     }
 
-    pub(super) fn lower_uncaught_raise(&mut self, payload: Option<MirOperand>) -> MirOperand {
-        // 未捕获 `raise` 是底类型：本函数内没有 handler，当前也没有已验证的跨函数
-        // suspend/恢复合同。直接在当前块终止为 `Unreachable`（目标后端落 trap）：
-        // - 不再把恢复块的形参或 `Unit` 当成真实返回值（SMIR007）；
-        // - 不产生 `PerformEffect`，因此 wasm 导出不会被要求提供尚未验证的 suspend 合同。
-        // 若未来实现跨函数 effect 传播，由 handler/effect 合同在此分支前接管。
-        let _ = payload;
-        self.terminate(MirTerminator::Unreachable);
+    pub(super) fn lower_uncaught_raise(&mut self, payload: MirOperand) -> MirOperand {
+        // The target chooses how to terminate at its boundary. There is no
+        // resume edge, but the evaluated payload remains part of the effect.
+        let payload = match payload {
+            MirOperand::Constant(constant) => {
+                let operand = MirOperand::Constant(constant.clone());
+                let ty = infer_builder_operand_type(&operand, &self.value_types);
+                let value = self.next_value(MirValueOrigin::Literal);
+                self.push_instruction(MirOperation::LoadConstant { constant, ty: ty.clone() }, vec![value]);
+                if let Some(ty) = ty {
+                    self.value_types.insert(value, ty);
+                }
+                MirOperand::Value(value)
+            }
+            payload => payload,
+        };
+        self.terminate(MirTerminator::RaiseUncaught { payload });
         MirOperand::Constant(MirConstant::Unit)
     }
 
@@ -532,7 +541,7 @@ impl MirBuilder<'_> {
                 self.lower_handler_raise(handler_index - 1, Some(MirOperand::Value(raised_value)))
             }
             else {
-                self.lower_uncaught_raise(Some(MirOperand::Value(raised_value)))
+                self.lower_uncaught_raise(MirOperand::Value(raised_value))
             };
             if self.terminator.is_none() {
                 let ty = infer_builder_operand_type(&propagated, &self.value_types);
@@ -582,14 +591,14 @@ impl MirBuilder<'_> {
     }
 
     pub(super) fn lower_raise_expr(&mut self, value: &HirExpr) -> MirOperand {
-        let payload = Some(self.lower_expr_to_operand(value));
+        let payload = self.lower_expr_to_operand(value);
+        if self.terminator.is_some() {
+            return payload;
+        }
         if let Some(handler_index) = self.control_flow.handler_count().checked_sub(self.suspended_handler_depth.saturating_add(1)) {
-            self.lower_handler_raise(handler_index, payload)
+            self.lower_handler_raise(handler_index, Some(payload))
         }
         else {
-            // An uncaught raise has no language-level result: `lower_uncaught_raise`
-            // freezes the resume block as `Unreachable`, so the `Unit` placeholder
-            // returned here can never reach a `Return`.
             self.lower_uncaught_raise(payload)
         }
     }

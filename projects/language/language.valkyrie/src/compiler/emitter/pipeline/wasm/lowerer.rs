@@ -394,7 +394,7 @@ fn lower_terminator(terminator: &ValkyrieMirTerminator) -> Result<WasmTerminator
             then_target: WasmBlockKey(then_target.0),
             else_target: WasmBlockKey(else_target.0),
         },
-        ValkyrieMirTerminator::Unreachable => WasmTerminator::Unreachable,
+        ValkyrieMirTerminator::Unreachable | ValkyrieMirTerminator::RaiseUncaught { .. } => WasmTerminator::Unreachable,
         ValkyrieMirTerminator::PerformEffect { effect: ValkyrieMirEffectKind::Raise, payload, resume_target } => WasmTerminator::Raise {
             payload: payload.as_ref().map(|id| value(*id)),
             resume_target: WasmBlockKey(resume_target.0),

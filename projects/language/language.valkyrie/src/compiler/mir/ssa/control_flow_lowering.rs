@@ -38,7 +38,7 @@ impl MirBuilder<'_> {
                 MirTerminator::StateDispatch { cases, default_target, .. } => {
                     *default_target == target || cases.iter().any(|(_, case_target)| *case_target == target)
                 }
-                MirTerminator::Return { .. } | MirTerminator::YieldToRuntime { .. } | MirTerminator::Unreachable => false,
+                MirTerminator::Return { .. } | MirTerminator::YieldToRuntime { .. } | MirTerminator::RaiseUncaught { .. } | MirTerminator::Unreachable => false,
             }
         })
     }

@@ -456,6 +456,7 @@ fn lower_terminator(terminator: &MirTerminator) -> Result<ValkyrieMirTerminator,
             payload: payload.as_ref().map(value).transpose()?,
             resume_state: *resume_state,
         }),
+        MirTerminator::RaiseUncaught { payload } => Ok(ValkyrieMirTerminator::RaiseUncaught { payload: value(payload)? }),
         MirTerminator::Unreachable => Ok(ValkyrieMirTerminator::Unreachable),
     }
 }

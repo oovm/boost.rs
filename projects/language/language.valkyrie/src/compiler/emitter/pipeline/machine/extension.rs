@@ -741,6 +741,13 @@ private micro inspect(mut view: OwnedBytes, index: u64, stress: bool) -> i64 {
 private micro fixed_length(view: OwnedBytes) -> i64 { return view_length(view) as i64 }
 [export] micro copied_length(input: Utf8Text) -> i64 { return fixed_length(input.storage) }
 [export] micro just_constructed(input: Utf8Text) -> i64 { return 123_i64 }
+private micro checked_index(index: i64) -> u64 {
+    if less_word(index, 0_i64) { raise "negative storage index" }
+    return index as u64
+}
+[export] micro checked_byte(input: Utf8Text, index: i64) -> i64 {
+    return inspect(input.storage, checked_index(index), false)
+}
 [export] micro empty_literal() -> i64 {
     let text: Utf8Text = ""
     return fixed_length(text.storage)
@@ -819,6 +826,10 @@ const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
 assert.equal(addon.justConstructed('\0中'), 123n);
 assert.equal(addon.copiedLength('\0中'), 3n);
+for (let turn = 0; turn < 256; turn++) {
+    assert.throws(() => addon.checkedByte('!中', -1n), /native runtime .* failed/);
+    assert.equal(addon.checkedByte('!中', 0n), BigInt(Buffer.from('中')[0]));
+}
 assert.throws(() => addon.emptyLiteral(), /native runtime .* failed/);
 const expectedCombined = BigInt(Buffer.from('🌱')[1]) + BigInt(Buffer.from('中')[0]);
 assert.equal(addon.literalWithLiveInput('🌱', 0n), expectedCombined);

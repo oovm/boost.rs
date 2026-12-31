@@ -135,7 +135,10 @@ pub(crate) fn collect_reachable_blocks(function: &ValkyrieMirFunction) -> Vec<Va
     for block in function.blocks.values() {
         let from = block.id.0;
         let targets: Vec<u32> = match &block.terminator {
-            ValkyrieMirTerminator::Return { .. } | ValkyrieMirTerminator::Unreachable | ValkyrieMirTerminator::YieldToRuntime { .. } => Vec::new(),
+            ValkyrieMirTerminator::Return { .. }
+            | ValkyrieMirTerminator::Unreachable
+            | ValkyrieMirTerminator::RaiseUncaught { .. }
+            | ValkyrieMirTerminator::YieldToRuntime { .. } => Vec::new(),
             ValkyrieMirTerminator::Jump { target, .. } => vec![target.0],
             ValkyrieMirTerminator::Branch { then_target, else_target, .. } => vec![then_target.0, else_target.0],
             ValkyrieMirTerminator::PerformEffect { resume_target, .. } => vec![resume_target.0],

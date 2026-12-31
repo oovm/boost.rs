@@ -147,7 +147,10 @@ pub(crate) fn collect_reachable_blocks(function: &ValkyrieMirFunction) -> Vec<u3
     for block in function.blocks.values() {
         let from = block.id.0;
         let targets: Vec<u32> = match &block.terminator {
-            ValkyrieMirTerminator::Return { .. } | ValkyrieMirTerminator::Unreachable | ValkyrieMirTerminator::YieldToRuntime { .. } => Vec::new(),
+            ValkyrieMirTerminator::Return { .. }
+            | ValkyrieMirTerminator::Unreachable
+            | ValkyrieMirTerminator::RaiseUncaught { .. }
+            | ValkyrieMirTerminator::YieldToRuntime { .. } => Vec::new(),
             ValkyrieMirTerminator::Jump { target, .. } => vec![target.0],
             ValkyrieMirTerminator::Branch { then_target, else_target, .. } => vec![then_target.0, else_target.0],
             ValkyrieMirTerminator::PerformEffect { resume_target, .. } => vec![resume_target.0],
@@ -1065,7 +1068,7 @@ impl<'a> OvmFunctionLowering<'a> {
                 }
                 self.emitter.emit_jump_to_block(OdinHeadCode::Jump, resume_target.0);
             }
-            ValkyrieMirTerminator::Unreachable => {
+            ValkyrieMirTerminator::Unreachable | ValkyrieMirTerminator::RaiseUncaught { .. } => {
                 // 不可达块不得物化为裸 `Return`：加载期 verifier 按 CFG 可达性把每条
                 // `Return` 计入返回形状汇合（与位置无关），空栈 `Return` 会与值返回
                 // 冲突。改为发射真 `Trap`：无后继、不贡献返回形状、不落入下一函数；
