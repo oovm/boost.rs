@@ -486,14 +486,14 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
     let contract = r#"namespace std.collection;
 [host_contract] class Array<T> { fallback: T }
 [host_contract] micro create(value: i64) -> [i64]
-[host_contract] micro read(value: [i64]) -> i64
+[host_contract] micro read<T>(value: [T]) -> T
 "#;
     let provider = r#"namespace adapter;
 [host_provider(std::collection::Array)] class Representation<U> { tag: u8, value: U }
 [host_provider(std::collection::create)] micro create(value: i64) -> Representation<i64> {
     return Representation::<i64> { tag: 7_u8, value: value }
 }
-[host_provider(std::collection::read)] micro read(value: Representation<i64>) -> i64 { return value.value }
+[host_provider(std::collection::read)] micro read<U>(value: Representation<U>) -> U { return value.value }
 "#;
     let source = r#"namespace app;
 [export] micro probe(seed: i64) -> i64 {

@@ -15,6 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use compiler_types::ItemId;
+
 use crate::compiler::{
     hir::{
         lowering::errors::HirError,
@@ -339,11 +341,20 @@ pub fn instantiate_generic_callables(
     modules: &mut [HirModule],
     gate: Option<&crate::compiler::hir::reachability::HirMaterializationGate>,
     provider_seeds: &BTreeMap<u32, u32>,
+    selected_host_types: &BTreeMap<ItemId, ItemId>,
     state: &mut GenericInstantiationState,
 ) -> Result<(), HirError> {
     let (declarations, trait_members) = collect_impl_declarations(modules);
     if declarations.is_empty() {
         return Ok(());
+    }
+    let mut array_owners = BTreeMap::new();
+    if !selected_host_types.is_empty() {
+        for contract in provider_seeds.keys().filter_map(|index| declarations.get(index)) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = array_owners.entry(contract.module) {
+                entry.insert(super::array_owner_declaration(&modules[contract.module])?);
+            }
+        }
     }
     // 每个声明模块的 trait 证据视图：实例化期用它结算解析期被延后的开放义务。
     let relations = modules.iter().map(TypeRelationContext::from_module).collect::<Vec<_>>();
@@ -467,7 +478,10 @@ pub fn instantiate_generic_callables(
                 if let Some(&provider_index) = provider_seeds.get(&index)
                     && let Some(provider_declaration) = declarations.get(&provider_index)
                     && !declaration_has_no_generic_binders(provider_declaration)
-                    && let Some(substitution) = derive_provider_substitution(declaration, provider_declaration, call)
+                    && let Some(substitution) = derive_provider_substitution(
+                        declaration, provider_declaration, call, selected_host_types,
+                        array_owners.get(&declaration.module).copied().flatten(),
+                    )
                 {
                     requests.insert(InstanceRequest { declaration: provider_index, substitution, self_type: None });
                 }
@@ -745,8 +759,11 @@ fn declared_type(ty: &ValkyrieType, owner: Option<&ValkyrieType>) -> ValkyrieTyp
 /// are solved from the instantiated signature, never paired by their positions.
 fn derive_provider_substitution(
     contract: &CallableDeclaration, provider: &CallableDeclaration, call: &HirResolvedCall,
+    selected_host_types: &BTreeMap<ItemId, ItemId>, array_owner: Option<ItemId>,
 ) -> Option<Substitution> {
-    let mut provider_substitution = derive_substitution(provider, call)?;
+    let mut provider_substitution = derive_signature_substitution(provider, call, |template, actual, substitution| {
+        unify_provider_boundary(template, actual, substitution, selected_host_types, array_owner)
+    })?;
     let required = &contract.function.generics;
     let offered = &provider.function.generics;
     if !required.is_empty() {
@@ -779,8 +796,40 @@ fn derive_provider_substitution(
     }).then_some(provider_substitution)
 }
 
+/// Compare the provider's outer representation only at its signature
+/// boundary. Generic binder solutions keep the original semantic arguments;
+/// sharing an ABI representation does not merge their instance identities.
+fn unify_provider_boundary(
+    template: &ValkyrieType, actual: &ValkyrieType, substitution: &mut Substitution,
+    selected_host_types: &BTreeMap<ItemId, ItemId>, array_owner: Option<ItemId>,
+) -> bool {
+    if let ValkyrieType::Nominal { declaration, arguments, .. } = template
+        && let Some(&contract) = selected_host_types.get(declaration)
+    {
+        match actual {
+            ValkyrieType::Array(element) if array_owner == Some(contract) && let [parameter] = arguments.as_slice() => {
+                return unify_instantiation(parameter, element, substitution);
+            }
+            ValkyrieType::Nominal { declaration, arguments: actual, .. }
+                if *declaration == contract && arguments.len() == actual.len() =>
+            {
+                return arguments.iter().zip(actual).all(|(parameter, actual)| unify_instantiation(parameter, actual, substitution));
+            }
+            _ => {}
+        }
+    }
+    unify_instantiation(template, actual, substitution)
+}
+
 /// Unify the declaration signature against the resolved call and retain its binder solutions.
 fn derive_substitution(declaration: &CallableDeclaration, call: &HirResolvedCall) -> Option<Substitution> {
+    derive_signature_substitution(declaration, call, unify_instantiation)
+}
+
+fn derive_signature_substitution(
+    declaration: &CallableDeclaration, call: &HirResolvedCall,
+    unify: impl Fn(&ValkyrieType, &ValkyrieType, &mut Substitution) -> bool,
+) -> Option<Substitution> {
     let owner = declaration.owner_type.as_ref();
     let declared_params =
         declaration.function.params.iter().enumerate().map(|(index, param)| declared_param_type(param, index, owner)).collect::<Vec<_>>();
@@ -788,12 +837,12 @@ fn derive_substitution(declaration: &CallableDeclaration, call: &HirResolvedCall
     let mut substitution = Substitution::new();
     if declared_params.len() == call.parameter_types.len() {
         for (declared, actual) in declared_params.iter().zip(&call.parameter_types) {
-            if !unify_instantiation(declared, actual, &mut substitution) {
+            if !unify(declared, actual, &mut substitution) {
                 return None;
             }
         }
     }
-    if !unify_instantiation(&declared_return, &call.return_type, &mut substitution) {
+    if !unify(&declared_return, &call.return_type, &mut substitution) {
         return None;
     }
     // 调用点已结算的 binder 解只用来**增补**签名统一无法推出的 binder

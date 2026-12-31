@@ -132,6 +132,7 @@ impl AstToHir {
             std::slice::from_mut(&mut hir),
             None,
             &std::collections::BTreeMap::new(),
+            &std::collections::BTreeMap::new(),
             &mut instantiation_state,
         )?;
         validate_extractor_patterns(&hir)?;

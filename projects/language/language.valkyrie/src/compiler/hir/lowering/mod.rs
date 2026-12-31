@@ -128,6 +128,14 @@ pub use vx::enhance_vx_widgets;
 // hold.  All heavy lifting is delegated to the sub-modules above.
 // ---------------------------------------------------------------------------
 
+struct LoweredSourceGroupClosure {
+    modules: Vec<HirModule>,
+    gate: crate::compiler::hir::HirMaterializationGate,
+    private_instances: Vec<compiler_types::ItemInstanceId>,
+    digest: String,
+    selected_host_types: std::collections::BTreeMap<compiler_types::ItemId, compiler_types::ItemId>,
+}
+
 /// Minimal compiler facade that lowers parser output into HIR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValkyrieCompiler {
@@ -327,7 +335,8 @@ impl ValkyrieCompiler {
         closure: SemanticClosure,
     ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>, String), HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
-        let (mut hir_groups, gate, private_instances, closure_hash) = self.lower_source_group_closure(groups, host_bindings, private_callables, arch, closure)?;
+        let LoweredSourceGroupClosure { modules: mut hir_groups, gate, private_instances, digest: closure_hash, selected_host_types } =
+            self.lower_source_group_closure(groups, host_bindings, private_callables, arch, closure)?;
         if hir_groups.is_empty() {
             return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
         }
@@ -337,7 +346,6 @@ impl ValkyrieCompiler {
         let final_index = entry_indices.last().copied().unwrap_or(hir_groups.len() - 1);
         let final_hir = hir_groups.remove(final_index);
         let all_hirs = std::iter::once(&final_hir).chain(hir_groups.iter()).collect::<Vec<_>>();
-        let selected_host_types = crate::compiler::emitter::pipeline::resolve_host_type_bindings(&all_hirs, host_bindings)?;
         let mut layout_diagnostics = Vec::new();
         let declaration_layouts = crate::compiler::mir::ssa::compute_program_declaration_layouts(&all_hirs, &mut layout_diagnostics);
         let host_runtime = crate::compiler::mir::ssa::contracts::allocate_program_host_runtime(&all_hirs);
@@ -487,7 +495,7 @@ impl ValkyrieCompiler {
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate), HirError> {
         let closure = source_group_closure_for_delivery(groups, host_bindings, &[], arch, false)?;
         self.lower_source_group_closure(groups, host_bindings, &[], arch, closure)
-            .map(|(modules, gate, _, _)| (modules, gate))
+            .map(|lowered| (lowered.modules, lowered.gate))
     }
 
     fn lower_source_group_closure(
@@ -497,7 +505,7 @@ impl ValkyrieCompiler {
         private_callables: &[DeclarationKey],
         arch: &str,
         closure: SemanticClosure,
-    ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate, Vec<compiler_types::ItemInstanceId>, String), HirError> {
+    ) -> Result<LoweredSourceGroupClosure, HirError> {
         validate_source_groups(groups)?;
         // 闭包索引解析是批处理编译的第一阶段边界：解析恢复丢弃的项必须在此收口。
         // 索引覆盖闭包内全部库存文件，任何文件的丢项都意味着声明索引缺事实；
@@ -588,6 +596,9 @@ impl ValkyrieCompiler {
         // Resolver 绑定先给出泛型 provider 的播种映射：合同调用点的具体代入
         // 在固定点内同时铸造 provider 闭合副本，绑定配对才有同签名实现可指。
         let provider_seeds = crate::compiler::emitter::pipeline::host_provider_instantiation_seeds(&hir_groups, host_bindings)?;
+        let selected_host_types = crate::compiler::emitter::pipeline::resolve_host_type_bindings(
+            &hir_groups.iter().collect::<Vec<_>>(), host_bindings,
+        )?;
         // 声明集与实例集在单态化固定点内同口径收口：物化门在最终固定点才把
         // 「实例已达」的 callable 声明补进声明集（witness/单态化副本不回填声明身份），
         // 这些声明必须先回到泛型实例化再降 MIR。否则其体内调用点保留 `instance: None`，
@@ -598,7 +609,7 @@ impl ValkyrieCompiler {
         loop {
             let declarations_before = gate.reachable_declarations().len();
             let instances_before = gate.reachable_instances().len();
-            instantiate_generic_callables(&mut hir_groups, Some(&gate), &provider_seeds, &mut instantiation_state)?;
+            instantiate_generic_callables(&mut hir_groups, Some(&gate), &provider_seeds, &selected_host_types, &mut instantiation_state)?;
             gate.finalize_instances(&hir_groups);
             rounds += 1;
             if gate.reachable_declarations().len() == declarations_before && gate.reachable_instances().len() == instances_before {
@@ -620,7 +631,13 @@ impl ValkyrieCompiler {
             self.validate_hir_semantic_contract(hir)?;
         }
         let digest = crate::compiler::emitter::pipeline::complete_semantic_closure_hash(groups, closure.digest);
-        Ok((hir_groups, gate, private_callables.into_iter().map(|(_, instance)| instance).collect(), digest))
+        Ok(LoweredSourceGroupClosure {
+            modules: hir_groups,
+            gate,
+            private_instances: private_callables.into_iter().map(|(_, instance)| instance).collect(),
+            digest,
+            selected_host_types,
+        })
     }
 
     fn parse_source_files_without_call_resolution(
