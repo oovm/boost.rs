@@ -22,19 +22,29 @@ pub(super) const WINDOW_ABI: &str = "win64-system-window/v0";
 #[derive(Clone, Copy)]
 pub(super) enum WidePathCall {
     DeleteFile,
+    ReplaceFile,
 }
 
 impl WidePathCall {
     pub(super) fn bind(role: &str) -> Option<Self> {
         match role {
             "delete_file" => Some(Self::DeleteFile),
+            "replace_file" => Some(Self::ReplaceFile),
             _ => None,
+        }
+    }
+
+    pub(super) fn borrows(self) -> &'static [(usize, bool)] {
+        match self {
+            Self::DeleteFile => &[(0, false)],
+            Self::ReplaceFile => &[(0, false), (1, false)],
         }
     }
 
     pub(super) fn export(self) -> &'static str {
         match self {
             Self::DeleteFile => "DeleteFileW",
+            Self::ReplaceFile => "MoveFileExW",
         }
     }
 }

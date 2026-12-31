@@ -1651,7 +1651,7 @@ impl FunctionLowerer<'_> {
             return Ok(());
         }
         if let Access::Win64WidePath(call) = operation.access {
-            return self.emit_win64_wide_path(instruction, call, arguments[0], stride, runtime);
+            return self.emit_win64_wide_path(instruction, call, arguments, stride, runtime);
         }
         let writable = matches!(operation.access, Access::Store);
         let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, stride)?;
@@ -1708,23 +1708,62 @@ impl FunctionLowerer<'_> {
 
     fn emit_win64_wide_path(
         &mut self, instruction: &ValkyrieMirInstruction, call: super::win64_import::WidePathCall,
-        holder: MirValueId, stride: u32, runtime: NativeRuntimeLink<'_>,
+        holders: &[MirValueId], stride: u32, runtime: NativeRuntimeLink<'_>,
     ) -> Result<(), String> {
+        use super::win64_import::WidePathCall;
         use X64TextInstruction as Lir;
-        if self.abi != X64CallConv::Win64 || stride != 2 {
-            return Err("Win64 path import requires a two-byte UTF-16 window".into());
+        if self.abi != X64CallConv::Win64 || stride != 2 || holders.len() != call.borrows().len() {
+            return Err("Win64 path import requires the bound two-byte UTF-16 windows".into());
         }
-        let (base, length) = self.acquire_plain_storage_view(runtime, holder, false, stride)?;
+        let reject = self.fresh_label();
+        let done = self.fresh_label();
+        let mut bases = Vec::with_capacity(holders.len());
+        for &holder in holders {
+            let (base, length) = self.acquire_plain_storage_view(runtime, holder, false, stride)?;
+            self.check_win64_path_terminator(base, length, reject);
+            bases.push(base);
+        }
+        for (index, &slot) in bases.iter().enumerate() {
+            self.push(Lir::LoadSlotToArg { slot, index: index as u8 });
+        }
+        if matches!(call, WidePathCall::ReplaceFile) {
+            // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH. No cross-volume copy.
+            let flags = self.reserve_temps(1);
+            self.instructions.extend([Lir::LoadI64(9), Lir::StoreSlot(flags), Lir::LoadSlotToArg { slot: flags, index: 2 }]);
+        }
+        self.push(Lir::CallImport { module: "kernel32.dll".into(), field: call.export().into() });
+        match call {
+            WidePathCall::DeleteFile => self.instructions.extend([
+                Lir::SignExtend32, Lir::Jump(done), Lir::Label(reject), Lir::LoadI64(0),
+            ]),
+            WidePathCall::ReplaceFile => {
+                let failed = self.fresh_label();
+                let unspecified_failure = self.fresh_label();
+                self.instructions.extend([
+                    Lir::ZeroExtend32, Lir::JumpIfZero(failed), Lir::LoadI64(0), Lir::Jump(done),
+                    Lir::Label(failed), Lir::CallImport { module: "kernel32.dll".into(), field: "GetLastError".into() },
+                    Lir::ZeroExtend32, Lir::JumpIfZero(unspecified_failure), Lir::Jump(done),
+                    Lir::Label(unspecified_failure), Lir::LoadI64(31), Lir::Jump(done), // ERROR_GEN_FAILURE
+                    Lir::Label(reject), Lir::LoadI64(123), // ERROR_INVALID_NAME
+                ]);
+            }
+        }
+        self.push(Lir::Label(done));
+        self.push(Lir::StoreSlot(self.require_output_local(instruction)?));
+        self.uses_failure_exit = true;
+        Ok(())
+    }
+
+    fn check_win64_path_terminator(&mut self, base: u16, length: u16, reject: u32) {
+        use X64TextInstruction as Lir;
         let index = self.reserve_temps(1);
         let scan = self.fresh_label();
         let advance = self.fresh_label();
-        let reject = self.fresh_label();
-        let done = self.fresh_label();
         self.instructions.extend([
             Lir::LoadSlot(length), Lir::JumpIfZero(reject),
             Lir::LoadI64(0), Lir::StoreSlot(index), Lir::Label(scan),
         ]);
-        self.emit_plain_storage_address(base, index, stride);
+        self.emit_plain_storage_address(base, index, 2);
         self.instructions.extend([
             Lir::LoadMemoryAtRax { width: 2, signed: false }, Lir::JumpIfZero(advance),
             Lir::LoadSlot(index), Lir::AddRaxImmediate(1), Lir::StoreSlot(index),
@@ -1734,14 +1773,7 @@ impl FunctionLowerer<'_> {
             // NUL must not silently target a shorter path.
             Lir::LoadSlot(index), Lir::AddRaxImmediate(1), Lir::LoadSlotToRcx(length),
             Lir::Operator(X86_64OperatorCode::I64CompareEqual), Lir::JumpIfZero(reject),
-            Lir::LoadSlotToArg { slot: base, index: 0 },
-            Lir::CallImport { module: "kernel32.dll".into(), field: call.export().into() },
-            Lir::SignExtend32, Lir::Jump(done),
-            Lir::Label(reject), Lir::LoadI64(0), Lir::Label(done),
         ]);
-        self.push(Lir::StoreSlot(self.require_output_local(instruction)?));
-        self.uses_failure_exit = true;
-        Ok(())
     }
 
     fn emit_typed_storage_operation(
@@ -5226,6 +5258,35 @@ micro run(view: Window<u16>) -> i32 { return delete_window(view) }
                 || error.contains("requires the exact entry view"), "unexpected refusal: {error}");
         }
         assert!(lower_source_for_platform(source, target).unwrap_err().contains("unresolved runtime export"));
+    }
+
+    #[test]
+    fn managed_win64_replace_checks_both_paths_and_captures_error_at_the_call() {
+        let source = r#"namespace std.primitive;
+[primitive(std::primitive::u16)] structure u16 { }
+namespace app;
+using std.primitive;
+class Window<T> {}
+[runtime("win64-system-window/v0", "replace_file")]
+private micro replace_window(from: Window<u16>, to: Window<u16>) -> u32
+[export(name: "run")]
+micro run(from: Window<u16>, to: Window<u16>) -> u32 { return replace_window(from, to) }
+"#;
+        let target = X64Platform::windows_x64();
+        let heap = Some(NativeRuntimeLink::InImage);
+        let (functions, _) = lower_source_with_runtime(source, target, heap).expect("bound pair of UTF-16 windows");
+        let body = functions.iter().find(|body| body.instructions.iter().any(|op| {
+            matches!(op, X64TextInstruction::CallImport { field, .. } if field == "MoveFileExW")
+        })).expect("system call was emitted");
+        let imports = body.instructions.iter().filter_map(|op| match op {
+            X64TextInstruction::CallImport { field, .. } => Some(field.as_str()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(imports, ["MoveFileExW", "GetLastError"]);
+        let before_call = body.instructions.iter().take_while(|op| !matches!(op, X64TextInstruction::CallImport { .. }));
+        assert_eq!(before_call.filter(|op| matches!(op, X64TextInstruction::LoadMemoryAtRax { width: 2, signed: false })).count(), 2);
+        let forged = source.replace("replace_window(from, to) }", "replace_window(from, Window::<u16> {}) }");
+        assert!(lower_source_with_runtime(&forged, target, heap).unwrap_err().contains("requires the exact entry view"));
     }
 
     const EXTERNAL_COPY: &str = r#"namespace std.primitive;

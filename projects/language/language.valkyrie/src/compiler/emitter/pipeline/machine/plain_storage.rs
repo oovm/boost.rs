@@ -26,7 +26,8 @@ impl Access {
     pub(super) fn borrows(self) -> &'static [(usize, bool)] {
         match self {
             Self::AllocateZeroed(_) | Self::AllocateFilled(_) => &[],
-            Self::Length | Self::Load | Self::Win64WidePath(_) => &[(0, false)],
+            Self::Length | Self::Load => &[(0, false)],
+            Self::Win64WidePath(call) => call.borrows(),
             Self::Store | Self::CopyFromRawDisjoint => &[(0, true)],
             Self::CopyDisjoint => &[(0, true), (2, false)],
         }
@@ -106,10 +107,19 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
             continue;
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
-            ([abi, role], [], SemanticType::Integer32 { signed: true }) if abi == super::win64_import::WINDOW_ABI
-                && modes.as_slice() == [false]
-                && ctx.lower_type(element)? == (SemanticType::Integer16 { signed: false }) =>
-                Access::Win64WidePath(super::win64_import::WidePathCall::bind(role).ok_or_else(invalid)?),
+            ([abi, role], _, result) if abi == super::win64_import::WINDOW_ABI => {
+                use super::win64_import::WidePathCall;
+                let call = WidePathCall::bind(role).ok_or_else(invalid)?;
+                let signed = matches!(call, WidePathCall::DeleteFile);
+                if rest.len() + 1 != call.borrows().len() || rest.iter().any(|ty| ty != receiver)
+                    || modes.len() != call.borrows().len() || modes.iter().any(|mode| *mode)
+                    || *result != (SemanticType::Integer32 { signed })
+                    || ctx.lower_type(element)? != (SemanticType::Integer16 { signed: false })
+                {
+                    return Err(invalid());
+                }
+                Access::Win64WidePath(call)
+            }
             ([abi, _], _, _) if abi != ABI => return Err(invalid()),
             ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size
                 && modes.as_slice() == [false] && matches!(plan, Element::Scalar { .. }) =>
