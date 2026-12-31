@@ -318,6 +318,14 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
             }
         }
     }
+    let array_identity = ["std".to_owned(), "collection".to_owned(), "Array".to_owned()];
+    let mut array_candidates = BTreeSet::new();
+    let mut array_literal_scopes = BTreeSet::new();
+    let mut array_construction = None;
+    let mut array_role_resolved = false;
+    let mut selected_representations: BTreeMap<DeclarationKey, DeclarationKey> = host_bindings.iter()
+        .filter(|binding| binding.contract.kind == DeclarationKind::Class)
+        .map(|binding| (binding.contract.clone(), binding.provider.clone())).collect();
     let mut utf8_constructor = None;
     let mut utf8_role_resolved = false;
     let mut traits_by_impl = BTreeMap::<&DeclarationKey, BTreeSet<DeclarationKey>>::new();
@@ -328,6 +336,19 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
                 continue;
             }
             newly_demanded.insert(key.clone());
+            if let Some(file) = indexed_files.get(&(key.dependency_key.clone(), key.source_path.clone()))
+                && (file.potential_array_literals.contains(&key) || file.module_has_potential_array_literal)
+                && array_literal_scopes.insert(key.dependency_key.clone())
+            {
+                if let Some(visible) = visibility.get(&key.dependency_key) {
+                    let candidates = indexes.resolve_identity_source(&array_identity, visible);
+                    for owner in candidates.into_iter().filter(|owner| owner.kind == DeclarationKind::Class) {
+                        if array_candidates.insert(owner.clone()) {
+                            queue.push_back(owner);
+                        }
+                    }
+                }
+            }
             if let Some(record) = utf8.filter(|_| !utf8_demand) {
                 let file = indexed_files.get(&(key.dependency_key.clone(), key.source_path.clone()));
                 utf8_demand = key == record.declaration || record.aliases.contains(&key)
@@ -371,6 +392,9 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
                 }
                 if utf8.is_some_and(|record| binding.contract == record.declaration) {
                     utf8_representation = Some(binding.provider.clone());
+                }
+                if binding.contract.kind == DeclarationKind::Class {
+                    selected_representations.insert(binding.contract, binding.provider.clone());
                 }
                 queue.push_back(binding.provider);
             }
@@ -472,6 +496,22 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
             }
         }
         if promoted.is_empty() && queue.is_empty() {
+            // At this stage a literal may still type as a nominal collection.
+            // Retain a candidate only for a representation known to have been
+            // selected. This is an inventory bound, never a callable root.
+            if !array_role_resolved && array_candidates.len() == 1
+                && let Some(representation) = array_candidates.first().and_then(|owner| selected_representations.get(owner))
+            {
+                array_role_resolved = true;
+                array_construction = resolve_representation_role(
+                    representation, indexed_files.values().flat_map(|file| &file.array_construction_roles),
+                    &indexes, &visibility, SemanticClosureError::ArrayConstruction,
+                )?;
+                if let Some(constructor) = &array_construction {
+                    queue.push_back(constructor.clone());
+                    continue;
+                }
+            }
             if utf8_demand && !utf8_role_resolved {
                 utf8_role_resolved = true;
                 let representation = utf8_representation.as_ref().expect("UTF-8 demand has a canonical declaration");
@@ -513,7 +553,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         });
     }
 
-    let digest = compute_closure_digest(&closure_groups, &indexed_files, private_callables.iter().chain(&utf8_constructor), arch);
+    let digest = compute_closure_digest(&closure_groups, &indexed_files, private_callables.iter().chain(&utf8_constructor).chain(&array_construction), arch);
     Ok(SemanticClosure {
         groups: closure_groups,
         declaration_index,
@@ -522,6 +562,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         primitive_identities,
         unindexed_source_files,
         win64_node_utf8_input: utf8_constructor,
+        array_construction,
         digest,
     })
 }
@@ -532,16 +573,26 @@ fn resolve_win64_node_utf8_input<'a>(
     indexes: &DeclarationIndexes,
     visibility: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Option<DeclarationKey>, SemanticClosureError> {
+    resolve_representation_role(representation, files.flat_map(|file| &file.utf8_roles), indexes, visibility, SemanticClosureError::Win64NodeUtf8Input)
+}
+
+fn resolve_representation_role<'a>(
+    representation: &DeclarationKey,
+    candidates: impl Iterator<Item = &'a (DeclarationKey, Option<super::ReferencePath>)>,
+    indexes: &DeclarationIndexes,
+    visibility: &BTreeMap<String, BTreeSet<String>>,
+    error: impl Fn(String) -> SemanticClosureError,
+) -> Result<Option<DeclarationKey>, SemanticClosureError> {
     let source_package = crate::compiler::foundation::workspace_foundation_owner(&representation.dependency_key)
         .unwrap_or(&representation.dependency_key);
     let mut binding: Option<&DeclarationKey> = None;
-    for (candidate, owner) in files.flat_map(|file| &file.utf8_roles) {
+    for (candidate, owner) in candidates {
         // An application or sibling package cannot assign a role to somebody
         // else's representation, even if the declaration is visible to it.
         if candidate.dependency_key != source_package && candidate.dependency_key != representation.dependency_key {
             continue;
         }
-        let invalid = |reason| SemanticClosureError::Win64NodeUtf8Input(format!("{}: {reason}", candidate.encoded()));
+        let invalid = |reason| error(format!("{}: {reason}", candidate.encoded()));
         let owner = owner.as_ref().ok_or_else(|| invalid("expected one qualified representation reference"))?;
         let resolved = indexes.resolve_identity_source(owner, &visibility[&candidate.dependency_key]);
         if resolved.len() != 1 {
@@ -551,7 +602,7 @@ fn resolve_win64_node_utf8_input<'a>(
             continue;
         }
         if let Some(other) = binding.replace(candidate) {
-            return Err(SemanticClosureError::Win64NodeUtf8Input(format!(
+            return Err(error(format!(
                 "competing constructors {} and {} for {}", other.encoded(), candidate.encoded(), representation.encoded()
             )));
         }
@@ -742,6 +793,56 @@ mod tests {
         assert_ne!(first.1, second.1);
         let actual = source_group_closure_for_delivery(&groups, &[], &[], "x86_64", false).unwrap();
         assert!(actual.win64_node_utf8_input.is_none());
+    }
+
+    #[test]
+    fn array_construction_inventory_retains_only_the_selected_owner_candidate() {
+        let std = CompilerSourceGroup::single_source("std", "std", "namespace std.collection;
+            [host_contract] class Array<T> {}
+            [array_from_elements(std::collection::Array)] private micro fallback<T>() -> [T] { return [] }");
+        let adapter = CompilerSourceGroup::single_source("adapter", "adapter", "namespace adapter;
+            [host_provider(std::collection::Array)] class Representation<T> {}
+            private micro helper() -> i64 { return 7 }
+            [array_from_elements(adapter::Representation)] private micro construct<T>() -> Representation<T> {
+                let n = helper()
+                return Representation::<T> {}
+            }")
+            .with_direct_dependencies(vec!["std".into()]);
+        let app = CompilerSourceGroup::single_source("app", "app", "namespace app;
+            [export] micro run() -> [i64] { return [] }
+            [array_from_elements(adapter::Representation)] private micro decoy() -> i64 { return 0 }")
+            .with_direct_dependencies(vec!["std".into(), "adapter".into()]).as_entry();
+        let binding = CompilerHostProviderBinding {
+            contract: DeclarationKey {
+                dependency_key: "std".into(), source_path: "std.v".into(), kind: DeclarationKind::Class,
+                namespace: vec!["std".into(), "collection".into()], owner: None, name: "Array".into(), member_selector: None,
+            },
+            provider: DeclarationKey {
+                dependency_key: "adapter".into(), source_path: "adapter.v".into(), kind: DeclarationKind::Class,
+                namespace: vec!["adapter".into()], owner: None, name: "Representation".into(), member_selector: None,
+            },
+            required_capabilities: Vec::new(), foreign_bindings: Vec::new(),
+        };
+        let mut groups = [std, adapter, app];
+        let select = |groups: &[CompilerSourceGroup]| source_group_closure_selecting_host_providers(groups, "x86_64", false, |demand| {
+            Ok::<_, SemanticClosureError>(demand.contains(&binding.contract).then(|| binding.clone()).into_iter().collect())
+        }).unwrap();
+        let plan = select(&groups);
+        let constructor = micro_declaration_key("adapter", "adapter.v", &["adapter".into()], "construct");
+        let helper = micro_declaration_key("adapter", "adapter.v", &["adapter".into()], "helper");
+        assert_eq!(plan.array_construction, Some(constructor.clone()));
+        assert!(plan.demanded_declarations.contains(&constructor));
+        assert!(plan.demanded_declarations.contains(&helper));
+        assert!(!plan.demanded_declarations.iter().any(|key| matches!(key.name.as_str(), "decoy" | "fallback")));
+        let ordinary = source_group_closure(&groups, "x86_64").unwrap();
+        assert!(ordinary.array_construction.is_none());
+        assert!(!ordinary.demanded_declarations.contains(&helper));
+
+        // Visibility + the decoy are insufficient without a demanded use.
+        groups[2].sources[0].source = groups[2].sources[0].source.replace("-> [i64] { return [] }", "-> i64 { return 0 }");
+        let unused = select(&groups);
+        assert!(unused.array_construction.is_none());
+        assert!(!unused.demanded_declarations.contains(&helper));
     }
 
     #[test]

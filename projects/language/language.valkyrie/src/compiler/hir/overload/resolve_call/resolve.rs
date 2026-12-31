@@ -591,6 +591,7 @@ fn resolve_expr_calls_at(
                 });
             }
             if let Some(resolved_call) = resolved.as_ref() {
+                freeze_call_array_literal_contexts(callee, args, resolved_call, selector.is_some(), candidates, locals);
                 folded_prefix_negate =
                     fold_builtin_integer_prefix_negate(selector.as_ref(), args, resolved_call, candidates, type_relations);
             }
@@ -683,9 +684,23 @@ fn resolve_expr_calls_at(
         HirExprKind::ArrayNew { length, .. } => {
             resolve_expr_calls(length, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty))
         }
-        HirExprKind::ArrayLiteral { items: args }
-        | HirExprKind::TupleLiteral { items: args }
-        | HirExprKind::CollectionInit { items: args, .. } => {
+        HirExprKind::ArrayLiteral { items, contextual_type, .. } => {
+            let expected = context.ty.filter(|ty| array_literal_element(ty).is_some());
+            let item_context = if let Some(element) = expected.and_then(array_literal_element) {
+                if context.expected && !allow_context_free_variant_retry { context.expected(Some(element)) } else { context.hint(Some(element)) }
+            } else {
+                context.hint(None)
+            };
+            *contextual_type = expected.filter(|_| context.expected && !allow_context_free_variant_retry).cloned().map(Box::new);
+            for item in items.iter_mut() {
+                resolve_expr_calls(item, candidates, type_relations, locals, struct_fields, singleton_names, item_context);
+            }
+            if contextual_type.is_none() && !allow_context_free_variant_retry {
+                *contextual_type = items.first().and_then(|item| infer_scrutinee_type(item, locals, struct_fields, singleton_names))
+                    .map(|element| Box::new(ValkyrieType::Array(Box::new(element))));
+            }
+        }
+        HirExprKind::TupleLiteral { items: args } | HirExprKind::CollectionInit { items: args, .. } => {
             for arg in args {
                 resolve_expr_calls(arg, candidates, type_relations, locals, struct_fields, singleton_names, context.hint(context.ty));
             }
@@ -767,18 +782,31 @@ fn resolve_expr_calls_at(
                 );
             }
             reject_inaccessible_constructor(resolved, type_relations, &expr_span);
-            // 解析成功后把字段身份写回 `FieldInit`：字段身份是解析期已算出的
-            // 声明事实，必须随节点保存；下游不得再按字段名回查。
             if let Some(call) = resolved.as_ref() {
-                if let Some(declaration) = call.declaration {
-                    if let Some(fields) = struct_fields.fields_by_declaration(declaration) {
-                        for arg in args.iter_mut() {
-                            if let HirExprKind::FieldInit { name, field_id, .. } = &mut arg.kind {
-                                if field_id.is_none() {
-                                    *field_id = fields.iter().find(|field| field.name.as_str() == name.as_str()).and_then(|field| field.id);
-                                }
-                            }
+                // Resolve the field against the winning identity, including
+                // the closed owner's generic arguments. A preliminary
+                // argument hint cannot commit a literal's type.
+                let variant_owner = call.sum_variant.map(|declaration| ValkyrieType::Nominal {
+                    declaration,
+                    arguments: call.return_type.nominal_arguments().to_vec(),
+                    primitive_identity: None,
+                });
+                let owner = variant_owner.as_ref().unwrap_or(&call.return_type);
+                for arg in args.iter_mut() {
+                    let HirExprKind::FieldInit { name, field_id, value } = &mut arg.kind else { continue };
+                    if let Some(field) = struct_fields.fields_of(owner).and_then(|fields| fields.iter().find(|field| field.name == *name)) {
+                        if field_id.is_none() {
+                            *field_id = field.id;
                         }
+                        if let Some(ty) = lookup_struct_field_type(owner, name, struct_fields) {
+                            record_array_literal_context(value, &ty);
+                        }
+                    } else if field_id.is_none() {
+                        // Keep the existing identity handoff for constructors
+                        // with a separate field declaration and result type.
+                        *field_id = call.declaration.and_then(|declaration| struct_fields.fields_by_declaration(declaration))
+                            .and_then(|fields| fields.iter().find(|field| field.name == *name))
+                            .and_then(|field| field.id);
                     }
                 }
             }
@@ -894,6 +922,73 @@ fn resolve_expr_calls_at(
     }
     if let Some(kind) = folded_prefix_negate {
         expr.kind = kind;
+    }
+}
+
+/// A candidate hint may help resolve a child expression, but only the winning
+/// declaration and the argument binder can establish the literal's slot.
+fn freeze_call_array_literal_contexts(
+    callee: &HirExpr,
+    args: &mut [HirCallArgument],
+    call: &HirResolvedCall,
+    is_operator: bool,
+    candidates: &OverloadCandidateIndex,
+    locals: &BTreeMap<String, ValkyrieType>,
+) {
+    if !args.iter().any(|arg| matches!(&arg.value.kind, HirExprKind::ArrayLiteral { .. })) {
+        return;
+    }
+    let (_, callee) = crate::compiler::hir::overload::call_resolver::peel_explicit_generic_arguments(callee);
+    let receiver_outside_args = call.has_receiver && !is_operator && match &callee.kind {
+        HirExprKind::FieldAccess { .. } => true,
+        HirExprKind::Path(path) => path.parts().len() >= 2 && locals.contains_key(path.parts()[0].as_str()),
+        _ => false,
+    };
+    let Some(parameters) = call.parameter_types.get(usize::from(receiver_outside_args)..) else { return };
+    let declaration = call.declaration.and_then(|id| candidates.declaration(id));
+    let slots = match declaration {
+        Some(candidate) if !candidate.param_specs.is_empty() => {
+            let Some(specs) = candidate.param_specs.get(usize::from(receiver_outside_args)..) else { return };
+            if specs.len() != parameters.len() {
+                return;
+            }
+            let Ok(bound) = crate::compiler::hir::call_binding::bind_call_arguments(specs, args) else { return };
+            // Defaults and synthesized variadic packs aren't source arguments.
+            // Identify only expressions borrowed directly from this argument list.
+            let arg_offsets = args.iter().enumerate().map(|(index, arg)| (std::ptr::from_ref(&arg.value), index))
+                .collect::<std::collections::HashMap<_, _>>();
+            bound.iter().enumerate().filter_map(|(slot, expr)| {
+                let std::borrow::Cow::Borrowed(expr) = expr else { return None };
+                arg_offsets.get(&std::ptr::from_ref(*expr)).copied().map(|index| (index, slot))
+            }).collect::<Vec<_>>()
+        }
+        // Function values and tuple-like sum constructors have a positional
+        // signature but no declaration-level argument binding specifications.
+        _ if parameters.len() == args.len() && args.iter().all(|arg| arg.name.is_none()) => {
+            (0..args.len()).map(|index| (index, index)).collect()
+        }
+        _ => Vec::new(),
+    };
+    for (arg, slot) in slots {
+        record_array_literal_context(&mut args[arg].value, &parameters[slot]);
+    }
+}
+
+fn array_literal_element(ty: &ValkyrieType) -> Option<&ValkyrieType> {
+    match ty {
+        ValkyrieType::Array(element) | ValkyrieType::FixedArray { element, .. } => Some(element),
+        _ => None,
+    }
+}
+
+fn record_array_literal_context(expression: &mut HirExpr, expected: &ValkyrieType) {
+    if let HirExprKind::ArrayLiteral { items, contextual_type, .. } = &mut expression.kind {
+        *contextual_type = array_literal_element(expected).map(|element| {
+            for item in items {
+                record_array_literal_context(item, element);
+            }
+            Box::new(expected.clone())
+        });
     }
 }
 

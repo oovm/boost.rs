@@ -288,7 +288,8 @@ fn verify_literal_constructor_closure(ctx: &LaneContext, constructor: ItemInstan
                 ValkyrieMirOperation::LoadConstant { constant: ValkyrieMirConstant::Utf8(_) } => {
                     return Err(format!("managed UTF-8 constructor depends on a literal that would invoke the constructor again: {} at {:?}", describe_path(&parents), instruction.id));
                 }
-                ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => {
+                ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. }
+                | ValkyrieMirOperation::ArrayFromElements { constructor: Some(callee), .. } => {
                     if let std::collections::btree_map::Entry::Vacant(parent) = parents.entry(*callee) {
                         parent.insert(Some(instance));
                         pending.push_back(*callee);

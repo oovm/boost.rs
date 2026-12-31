@@ -888,6 +888,8 @@ pub enum MirOperation {
         array_type: ValkyrieType,
         /// 源元素序列。
         elements: Vec<MirOperand>,
+        /// Selected representation's closed construction body, when supplied.
+        constructor: Option<ItemInstanceId>,
     },
     /// 读取数组元素。
     ArrayGet {

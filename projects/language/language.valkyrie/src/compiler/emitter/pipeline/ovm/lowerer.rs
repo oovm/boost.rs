@@ -672,7 +672,9 @@ impl<'a> OvmFunctionLowering<'a> {
                     self.emitter.emit_plain(OdinHeadCode::Pop);
                 }
             }
-            ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+            ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
+                if constructor.is_some() { return Err(self.fail("OVM has no selected array constructor input ABI")); }
+
                 let Some(output) = output
                 else {
                     return Err(self.fail("OVM ArrayFromElements 必须产出值槽"));

@@ -244,7 +244,7 @@ fn collect_expr_extractor_patterns(
         HirExprKind::ArrayNew { length, .. } => {
             collect_expr_extractor_patterns(length, candidates, type_relations, locals, struct_fields, errors)
         }
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             for item in items {
                 collect_expr_extractor_patterns(item, candidates, type_relations, locals, struct_fields, errors);
             }

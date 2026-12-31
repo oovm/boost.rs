@@ -107,7 +107,7 @@ pub fn shallow_expr_contains_yield(expr: &HirExpr) -> bool {
             shallow_expr_contains_yield(callee) || args.iter().any(|arg| shallow_expr_contains_yield(&arg.value))
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(shallow_expr_contains_yield),
         HirExprKind::ArrayNew { length, .. }
@@ -174,7 +174,7 @@ pub fn shallow_expr_contains_await(expr: &HirExpr) -> bool {
             shallow_expr_contains_await(callee) || args.iter().any(|arg| shallow_expr_contains_await(&arg.value))
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(shallow_expr_contains_await),
         HirExprKind::ArrayNew { length, .. }
@@ -241,7 +241,7 @@ pub fn shallow_expr_contains_block_on(expr: &HirExpr) -> bool {
             shallow_expr_contains_block_on(callee) || args.iter().any(|arg| shallow_expr_contains_block_on(&arg.value))
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(shallow_expr_contains_block_on),
         HirExprKind::ArrayNew { length, .. }
@@ -317,7 +317,7 @@ pub fn expr_contains_yield(expr: &HirExpr) -> bool {
         HirExprKind::Lambda { body, .. } => block_contains_yield(body),
         HirExprKind::Call { callee, args, .. } => expr_contains_yield(callee) || args.iter().any(|arg| expr_contains_yield(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_yield),
         HirExprKind::ArrayNew { length, .. }
@@ -420,7 +420,7 @@ pub fn expr_contains_raise(expr: &HirExpr) -> bool {
         HirExprKind::Raise(_) => true,
         HirExprKind::Call { callee, args, .. } => expr_contains_raise(callee) || args.iter().any(|arg| expr_contains_raise(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_raise),
         HirExprKind::ArrayNew { length, .. }
@@ -473,7 +473,7 @@ pub fn expr_contains_catch(expr: &HirExpr) -> bool {
         HirExprKind::Catch { .. } => true,
         HirExprKind::Call { callee, args, .. } => expr_contains_catch(callee) || args.iter().any(|arg| expr_contains_catch(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_catch),
         HirExprKind::ArrayNew { length, .. }
@@ -524,7 +524,7 @@ pub fn expr_contains_resume(expr: &HirExpr) -> bool {
         HirExprKind::Resume(_) => true,
         HirExprKind::Call { callee, args, .. } => expr_contains_resume(callee) || args.iter().any(|arg| expr_contains_resume(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_resume),
         HirExprKind::ArrayNew { length, .. }
@@ -599,7 +599,7 @@ pub fn expr_contains_await(expr: &HirExpr) -> bool {
         HirExprKind::Lambda { body, .. } => block_contains_await(body),
         HirExprKind::Call { callee, args, .. } => expr_contains_await(callee) || args.iter().any(|arg| expr_contains_await(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_await),
         HirExprKind::ArrayNew { length, .. }
@@ -660,7 +660,7 @@ pub fn expr_contains_block_on(expr: &HirExpr) -> bool {
         HirExprKind::Lambda { body, .. } => block_contains_block_on(body),
         HirExprKind::Call { callee, args, .. } => expr_contains_block_on(callee) || args.iter().any(|arg| expr_contains_block_on(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_block_on),
         HirExprKind::ArrayNew { length, .. }
@@ -725,7 +725,7 @@ pub fn expr_contains_awake(expr: &HirExpr) -> bool {
         HirExprKind::Lambda { body, .. } => block_contains_awake(body),
         HirExprKind::Call { callee, args, .. } => expr_contains_awake(callee) || args.iter().any(|arg| expr_contains_awake(&arg.value)),
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_awake),
         HirExprKind::ArrayNew { length, .. }

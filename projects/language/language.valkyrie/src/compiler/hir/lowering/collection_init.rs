@@ -285,7 +285,7 @@ fn build_collection_init(
     for item in items {
         let item_span = item.span.clone();
         match item.kind {
-            HirExprKind::ArrayLiteral { items: nested } => {
+            HirExprKind::ArrayLiteral { items: nested, .. } => {
                 let (nested_fact, nested_substitution) = match_container(context.facts, &element_type)
                     .ok_or_else(|| contract_missing(&element_type, &item_span, &context.source))?;
                 built_items.push(build_collection_init(&element_type, nested, nested_fact, &nested_substitution, &item_span, context)?);
@@ -335,8 +335,8 @@ fn build_collection_init(
 /// 无合同事实时结构化拒绝，禁止退化为 `Array` 隐式转换。调用方负责确认期望类型是名义类型。
 fn transform_nominal_literal(expr: &mut HirExpr, expected: &ValkyrieType, context: &TransformContext<'_>) -> Result<(), HirError> {
     let span = expr.span.clone();
-    let items = match std::mem::replace(&mut expr.kind, HirExprKind::ArrayLiteral { items: Vec::new() }) {
-        HirExprKind::ArrayLiteral { items } => items,
+    let items = match std::mem::replace(&mut expr.kind, HirExprKind::ArrayLiteral { items: Vec::new(), construction: None, contextual_type: None }) {
+        HirExprKind::ArrayLiteral { items, .. } => items,
         other => {
             expr.kind = other;
             return transform_expr(expr, context);
@@ -442,7 +442,7 @@ fn transform_expr(expr: &mut HirExpr, context: &TransformContext<'_>) -> Result<
         }
         HirExprKind::GenericApply { callee, .. } => transform_expr(callee, context)?,
         HirExprKind::ArrayNew { length, .. } => transform_expr(length, context)?,
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } => {
             for item in items {
                 transform_expr(item, context)?;
             }

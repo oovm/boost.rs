@@ -717,7 +717,9 @@ impl JvmMethodEmitter<'_> {
             ValkyrieMirOperation::SumVariantIs { object, nominal, variant } => {
                 self.emit_sum_variant_is(instruction, *nominal, *variant, &ValkyrieMirOperand::Value(*object))?;
             }
-            ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+            ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
+                if constructor.is_some() { return Err("JVM has no selected array constructor input ABI".into()); }
+
                 let array_type = self
                     .ctx
                     .lower_type(*array_type)

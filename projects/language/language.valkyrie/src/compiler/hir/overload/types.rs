@@ -73,7 +73,7 @@ pub fn nullable_union_type(payload: ValkyrieType) -> ValkyrieType {
 
 /// 空数组字面量：自身没有元素类型事实，只能由调用形式的参数类型定型。
 pub fn is_empty_array_literal(expr: &HirExpr) -> bool {
-    matches!(&expr.kind, HirExprKind::ArrayLiteral { items } if items.is_empty())
+    matches!(&expr.kind, HirExprKind::ArrayLiteral { items, .. } if items.is_empty())
 }
 
 /// 形式参数是否是空数组字面量可以落入的数组形状。
@@ -299,7 +299,7 @@ pub fn infer_expr_type(expr: &HirExpr, locals: &BTreeMap<String, ValkyrieType>) 
         // typed local environment before considering any call contract.
         HirExprKind::Path(path) if path.parts().len() == 1 => locals.get(path.parts()[0].as_str()).cloned(),
         HirExprKind::Call { resolved, .. } => resolved.as_ref().map(|call| call.return_type.clone()),
-        HirExprKind::ArrayLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } => {
             let item_type = items.first().and_then(|item| infer_expr_type(item, locals))?;
             Some(ValkyrieType::Array(Box::new(item_type)))
         }

@@ -278,6 +278,7 @@ fn lower_term_expression_body(
     Ok(match expression {
         TermExpression::ArrayLiteral { items, .. } => lower_deferred(|| {
             Ok(HirExprKind::ArrayLiteral {
+                construction: None, contextual_type: None,
                 items: items
                     .iter()
                     .map(|item| lower_term_expression_with_context(item, source_id, span_range.clone(), false))

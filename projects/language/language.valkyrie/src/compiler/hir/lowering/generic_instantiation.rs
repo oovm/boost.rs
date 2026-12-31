@@ -83,12 +83,69 @@ pub struct GenericInstantiationState {
     instances: BTreeMap<InstanceRequest, compiler_types::ItemInstanceId>,
     per_declaration: BTreeMap<u32, usize>,
     next_instance: Option<u32>,
+    array_construction: Option<ArrayConstructionRole>,
+}
+
+struct ArrayConstructionRole {
+    declaration: ItemId,
+    symbol: crate::compiler::types::NamePath,
+    element: GenericBinderId,
+    holder: ValkyrieType,
+    representation: ValkyrieType,
+}
+
+impl GenericInstantiationState {
+    pub(super) fn bind_array_construction(
+        &mut self, function: &HirFunction, modules: &[HirModule], selected: &BTreeMap<ItemId, ItemId>,
+    ) -> Result<(), HirError> {
+        let invalid = || super::frontend::ParseError::Invalid {
+            message: format!("invalid array construction role {}: expected one owned mutable holder for T and selected result; generics={:?}, params={:?}, result={:?}, selected={selected:?}",
+                function.name, function.generics, function.params.iter().map(|param| (&param.ty, param.is_mutable, param.variadic)).collect::<Vec<_>>(), function.return_type),
+            span: None,
+        };
+        let [generic] = function.generics.as_slice() else { return Err(invalid().into()) };
+        let [param] = function.params.as_slice() else { return Err(invalid().into()) };
+        let ValkyrieType::Nominal { declaration: representation, arguments, .. } = &function.return_type else { return Err(invalid().into()) };
+        let ValkyrieType::Nominal { declaration: holder, arguments: held, .. } = &param.ty else { return Err(invalid().into()) };
+        let applicable = modules.iter().map(super::array_owner_declaration).collect::<Result<Vec<_>, _>>()?.into_iter()
+            .flatten().any(|owner| selected.get(representation) == Some(&owner));
+        if !applicable || *holder == *representation || !matches!(arguments.as_slice(), [ValkyrieType::Generic(argument)] if argument.binder == generic.binder)
+            || !matches!(held.as_slice(), [ValkyrieType::Generic(argument)] if argument.binder == generic.binder)
+            || !param.is_mutable || param.default.is_some() || param.variadic != crate::compiler::types::hir::HirVariadicKind::None {
+            return Err(invalid().into());
+        }
+        self.array_construction = Some(ArrayConstructionRole {
+            declaration: function.declaration.ok_or_else(invalid)?,
+            symbol: crate::compiler::hir::symbols::stable_hir_function_name_path(&function.declaring_namespace, function),
+            element: generic.binder.ok_or_else(invalid)?,
+            holder: param.ty.clone(),
+            representation: function.return_type.clone(),
+        });
+        Ok(())
+    }
+}
+
+impl ArrayConstructionRole {
+    fn specialize(&self, context: Option<&ValkyrieType>) -> Option<HirResolvedCall> {
+        let ValkyrieType::Array(element) = context? else { return None };
+        if has_unresolved_generic_arguments(element) { return None; }
+        let substitution = BTreeMap::from([(self.element, element.as_ref().clone())]);
+        let specialize = |ty| crate::compiler::hir::overload::substitution::substitute_type_vars(ty, &substitution);
+        Some(HirResolvedCall {
+            declaration: Some(self.declaration), instance: None, symbol: self.symbol.clone(),
+            trait_dispatch: None, sum_owner: None, sum_variant: None,
+            domain: crate::compiler::types::hir::HirCallableDomain::Function,
+            return_type: specialize(&self.representation), parameter_types: vec![specialize(&self.holder)],
+            has_receiver: false, extractor_payload_type: None, associated_binder_solutions: substitution,
+        })
+    }
 }
 
 /// 固定点需要闭合的可调用请求点：已解析调用合同，或具名函数作值的引用。
 enum CallableRequest<'a> {
     /// 已解析调用合同。
     Call(&'a mut HirResolvedCall),
+    ArrayConstruction { ty: Option<&'a ValkyrieType>, binding: &'a mut Option<Box<HirResolvedCall>> },
     /// 具名函数作值引用；只有非泛型声明会被改写生成。
     Reference(&'a mut HirFunctionReference),
     /// lambda 创建点：合成函数继承 owner 泛型，必须按环境类型实参解析到具体实例。
@@ -375,6 +432,7 @@ pub fn instantiate_generic_callables(
             Some((declaration.index(), structure.generics.clone()))
         })
         .collect::<BTreeMap<u32, Vec<GenericType>>>();
+    let array_role = state.array_construction.as_ref();
     let instances = &mut state.instances;
     let per_declaration = &mut state.per_declaration;
     // Evidence views are fixed for this invocation. The outer materialization loop rebuilds them.
@@ -389,6 +447,13 @@ pub fn instantiate_generic_callables(
             visit_module_calls(module, gate, &mut |request| {
                 let call = match request {
                     CallableRequest::Call(call) => call,
+                    CallableRequest::ArrayConstruction { ty, binding } => {
+                        if binding.is_none() {
+                            *binding = array_role.and_then(|role| role.specialize(ty)).map(Box::new);
+                        }
+                        let Some(call) = binding.as_deref_mut() else { return };
+                        call
+                    }
                     // 具名函数作值：非泛型声明按空代入照常铸造实例；
                     // 声明不在闭包表里（如抽象无泛型 intrinsic）保持空，由后端 fail-closed。
                     CallableRequest::Reference(reference) => {
@@ -563,6 +628,10 @@ pub fn instantiate_generic_callables(
             visit_module_calls(module, gate, &mut |request| {
                 let call = match request {
                     CallableRequest::Call(call) => call,
+                    CallableRequest::ArrayConstruction { binding, .. } => {
+                        let Some(call) = binding.as_deref_mut() else { return };
+                        call
+                    }
                     CallableRequest::Reference(reference) => {
                         let Some(index) = reference.declaration.map(|declaration| declaration.index())
                         else {
@@ -1407,7 +1476,16 @@ fn substitute_expr(
             *element_type = instantiate_declared_type(element_type, owner, substitution, equations);
             substitute_expr(length, substitution, owner, equations);
         }
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, contextual_type, construction } => {
+            if let Some(call) = construction { substitute_resolved_call(call, substitution, owner, equations); }
+            if let Some(ty) = contextual_type {
+                **ty = instantiate_declared_type(ty, owner, substitution, equations);
+            }
+            for item in items {
+                substitute_expr(item, substitution, owner, equations);
+            }
+        }
+        HirExprKind::TupleLiteral { items } => {
             for item in items {
                 substitute_expr(item, substitution, owner, equations);
             }
@@ -1628,7 +1706,11 @@ fn visit_expr(expr: &mut HirExpr, visit: &mut impl FnMut(CallableRequest<'_>)) {
         }
         HirExprKind::GenericApply { callee, .. } => visit_expr(callee, visit),
         HirExprKind::ArrayNew { length, .. } => visit_expr(length, visit),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, contextual_type, construction } => {
+            for item in items { visit_expr(item, visit); }
+            visit(CallableRequest::ArrayConstruction { ty: contextual_type.as_deref(), binding: construction });
+        }
+        HirExprKind::TupleLiteral { items } => {
             for item in items {
                 visit_expr(item, visit);
             }

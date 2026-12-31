@@ -29,7 +29,7 @@ impl MirBuilder<'_> {
     pub(super) fn resolve_static_iterable_items(&self, expr: &HirExpr) -> Option<Vec<HirExpr>> {
         let resolved = self.resolve_static_expr(expr)?;
         match resolved.kind {
-            HirExprKind::ArrayLiteral { items } => Some(items),
+            HirExprKind::ArrayLiteral { items, .. } => Some(items),
             HirExprKind::TupleLiteral { items } => Some(items.clone()),
             _ => None,
         }

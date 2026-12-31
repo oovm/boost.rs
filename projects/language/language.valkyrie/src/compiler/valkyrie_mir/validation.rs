@@ -759,8 +759,8 @@ impl ValkyrieMir {
                                 ValkyrieMirArrayInitialization::Fill(value) => vec![*length, *value],
                             }
                         }
-                        ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
-                            let Some(CanonicalTypeKind::Array { element, .. }) = linked.types.get(array_type).map(|row| &row.kind)
+                        ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
+                            let Some(CanonicalTypeKind::Array { element, length }) = linked.types.get(array_type).map(|row| &row.kind)
                             else {
                                 return Err(ValkyrieMirError::OperationResultTypeMismatch { function: *key, instruction: instruction.id });
                             };
@@ -773,6 +773,18 @@ impl ValkyrieMir {
                                 else {
                                     ValkyrieMirError::OperationResultArityMismatch { function: *key, instruction: instruction.id }
                                 });
+                            }
+                            if let Some(constructor) = constructor {
+                                let valid = self.functions.get(constructor).is_some_and(|body| {
+                                    let [(_, holder)] = body.parameters.as_slice() else { return false };
+                                    let Some(CanonicalTypeKind::Nominal { arguments, .. }) = linked.types.get(holder).map(|row| &row.kind) else { return false };
+                                    length.is_none() && holder != &body.return_type && arguments.as_slice() == [*element]
+                                        && linked.closed_host_representations.get(array_type) == Some(&body.return_type)
+                                        && linked.item_instances.get(constructor).is_some_and(|row| row.mutable_parameters.as_slice() == [true])
+                                });
+                                if !valid {
+                                    return Err(ValkyrieMirError::OperationResultTypeMismatch { function: *key, instruction: instruction.id });
+                                }
                             }
                             if elements.iter().any(|value| {
                                 function.value_types.get(value).is_some_and(|actual| !matches_declared_type(linked, *actual, *element))

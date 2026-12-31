@@ -698,7 +698,16 @@ impl<'a> ReachabilityWalker<'a> {
                 self.visit_type(element_type);
                 self.visit_expr(length);
             }
-            HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+            HirExprKind::ArrayLiteral { items, contextual_type, construction } => {
+                if let Some(call) = construction { self.visit_resolved_call(call); }
+                if let Some(ty) = contextual_type {
+                    self.visit_type(ty);
+                }
+                for item in items {
+                    self.visit_expr(item);
+                }
+            }
+            HirExprKind::TupleLiteral { items } => {
                 for item in items {
                     self.visit_expr(item);
                 }

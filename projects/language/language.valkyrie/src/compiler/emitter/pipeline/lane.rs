@@ -434,7 +434,8 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
         for block in function.blocks.values() {
             for instruction in &block.instructions {
                 match &instruction.operation {
-                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => {
+                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. }
+                    | ValkyrieMirOperation::ArrayFromElements { constructor: Some(callee), .. } => {
                         if declared_imports.contains_key(callee) {
                             external_refs.insert(*callee);
                         }

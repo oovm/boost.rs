@@ -564,6 +564,21 @@ fn namespace_parts(namespace: &crate::compiler::types::NamePath) -> Vec<String> 
     namespace.parts().iter().map(|part| part.as_str().to_string()).collect()
 }
 
+/// Bind the inventoried source role to exactly one ordinary private body.
+/// The signature is checked against the chosen representation in the language.
+pub(crate) fn resolve_array_construction_role<'a>(modules: &'a [HirModule], key: &DeclarationKey) -> Result<&'a HirFunction, ParseError> {
+    let matches = modules.iter().flat_map(|module| module.functions.iter().filter(move |function|
+        key == &declaration_key(module, DeclarationKind::Micro, &namespace_parts(&function.declaring_namespace), None,
+            function.name.as_str(), &function.span, None))).collect::<Vec<_>>();
+    let invalid = || ParseError::Invalid { message: format!("array construction role {} requires one private guest body", key.encoded()), span: None };
+    let [function] = matches.as_slice() else { return Err(invalid()) };
+    if function.is_abstract || !function.visibility.is_private()
+        || crate::compiler::types::hir::parse_export_spec_from_annotations(&function.annotations).is_some() {
+        return Err(invalid());
+    }
+    Ok(function)
+}
+
 /// Resolve private adapter entry points to closed guest bodies. This proves
 /// identity and materializability; the adapter must still prove its ABI.
 pub(crate) fn resolve_private_callables(

@@ -326,9 +326,10 @@ fn lower_operation(
                 crate::compiler::mir::ArrayInitialization::Fill(fill) => ValkyrieMirArrayInitialization::Fill(value(fill)?),
             },
         }),
-        MirOperation::ArrayFromElements { array_type, elements } => Ok(ValkyrieMirOperation::ArrayFromElements {
+        MirOperation::ArrayFromElements { array_type, elements, constructor } => Ok(ValkyrieMirOperation::ArrayFromElements {
             array_type: type_id(ids, array_type)?,
             elements: elements.iter().map(value).collect::<Result<_, _>>()?,
+            constructor: *constructor,
         }),
         MirOperation::TupleNew { fields } => Ok(ValkyrieMirOperation::TupleNew {
             element_types: match results.first().and_then(|result| value_types.get(result)) {

@@ -512,6 +512,7 @@ impl<'a> ManagedFrame<'a> {
                     }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
                     | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
+                    Op::ArrayFromElements { constructor: Some(_), .. } => true,
                     _ => literals.contains(&instruction.id),
                 };
                 if can_collect { points.insert(instruction.id); }
@@ -893,8 +894,11 @@ impl FunctionLowerer<'_> {
                 self.push(X64TextInstruction::StoreSlot(local));
                 Ok(())
             }
-            ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+            ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
                 let array_id = *array_type;
+                if let Some(constructor) = constructor {
+                    return self.emit_bound_array_construction(instruction, array_id, elements, *constructor);
+                }
                 if self.ctx.linked().closed_host_representations.contains_key(&array_id) {
                     return Err(format!("no selected array construction binding for {array_id:?}: function={}", self.view.symbol));
                 }
@@ -1864,6 +1868,85 @@ impl FunctionLowerer<'_> {
             Lir::LoadSlot(index), Lir::AddRaxImmediate(1), Lir::LoadSlotToRcx(length),
             Lir::Operator(X86_64OperatorCode::I64CompareEqual), Lir::JumpIfZero(reject),
         ]);
+    }
+
+    /// The guest constructor owns publication and its private representation.
+    fn emit_bound_array_construction(
+        &mut self, instruction: &ValkyrieMirInstruction, array: compiler_types::TypeId,
+        elements: &[MirValueId], constructor: ItemInstanceId,
+    ) -> Result<(), String> {
+        use super::storage_element::Element;
+        use X64TextInstruction as Lir;
+        use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64TagTest, Win64TraceRegion,
+            allocate_traced_object_win64, allocate_typed_storage_win64};
+
+        let runtime = self.managed.as_ref().ok_or("selected array construction input requires its declared tracing domain")?.runtime;
+        let invalid = || format!("invalid selected array constructor {constructor:?} for {array:?}");
+        let body = self.ctx.function(&constructor).ok_or_else(invalid)?;
+        let [(_, holder_type)] = body.parameters.as_slice() else { return Err(invalid()) };
+        let layout = super::plain_storage::fresh_holder_layout(self.ctx, *holder_type).ok_or_else(invalid)?;
+        let layout = self.layouts.layout(layout).ok_or_else(invalid)?;
+        let Some(CanonicalTypeKind::Array { element, length: None }) = self.ctx.linked().types.get(&array).map(|row| &row.kind) else {
+            return Err(invalid());
+        };
+        if super::plain_storage::element(self.ctx, *holder_type) != Some(*element) {
+            return Err(invalid());
+        }
+        let plan = Element::classify(self.ctx, *element, self.text_constructor.map(|(_, layout)| layout))?
+            .ok_or_else(|| format!("array constructor {constructor:?} has no closed storage plan for {element:?}: {}", super::storage_element::describe(self.ctx, *element)))?;
+        let (bytes, alignment) = plan.physical_extent(self.layouts)?;
+        let (references, tags) = self.storage_box_edges(plan)?;
+        let tests = tags.into_iter().map(|expected| [Win64TagTest::U32 { offset: 0, expected }]).collect::<Vec<_>>();
+        let conditional = tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
+        let region = Win64TraceRegion { bytes, references: &references, conditional: &conditional };
+        let heap = self.heap_slot();
+        let holder = self.reserve_temps(14);
+        let count = self.temp_slot(holder, 1)?;
+        let index_slot = self.temp_slot(holder, 2)?;
+        let address = self.temp_slot(holder, 3)?;
+        let width = self.temp_slot(holder, 4)?;
+        let append = self.temp_slot(holder, 5)?;
+        let working = self.temp_slot(holder, 6)?;
+        let scratch = self.temp_slot(holder, 7)?;
+        let ready = self.fresh_label();
+        self.uses_failure_exit = true;
+        // The preceding safepoint publishes the element operands. No operation
+        // that materializes this private owner can collect or run guest code.
+        self.instructions.extend(allocate_traced_object_win64(runtime, heap, layout.size, layout.align, &[], scratch, ready, self.failure_label)?);
+        let length = i64::try_from(elements.len()).map_err(|_| "array literal length exceeds target integer range")?;
+        self.instructions.extend([Lir::StoreSlot(holder), Lir::LoadI64(length), Lir::StoreSlot(count)]);
+        let ready = self.fresh_label();
+        let (allocate, end) = allocate_typed_storage_win64(runtime, heap, holder, alignment, region, count, scratch, ready, self.failure_label)?;
+        self.reserve_temps(usize::from(end - holder));
+        self.instructions.extend(allocate);
+        self.instructions.extend([Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(width), Lir::LoadI64(1), Lir::StoreSlot(append)]);
+        let detach = !self.storage_nested_boxes(plan)?.is_empty();
+        for (index, &value) in elements.iter().enumerate() {
+            let value = self.value_local(value)?;
+            if detach {
+                self.allocate_storage_box(plan, 7)?;
+                self.push(Lir::StoreSlot(working));
+                self.copy_storage_box(value, working, bytes, 7)?;
+                self.detach_storage_members(plan, working, 7)?;
+                self.push(Lir::LoadSlot(working));
+            } else if plan.is_value_box() {
+                self.push(Lir::LoadSlot(value));
+            } else {
+                self.push(Lir::LoadSlotAddress(value));
+            }
+            self.instructions.extend([Lir::StoreSlot(address), Lir::LoadI64(index as i64), Lir::StoreSlot(index_slot)]);
+            let symbol = "nyar_gc_v0_storage_write";
+            self.emit_integer_call_slots(symbol, &[heap, holder, index_slot, address, width, append])?;
+            self.finish_storage_call(runtime, symbol)?;
+        }
+        // The complete holder crosses an ordinary guest call boundary. Its
+        // callee entry roots the parameter before any collecting operation.
+        let name = self.names.get(&constructor).ok_or_else(invalid)?.clone();
+        self.emit_guest_call_slots(&name, vec![(holder, None)])?;
+        self.push(Lir::Call(name.clone()));
+        self.check_managed_call();
+        let return_type = &self.ctx.view(&constructor).ok_or_else(invalid)?.return_type;
+        self.store_call_result(instruction, &name, return_type)
     }
 
     fn emit_typed_storage_operation(

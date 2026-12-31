@@ -307,6 +307,12 @@ pub enum HirExprKind {
     /// 表示按顺序提供的一组数组元素。
     /// 它拥有独立的构造语义，不借用 `[]=` 语法糖来表达。
     ArrayLiteral {
+        /// Array type from an authoritative value slot, even when there are no items.
+        #[cfg_attr(feature = "serde", serde(default))]
+        contextual_type: Option<Box<ValkyrieType>>,
+        /// Closed representation-owned constructor; no language-visible temporary holder.
+        #[cfg_attr(feature = "serde", serde(default))]
+        construction: Option<Box<HirResolvedCall>>,
         /// 数组元素列表。
         items: Vec<HirExpr>,
     },

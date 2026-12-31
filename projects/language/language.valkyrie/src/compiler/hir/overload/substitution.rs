@@ -513,7 +513,7 @@ pub fn specialize_literal_expr_type(
         // 逐项特化（`[104, 101]` 绑定到 `[u8]`）。只有全部元素都能特化到同一元素类型
         // 时才整体改写；任一元素（变量、浮点字面量等）特化不成即保留原推断，
         // 交给统一阶段失败，不得在这里猜元素类型。
-        HirExprKind::ArrayLiteral { items } if !items.is_empty() && matches!(expected, ValkyrieType::Array(_)) => {
+        HirExprKind::ArrayLiteral { items, .. } if !items.is_empty() && matches!(expected, ValkyrieType::Array(_)) => {
             let ValkyrieType::Array(expected_item) = expected
             else {
                 unreachable!()

@@ -161,13 +161,13 @@ fn transform_expr(expr: &mut HirExpr) -> Result<(), HirError> {
             transform_expr(&mut length)?;
             expr.kind = HirExprKind::ArrayNew { element_type, length };
         }
-        HirExprKind::ArrayLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, contextual_type, construction } => {
             let mut lowered = Vec::with_capacity(items.len());
             for mut item in items {
                 transform_expr(&mut item)?;
                 lowered.push(item);
             }
-            expr.kind = HirExprKind::ArrayLiteral { items: lowered };
+            expr.kind = HirExprKind::ArrayLiteral { items: lowered, contextual_type, construction };
         }
         HirExprKind::TupleLiteral { items } => {
             let mut lowered = Vec::with_capacity(items.len());

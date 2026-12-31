@@ -407,9 +407,10 @@ impl MirBuilder<'_> {
                 self.value_types.insert(value, array_type);
                 MirOperand::Value(value)
             }
-            HirExprKind::ArrayLiteral { items } => {
-                // ????????ArrayFromElements???? Array ?? array_type ????
-                let array_type = match expected_type {
+            HirExprKind::ArrayLiteral { items, contextual_type, construction } => {
+                // A surrounding MIR slot may have a refined signature for a callable value.
+                let array_type = match expected_type.filter(|ty| matches!(ty, ValkyrieType::Array(_) | ValkyrieType::FixedArray { .. }))
+                    .or(contextual_type.as_deref()) {
                     Some(ValkyrieType::FixedArray { element, length }) => {
                         ValkyrieType::FixedArray { element: element.clone(), length: *length }
                     }
@@ -425,7 +426,20 @@ impl MirBuilder<'_> {
                 };
                 let elements = items.iter().map(|item| self.lower_expr_to_operand_with_hint(item, element_hint)).collect::<Vec<_>>();
                 let array_value = self.next_value(MirValueOrigin::Temporary);
-                self.push_instruction(MirOperation::ArrayFromElements { array_type: array_type.clone(), elements }, vec![array_value]);
+                let constructor = if let Some(call) = construction {
+                    let Some(instance) = call.instance else {
+                        self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnresolvedCallableIdentity { symbol: call.symbol.to_string() });
+                        return MirOperand::Constant(MirConstant::Unit);
+                    };
+                    if contextual_type.as_deref() != Some(&array_type) {
+                        self.diagnostics.push(crate::compiler::mir::ssa::MirDiagnostic::UnresolvedValueType {
+                            context: format!("array construction context differs from its frozen type: {array_type:?}"),
+                        });
+                        return MirOperand::Constant(MirConstant::Unit);
+                    }
+                    Some(instance)
+                } else { None };
+                self.push_instruction(MirOperation::ArrayFromElements { array_type: array_type.clone(), elements, constructor }, vec![array_value]);
                 self.value_types.insert(array_value, array_type);
                 MirOperand::Value(array_value)
             }

@@ -184,7 +184,7 @@ fn settle_expr(
             }
         }
         HirExprKind::FieldInit { value, .. } => settle_expr(value, pass, locals, expected, return_type)?,
-        HirExprKind::ArrayLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } => {
             let element = expected.as_ref().and_then(element_type_of);
             for item in items.iter_mut() {
                 settle_expr(item, pass, locals, element.clone(), return_type.clone())?;

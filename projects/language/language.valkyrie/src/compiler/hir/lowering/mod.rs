@@ -577,6 +577,10 @@ impl ValkyrieCompiler {
         // 两个集合只增不减，按同一固定点迭代至稳定。
         let mut rounds = 0usize;
         let mut instantiation_state = generic_instantiation::GenericInstantiationState::default();
+        if let Some(key) = &closure.array_construction {
+            let function = crate::compiler::emitter::pipeline::resolve_array_construction_role(&hir_groups, key)?;
+            instantiation_state.bind_array_construction(function, &hir_groups, &selected_host_types)?;
+        }
         loop {
             let declarations_before = gate.reachable_declarations().len();
             let instances_before = gate.reachable_instances().len();

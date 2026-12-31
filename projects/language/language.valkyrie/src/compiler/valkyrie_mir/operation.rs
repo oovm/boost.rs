@@ -171,6 +171,8 @@ pub enum ValkyrieMirOperation {
         array_type: TypeId,
         /// 按求值顺序排列的元素 SSA 值。
         elements: Vec<MirValueId>,
+        /// Selected representation's closed construction body, when supplied.
+        constructor: Option<ItemInstanceId>,
     },
     /// 向完整类型的数组写入。
     ArraySet {

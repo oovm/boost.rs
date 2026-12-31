@@ -234,7 +234,7 @@ fn hoist_expr(expr: &mut HirExpr, context: &mut HoistContext, locals: &BTreeMap<
         }
         HirExprKind::FieldInit { value, .. } => hoist_expr(value, context, locals),
         HirExprKind::ArrayNew { length, .. } => hoist_expr(length, context, locals),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } => {
             for item in items {
                 hoist_expr(item, context, locals);
             }
@@ -817,7 +817,7 @@ fn bind_expr(
             bind_expr(object, snapshot, updates, substitution, shadowed);
             bind_expr(value, snapshot, updates, substitution, shadowed);
         }
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             for item in items {
                 bind_expr(item, snapshot, updates, substitution, shadowed);
             }
@@ -990,7 +990,7 @@ fn collect_expr(expr: &HirExpr, analyzer: &mut CaptureAnalyzer, shadowed: &BTree
             collect_expr(object, analyzer, shadowed);
             collect_expr(value, analyzer, shadowed);
         }
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             for item in items {
                 collect_expr(item, analyzer, shadowed);
             }

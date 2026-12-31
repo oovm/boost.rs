@@ -477,7 +477,9 @@ impl ClrMethodEmitter<'_> {
             ValkyrieMirOperation::SumVariantIs { nominal, variant, object } => {
                 self.emit_sum_variant_is(instruction, *nominal, *variant, object)?;
             }
-            ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+            ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
+                if constructor.is_some() { return Err("CLR has no selected array constructor input ABI".into()); }
+
                 let array_type = self.ctx.lower_type(*array_type).map_err(|reason| {
                     format!("CLR 最小 lowering：ArrayFromElements 数组类型缺少语义合同: {reason}: function={}", self.view.symbol)
                 })?;

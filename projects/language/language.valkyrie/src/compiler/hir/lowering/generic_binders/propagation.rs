@@ -179,7 +179,7 @@ pub fn propagate_generic_binders_in_expr(expr: &mut HirExpr, generics: &[Generic
             }
         }
         HirExprKind::ArrayNew { length, .. } => propagate_generic_binders_in_expr(length, generics),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } => {
             for item in items {
                 propagate_generic_binders_in_expr(item, generics);
             }

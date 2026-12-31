@@ -340,7 +340,7 @@ pub fn collect_expr_variable_names(expr: &HirExpr, names: &mut BTreeSet<String>)
             }
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => {
             for arg in args {
@@ -483,7 +483,7 @@ pub fn expr_contains_fallthrough(expr: &HirExpr) -> bool {
             expr_contains_fallthrough(callee) || args.iter().any(|arg| expr_contains_fallthrough(&arg.value))
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => args.iter().any(expr_contains_fallthrough),
         HirExprKind::ArrayNew { length, .. }

@@ -26,8 +26,11 @@ pub struct IndexedFile {
     /// 文件级语句（`using`、顶层 `let`/表达式）的自由名引用。
     pub module_references: BTreeSet<ScopedReference>,
     pub(super) utf8_roles: Vec<(DeclarationKey, Option<ReferencePath>)>,
+    pub(super) array_construction_roles: Vec<(DeclarationKey, Option<ReferencePath>)>,
     pub(super) potential_text_literals: BTreeSet<DeclarationKey>,
     pub(super) module_has_potential_text_literal: bool,
+    pub(super) potential_array_literals: BTreeSet<DeclarationKey>,
+    pub(super) module_has_potential_array_literal: bool,
     /// 文件级语句的成员选择条件；与声明级选择条件一样只参与成员提升。
     pub module_selectors: BTreeSet<MemberSelector>,
     /// 首参为 `self` 的自由 `micro` 声明身份：方法位置调用的候选来源。
@@ -61,6 +64,9 @@ pub fn index_parsed_root(dependency_key: &str, path: &str, source: &str, root: &
         module_selectors: builder.module_selectors,
         extension_functions: builder.extension_functions,
         utf8_roles: builder.utf8_roles,
+        array_construction_roles: builder.array_construction_roles,
+        potential_array_literals: builder.potential_array_literals,
+        module_has_potential_array_literal: builder.module_has_potential_array_literal,
         potential_text_literals: builder.potential_text_literals,
         module_has_potential_text_literal: builder.module_has_potential_text_literal,
     }
@@ -79,8 +85,11 @@ pub struct FileBuilder {
     import_paths: BTreeSet<String>,
     pub extension_functions: BTreeSet<DeclarationKey>,
     pub(super) utf8_roles: Vec<(DeclarationKey, Option<ReferencePath>)>,
+    pub(super) array_construction_roles: Vec<(DeclarationKey, Option<ReferencePath>)>,
     potential_text_literals: BTreeSet<DeclarationKey>,
     module_has_potential_text_literal: bool,
+    potential_array_literals: BTreeSet<DeclarationKey>,
+    module_has_potential_array_literal: bool,
 }
 
 impl FileBuilder {
@@ -109,6 +118,9 @@ impl FileBuilder {
         };
         if references.has_potential_text_literal {
             self.potential_text_literals.insert(key.clone());
+        }
+        if references.has_potential_array_literal {
+            self.potential_array_literals.insert(key.clone());
         }
         self.declarations.push(DeclarationIndexEntry {
             key: key.clone(),
@@ -146,6 +158,9 @@ impl FileBuilder {
         if references.has_potential_text_literal {
             self.potential_text_literals.insert(key.clone());
         }
+        if references.has_potential_array_literal {
+            self.potential_array_literals.insert(key.clone());
+        }
         self.declarations.push(DeclarationIndexEntry {
             key: key.clone(),
             link,
@@ -177,6 +192,7 @@ impl FileBuilder {
             self.module_references.insert((namespace.to_vec(), path));
         }
         self.module_has_potential_text_literal |= references.has_potential_text_literal;
+        self.module_has_potential_array_literal |= references.has_potential_array_literal;
         self.module_selectors.extend(references.selectors);
         self.import_paths.extend(references.imports);
     }
@@ -195,6 +211,7 @@ pub struct References {
     pub selectors: BTreeSet<MemberSelector>,
     pub imports: BTreeSet<String>,
     pub(super) has_potential_text_literal: bool,
+    pub(super) has_potential_array_literal: bool,
 }
 
 pub fn name_path_segments(path: &ast::NamePath) -> Vec<String> {

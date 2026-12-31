@@ -124,6 +124,9 @@ pub(crate) fn link_bound_program(
                             }
                         }
                         MirOperation::LoadFunctionRef { instance, .. } => bind(instance)?,
+                        MirOperation::ArrayFromElements { constructor: Some(instance), .. } => {
+                            pending.push((*instance, Some(function.display_symbol.as_str())));
+                        }
                         _ => {}
                     }
                 }

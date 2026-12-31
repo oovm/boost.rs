@@ -14,7 +14,7 @@ fn hir_expr_contains_raise(expr: &HirExpr) -> bool {
         HirExprKind::Construct { args, .. } => args.iter().any(hir_expr_contains_raise),
         HirExprKind::FieldInit { value, .. } => hir_expr_contains_raise(value),
         HirExprKind::ArrayNew { length, .. } => hir_expr_contains_raise(length),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(hir_expr_contains_raise)
         }
         HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_contains_raise(object),
@@ -84,7 +84,7 @@ fn hir_expr_contains_return(expr: &HirExpr) -> bool {
         HirExprKind::Construct { args, .. } => args.iter().any(hir_expr_contains_return),
         HirExprKind::FieldInit { value, .. } => hir_expr_contains_return(value),
         HirExprKind::ArrayNew { length, .. } => hir_expr_contains_return(length),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(hir_expr_contains_return)
         }
         HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_contains_return(object),
@@ -174,7 +174,7 @@ fn hir_expr_calls_callable(expr: &HirExpr, key: CallableKey) -> bool {
         HirExprKind::Construct { args, .. } => args.iter().any(|expr| hir_expr_calls_callable(expr, key)),
         HirExprKind::FieldInit { value, .. } => hir_expr_calls_callable(value, key),
         HirExprKind::ArrayNew { length, .. } => hir_expr_calls_callable(length, key),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             items.iter().any(|expr| hir_expr_calls_callable(expr, key))
         }
         HirExprKind::FieldAccess { object, .. } | HirExprKind::RawDeref { pointer: object, .. } => hir_expr_calls_callable(object, key),

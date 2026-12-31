@@ -62,6 +62,9 @@ pub struct SemanticClosure {
     pub unindexed_source_files: BTreeMap<String, String>,
     /// Private constructor selected by the Win64 Node delivery.
     pub(crate) win64_node_utf8_input: Option<DeclarationKey>,
+    /// Declared source role retained as a demand upper bound. A closed use
+    /// still needs to bind the selected representation and callable signature.
+    pub(crate) array_construction: Option<DeclarationKey>,
     /// 闭包稳定摘要。
     pub digest: String,
 }
@@ -113,6 +116,8 @@ pub enum SemanticClosureError {
     PrivateCallableNotFound(DeclarationKey),
     /// The active representation has invalid or competing source construction bindings.
     Win64NodeUtf8Input(String),
+    /// A representation owner declared competing or malformed source roles.
+    ArrayConstruction(String),
     /// 同一 provider 符号命中多个声明身份：不得择一继续。
     HostProviderAmbiguous {
         /// 绑定中的 provider 稳定符号。
@@ -185,6 +190,7 @@ impl std::fmt::Display for SemanticClosureError {
             Self::PrivateCallableNotFound(key) => {
                 write!(formatter, "private callable `{}` is absent from the source inventory", key.encoded())
             }
+            Self::ArrayConstruction(reason) => write!(formatter, "array construction: {reason}"),
             Self::Win64NodeUtf8Input(reason) => write!(formatter, "Win64 Node UTF-8 input: {reason}"),
             Self::HostProviderAmbiguous { symbol, declarations } => {
                 write!(formatter, "host provider `{symbol}` 在语义源码闭包中命中多个声明身份: {declarations:?}")

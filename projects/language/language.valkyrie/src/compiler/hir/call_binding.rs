@@ -156,7 +156,7 @@ fn next_positional_slot(params: &[HirParam], bound: &[Option<Cow<'_, HirExpr>>],
 }
 
 fn array_literal_expr(items: Vec<HirExpr>, span: SourceSpan) -> HirExpr {
-    HirExpr { kind: HirExprKind::ArrayLiteral { items }, span }
+    HirExpr { kind: HirExprKind::ArrayLiteral { items, construction: None, contextual_type: None }, span }
 }
 
 fn map_literal_expr(entries: Vec<(Identifier, HirExpr)>, span: SourceSpan) -> HirExpr {

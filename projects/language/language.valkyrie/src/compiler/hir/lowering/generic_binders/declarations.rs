@@ -400,7 +400,7 @@ pub fn bind_declared_nominal_types(module: &mut HirModule) -> Result<(), HirErro
                 bind_type(element_type, namespace, structs, enums, flags)?;
                 bind_expr(length, namespace, structs, enums, flags, self_owner)?;
             }
-            HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } => {
+            HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } => {
                 for item in items {
                     bind_expr(item, namespace, structs, enums, flags, self_owner)?;
                 }

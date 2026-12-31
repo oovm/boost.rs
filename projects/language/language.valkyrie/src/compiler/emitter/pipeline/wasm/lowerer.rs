@@ -307,7 +307,9 @@ fn lower_operation(ctx: &LaneContext, function: &ValkyrieMirFunction, instructio
                 ValkyrieMirArrayInitialization::Fill(fill) => WasmArrayInit::Fill(value(*fill)),
             },
         },
-        ValkyrieMirOperation::ArrayFromElements { array_type, elements } => {
+        ValkyrieMirOperation::ArrayFromElements { array_type, elements, constructor } => {
+                if constructor.is_some() { return Err("Wasm has no selected array constructor input ABI".into()); }
+
             // 只有 FixedArray 才有聚合布局；动态数组没有对象 body 布局，
             // 不得用 dummy 身份污染私有输入。
             let layout_id = match ctx.linked().types.get(array_type).map(|row| &row.kind) {

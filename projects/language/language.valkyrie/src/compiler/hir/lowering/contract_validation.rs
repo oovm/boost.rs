@@ -383,7 +383,7 @@ fn collect_expr_call_contracts(
         | HirExprKind::Resume(value) => collect_expr_call_contracts(module, value, function, source, errors, require_closed_instance),
         HirExprKind::Cast { expr, .. } => collect_expr_call_contracts(module, expr, function, source, errors, require_closed_instance),
         HirExprKind::ArrayNew { length, .. } => collect_expr_call_contracts(module, length, function, source, errors, require_closed_instance),
-        HirExprKind::ArrayLiteral { items } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
+        HirExprKind::ArrayLiteral { items, .. } | HirExprKind::TupleLiteral { items } | HirExprKind::CollectionInit { items, .. } => {
             for item in items {
                 collect_expr_call_contracts(module, item, function, source, errors, require_closed_instance);
             }

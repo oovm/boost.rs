@@ -257,7 +257,7 @@ pub fn validate_hir_expr(expr: &HirExpr, state: &mut HirValidationState, value_c
             }
         }
         HirExprKind::Construct { args, .. }
-        | HirExprKind::ArrayLiteral { items: args }
+        | HirExprKind::ArrayLiteral { items: args, .. }
         | HirExprKind::TupleLiteral { items: args }
         | HirExprKind::CollectionInit { items: args, .. } => {
             for arg in args {
@@ -666,7 +666,7 @@ pub fn infer_static_expr_type(expr: &HirExpr, state: &HirValidationState) -> Opt
         HirExprKind::TryScope { is_optional, is_forced, result_type, body } => {
             infer_try_scope_type(*is_optional, *is_forced, result_type.as_ref(), body, state)
         }
-        HirExprKind::ArrayLiteral { items } => {
+        HirExprKind::ArrayLiteral { items, .. } => {
             let element = match items.first() {
                 Some(first) => infer_static_expr_type(first, state)?,
                 None => ValkyrieType::AutoType,

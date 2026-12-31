@@ -147,7 +147,12 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             collect_micro(micro, &mut references);
             let entry_point = entry_point_annotation(&micro.annotations);
             let key = builder.register(namespace, DeclarationKind::Micro, &micro.name.name, None, None, entry_point, references);
-            for attribute in micro.annotations.iter().filter(|attribute| attribute.name.name == "win64_node_utf8_input") {
+            for attribute in &micro.annotations {
+                let roles = match attribute.name.name.as_str() {
+                    "win64_node_utf8_input" => &mut builder.utf8_roles,
+                    "array_from_elements" => &mut builder.array_construction_roles,
+                    _ => continue,
+                };
                 let owner = match attribute.args.as_slice() {
                     [argument] if argument.key.is_none() => match &argument.value {
                         ast::TermExpression::NamePath(path) if path.parts.len() > 1 => Some(name_path_segments(path)),
@@ -155,7 +160,7 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
                     },
                     _ => None,
                 };
-                builder.utf8_roles.push((key.clone(), owner));
+                roles.push((key.clone(), owner));
             }
             if micro.params.first().is_some_and(|param| param.name.name == "self") {
                 builder.register_extension_function(key);
@@ -435,6 +440,7 @@ fn collect_statement(statement: &ast::Statement, references: &mut References) {
 fn collect_term(term: &ast::TermExpression, references: &mut References) {
     match term {
         ast::TermExpression::ArrayLiteral { items, .. } => {
+            references.has_potential_array_literal = true;
             for item in items {
                 collect_term(item, references);
             }
