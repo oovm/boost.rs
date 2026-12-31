@@ -37,6 +37,17 @@ pub enum HirError {
         /// 诊断主定位 span。
         span: DiagnosticSpan,
     },
+    /// A synthetic aggregate constructor cannot initialize an inaccessible field.
+    PrivateConstructorField {
+        /// Selected aggregate constructor.
+        constructor: String,
+        /// Private field initialized by the constructor.
+        field: String,
+        /// Source containing the construction.
+        source: DiagnosticSource,
+        /// Span of the construction.
+        span: DiagnosticSpan,
+    },
     /// 名义类型短名在作用域内歧义，无法冻结 declaration identity。
     NominalAmbiguous {
         /// 歧义名义类型名。

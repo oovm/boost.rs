@@ -35,6 +35,9 @@ impl std::fmt::Display for HirError {
             Self::UnresolvedConstructor { name, context, source, span } => {
                 write!(f, "unresolved constructor `{name}` in {context} at {}:{}..{}", source.id, span.start, span.end)
             }
+            Self::PrivateConstructorField { constructor, field, source, span } => {
+                write!(f, "constructor `{constructor}` cannot initialize private field `{field}` at {}:{}..{}", source.id, span.start, span.end)
+            }
             Self::NominalAmbiguous { name, candidate_count, .. } => {
                 write!(f, "nominal `{name}` is ambiguous ({candidate_count} candidates)")
             }

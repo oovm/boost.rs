@@ -42,6 +42,9 @@ fn hir_diagnostic_parts(error: &HirError) -> HirDiagnosticParts {
             HirError::UnresolvedConstructor { name, context, .. } => {
                 row = row.with_arg("name", DiagnosticArg::Aggregate(name.clone())).with_arg("context", DiagnosticArg::String(context.clone()));
             }
+            HirError::PrivateConstructorField { constructor, field, .. } => {
+                row = row.with_arg("constructor", DiagnosticArg::Aggregate(constructor.clone())).with_arg("field", DiagnosticArg::String(field.clone()));
+            }
             HirError::NominalAmbiguous { name, candidate_count, .. } => {
                 row = row
                     .with_arg("name", DiagnosticArg::TypeName(name.clone()))
@@ -671,6 +674,7 @@ pub(super) fn other_source(error: &HirError) -> DiagnosticSource {
     match error {
         HirError::UnresolvedCall { source, .. } => source.clone(),
         HirError::UnresolvedConstructor { source, .. } => source.clone(),
+        HirError::PrivateConstructorField { source, .. } => source.clone(),
         HirError::NominalAmbiguous { source, .. } => source.clone(),
         HirError::SumUniteAmbiguous { source, .. } => source.clone(),
         HirError::ArrayOwnerAmbiguous { source, .. } => source.clone(),
@@ -759,6 +763,7 @@ pub(super) fn other_span(error: &HirError) -> DiagnosticSpan {
     match error {
         HirError::UnresolvedCall { span, .. } => span.clone(),
         HirError::UnresolvedConstructor { span, .. } => span.clone(),
+        HirError::PrivateConstructorField { span, .. } => span.clone(),
         HirError::NominalAmbiguous { span, .. } => span.clone(),
         HirError::SumUniteAmbiguous { span, .. } => span.clone(),
         HirError::ArrayOwnerAmbiguous { span, .. } => span.clone(),

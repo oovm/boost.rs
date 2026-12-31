@@ -170,6 +170,11 @@ pub enum HirCallResolutionFailureKind {
     ComputedCallee,
     /// 候选已绑定，但 `where` 证据拒绝具体代入，实例未闭合（合同校验期补记）。
     InstanceNotClosed,
+    /// The selected synthetic constructor would initialize a private field outside its owner.
+    PrivateConstructorField {
+        /// Field that prevents direct construction.
+        field: String,
+    },
     /// for-in 源缺少迭代协议 trait 证据：既不是 `IntoIterator`，也不是 `Iterator`。
     ///
     /// for-in 的义务由 trait 声明身份结算；同名成员方法不构成证据。
@@ -212,6 +217,7 @@ impl HirCallResolutionFailureKind {
             Self::ExplicitGenericArgumentsMismatch { .. } => "explicit-generic-arguments-mismatch",
             Self::ComputedCallee => "computed-callee",
             Self::InstanceNotClosed => "instance-not-closed",
+            Self::PrivateConstructorField { .. } => "private-constructor-field",
             Self::ForInProtocolUnsatisfied { .. } => "for-in-protocol-unsatisfied",
             Self::AmbiguousExplicitImpls { .. } => "ambiguous-explicit-impls",
             Self::AmbiguousFreeFunctionCandidates { .. } => "ambiguous-free-function-candidates",
@@ -253,6 +259,7 @@ impl HirCallResolutionFailureKind {
             Self::InstanceNotClosed => {
                 "candidate is bound, but `where` evidence rejected the concrete substitution, so the instance never closed".to_string()
             }
+            Self::PrivateConstructorField { field } => format!("cannot initialize private field `{field}` outside its declaring type"),
             Self::ForInProtocolUnsatisfied { source } => {
                 format!("for-in source `{source}` lacks trait evidence: it does not implement `std.iterator::IntoIterator`")
             }

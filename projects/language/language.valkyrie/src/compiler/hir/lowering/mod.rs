@@ -572,7 +572,7 @@ impl ValkyrieCompiler {
             hir_groups.push(hir_module);
         }
         for hir in &mut hir_groups {
-            resolve_hir_calls(hir);
+            resolve_hir_calls(hir)?;
             // 与单模块入口同一 HIR 唯一定型门：形参合同冻结后、单态化之前结算引号捕获。
             settle_quote_literal_captures(hir)?;
         }

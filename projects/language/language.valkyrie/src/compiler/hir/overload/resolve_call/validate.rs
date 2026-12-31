@@ -44,6 +44,45 @@ use super::{
     resolve::bind_pattern_type,
 };
 
+/// Private field construction is a binding error, before specialization can materialize the call.
+pub(super) fn reject_private_constructor_fields(module: &HirModule) -> Result<(), crate::compiler::hir::lowering::HirError> {
+    use crate::compiler::{
+        diagnostics::pending::{CompileDiagnostic, push_compile_diagnostic},
+        hir::lowering::HirError,
+        types::hir::HirCallResolutionFailureKind,
+    };
+    use compiler_types::{DiagnosticRow, DiagnosticSource, DiagnosticSpan};
+    fn collect(module: &HirModule, first: &mut Option<HirError>) {
+        for failure in &module.call_resolution_failures {
+            let HirCallResolutionFailureKind::PrivateConstructorField { field } = &failure.reason
+            else {
+                continue;
+            };
+            let source = module
+                .diagnostic_sources
+                .get(&failure.span.source.version_id)
+                .map(|id| DiagnosticSource { id: id.clone(), revision: None })
+                .unwrap_or_else(|| extractor_diagnostic_source(module));
+            let span = DiagnosticSpan { start: failure.span.get_start() as usize, end: failure.span.get_end() as usize };
+            let error = HirError::PrivateConstructorField {
+                constructor: failure.callee.clone(),
+                field: field.clone(),
+                source: source.clone(),
+                span: span.clone(),
+            };
+            let row = DiagnosticRow::project(&error, source, span);
+            push_compile_diagnostic(CompileDiagnostic::new(row, failure.reason.describe()));
+            first.get_or_insert(error);
+        }
+        for submodule in &module.submodules {
+            collect(submodule, first);
+        }
+    }
+    let mut first = None;
+    collect(module, &mut first);
+    first.map_or(Ok(()), Err)
+}
+
 /// 校验模块内 pattern extractor 合同（在 `resolve_hir_calls` 之后调用）。
 ///
 /// 同一编译单元内全部 extractor 失败在此收集并记入诊断暂存汇（多诊断报告）；

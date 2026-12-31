@@ -52,6 +52,7 @@ impl HirError {
         match self {
             Self::UnresolvedCall { .. } => "valkyrie.hir.unresolved_call",
             Self::UnresolvedConstructor { .. } => "valkyrie.hir.unresolved_constructor",
+            Self::PrivateConstructorField { .. } => "valkyrie.hir.private_constructor_field",
             Self::NominalAmbiguous { .. } => "valkyrie.hir.nominal_ambiguous",
             Self::SumUniteAmbiguous { .. } => "valkyrie.hir.sum_unite_ambiguous",
             Self::ArrayOwnerAmbiguous { .. } => "valkyrie.hir.array_owner_ambiguous",

@@ -131,6 +131,8 @@ pub struct TypeRelationContext {
     group_scope_namespaces: Arc<BTreeSet<Vec<Identifier>>>,
     /// 当前正在解析的函数所属 impl 的目标类型；`let` 声明里写 `Self` 时按此代入。
     impl_owner: Option<ValkyrieType>,
+    private_field_owner: Option<compiler_types::ItemId>,
+    dependency_key: Arc<str>,
     /// 当前正在解析的函数所属 trait 声明身份；默认体里的 `self` 只能是本 trait 的
     /// 方法槽，不许回退到全局同名候选池。
     trait_self_scope: Option<compiler_types::ItemId>,
@@ -161,6 +163,8 @@ impl TypeRelationContext {
             imported_symbols: Arc::new(imported_symbols),
             group_scope_namespaces: Arc::new(group_scope_namespaces),
             impl_owner: None,
+            private_field_owner: None,
+            dependency_key: Arc::from(module.dependency_key.as_str()),
             trait_self_scope: None,
         }
     }
@@ -173,6 +177,26 @@ impl TypeRelationContext {
     /// 当前 impl 的目标类型。
     pub fn impl_owner(&self) -> Option<&ValkyrieType> {
         self.impl_owner.as_ref()
+    }
+
+    /// A member of an aggregate may name its private fields in construction.
+    /// Extension methods from another dependency cannot acquire that grant.
+    pub(crate) fn with_private_field_owner(&self, declaration: Option<compiler_types::ItemId>) -> Self {
+        let private_field_owner = declaration.filter(|declaration| {
+            self.structs_by_declaration.get(declaration).is_some_and(|item| {
+                item.source_declaration.as_ref().map_or(self.dependency_key.is_empty(), |source| source.dependency_key == *self.dependency_key)
+            })
+        });
+        Self { private_field_owner, ..self.clone() }
+    }
+
+    /// Resolve private constructor access from the selected declaration, not its spelling.
+    pub(crate) fn inaccessible_constructor_field(&self, declaration: compiler_types::ItemId) -> Option<&crate::compiler::types::hir::HirField> {
+        if self.private_field_owner == Some(declaration) {
+            return None;
+        }
+        let item = self.structs_by_declaration.get(&declaration)?;
+        item.fields.iter().find(|field| field.visibility.access == crate::compiler::types::hir::AccessLevel::Private)
     }
 
     /// 记录当前 trait 声明作用域；默认体里的 `self` 绑定与成员查找据此收敛到本 trait。

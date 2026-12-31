@@ -80,13 +80,14 @@ impl<'a> ExprContext<'a> {
 }
 
 /// 对模块内全部 HIR 调用执行重载解析与绑定。
-pub fn resolve_hir_calls(module: &mut HirModule) {
+pub fn resolve_hir_calls(module: &mut HirModule) -> Result<(), crate::compiler::hir::lowering::HirError> {
     let candidates = OverloadCandidateIndex::new(crate::compiler::hir::overload::candidates::collect_module_candidates(module));
     let type_relations = TypeRelationContext::from_module(module);
     let struct_fields = collect_aggregate_field_map(module);
     let singleton_names = module.singletons.iter().map(|singleton| singleton.name.clone()).collect::<std::collections::BTreeSet<_>>();
 
     resolve_submodule_calls(module, &candidates, &type_relations, &struct_fields, &singleton_names);
+    super::validate::reject_private_constructor_fields(module)
 }
 
 /// 成员体的调用点身份必须与候选符号同源。
@@ -119,8 +120,9 @@ fn resolve_submodule_calls(
             let owner_type = struct_apply_type(item, array_owner);
             let scoped = member_relations(type_relations, &item.namespace);
             let relations = scoped.as_ref().unwrap_or(type_relations);
+            let relations = relations.with_private_field_owner(item.constructor_declaration);
             for method in &mut item.methods {
-                resolve_function_calls(method, candidates, relations, struct_fields, singleton_names, Some(&owner_type));
+                resolve_function_calls(method, candidates, &relations, struct_fields, singleton_names, Some(&owner_type));
             }
         }
         for item in &mut module.singletons {
@@ -155,8 +157,9 @@ fn resolve_submodule_calls(
             let scoped =
                 (!item.declaring_namespace.parts().is_empty()).then(|| type_relations.with_enclosing_module(&item.declaring_namespace));
             let relations = scoped.as_ref().unwrap_or(type_relations);
+            let relations = relations.with_private_field_owner(item.target.nominal_declaration());
             for method in &mut item.methods {
-                resolve_function_calls(method, candidates, relations, struct_fields, singleton_names, Some(&item.target));
+                resolve_function_calls(method, candidates, &relations, struct_fields, singleton_names, Some(&item.target));
             }
         }
         for submodule in &mut module.submodules {
@@ -568,6 +571,7 @@ fn resolve_expr_calls_at(
                 selector.as_ref(),
                 &expr_span,
             );
+            reject_inaccessible_constructor(resolved, type_relations, &expr_span);
             // 解析期已按本调用点冻结了结构化失败（例如同具体度歧义）时保留该原因，
             // 不用宽泛的「无一候选」覆盖。
             if resolved.is_none() && !failure_recorded_at(&expr_span) {
@@ -762,6 +766,7 @@ fn resolve_expr_calls_at(
                     context.ty,
                 );
             }
+            reject_inaccessible_constructor(resolved, type_relations, &expr_span);
             // 解析成功后把字段身份写回 `FieldInit`：字段身份是解析期已算出的
             // 声明事实，必须随节点保存；下游不得再按字段名回查。
             if let Some(call) = resolved.as_ref() {
@@ -890,6 +895,27 @@ fn resolve_expr_calls_at(
     if let Some(kind) = folded_prefix_negate {
         expr.kind = kind;
     }
+}
+
+fn reject_inaccessible_constructor(
+    resolved: &mut Option<HirResolvedCall>,
+    type_relations: &TypeRelationContext,
+    span: &crate::compiler::types::SourceSpan,
+) {
+    let Some(call) = resolved.as_ref().filter(|call| call.domain == crate::compiler::types::hir::HirCallableDomain::Constructor)
+    else {
+        return;
+    };
+    let Some(field) = call.declaration.and_then(|id| type_relations.inaccessible_constructor_field(id))
+    else {
+        return;
+    };
+    replace_failure_at(span, HirCallResolutionFailure {
+        span: span.clone(),
+        callee: call.symbol.to_string(),
+        reason: HirCallResolutionFailureKind::PrivateConstructorField { field: field.name.to_string() },
+    });
+    *resolved = None;
 }
 
 /// 前缀 `-` 绑定完成后的常量求值。
