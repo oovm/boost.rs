@@ -11,14 +11,13 @@ use crate::compiler::{
     emitter::backend_contract::interop::function_host_provider_target,
     hir::{control_flow_validation::compatibility::display_type, overload::has_unresolved_generic_arguments},
     mir::validation::normalize_host_provider_type,
-    mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation},
+    mir::{MirExternalCallContract, MirModule},
     semantic::{closure::{DeclarationKey, DeclarationKind}, operator_members::MemberSelector},
     syntax::surface::ParseError,
     types::hir::{HirFunction, HirModule, ValkyrieType},
 };
 
 use super::context::{CompilerGatedOutHostProvider, CompilerHostProviderBinding};
-use super::link::register_linked_callable_symbol;
 
 /// Resolve already selected type bindings to the same declaration identities used by MIR.
 pub(crate) fn resolve_host_type_bindings(
@@ -200,12 +199,6 @@ pub struct UnpairedHostContract {
     pub provider_signatures: Vec<(Vec<ValkyrieType>, ValkyrieType)>,
     /// At least one matching type signature demands more write access than the contract grants.
     pub requires_extra_write_access: bool,
-}
-
-struct PlannedBinding {
-    contract_instances: BTreeSet<ItemInstanceId>,
-    pairs: BTreeMap<ItemInstanceId, ItemInstanceId>,
-    provider_functions: Vec<(ItemInstanceId, MirFunction)>,
 }
 
 /// 把 Resolver 提交的声明身份映射为 Compiler 冻结的 callable 实例。
@@ -642,95 +635,10 @@ fn declared_owner_name(module: &HirModule, declaration: compiler_types::ItemId) 
     None
 }
 
-/// 将 Resolver 选定的 host provider 绑定应用到已链接的 Semantic MIR，
-/// 并在编译边界执行「已解析 callee」的 fail-closed 门禁。
-///
-/// `gated_out` 是 Resolver 记录的「provider 存在但被 feature gate 排除」诊断事实；
-/// 门禁失败时据此指出缺的是哪个 feature，而不是凭空缺实现。
-///
-/// 返回实际生效的合同→provider 调用改写表；二次链接用它把依赖原件规范化到
-/// 与消费模块副本相同的绑定后状态，才能逐字段核对同一冻结身份。
-#[doc(hidden)]
-pub fn apply_host_provider_bindings(
-    module: &mut MirModule,
-    dependency_mirs: &[MirModule],
-    bindings: &[ResolvedHostProviderBinding],
-    gated_out: &[CompilerGatedOutHostProvider],
-) -> Result<BTreeMap<ItemInstanceId, ItemInstanceId>, ParseError> {
-    let (remaps, retired_contracts) =
-        if bindings.is_empty() { (BTreeMap::new(), BTreeSet::new()) } else { remap_bound_host_contracts(module, dependency_mirs, bindings)? };
-    // 门禁必须在合同族退役之前执行：先退役会删掉未配对合同的 `external_calls`，
-    // 门禁就失去合同身份，可达调用会变成后端悬空调用而不是结构化失败。
-    enforce_resolved_host_contract_bindings(module, gated_out, bindings)?;
-    retire_bound_host_contracts(module, &retired_contracts);
-    Ok(remaps)
-}
-
-/// 编译边界门禁：已解析调用指向未绑定 provider 的 `[host_contract]` 即结构化失败。
-///
-/// 判据是 linked consumer 中的真实 callee，而不是源码闭包的保守超集：
-/// 空 host 链接（`boundary == host` 且无平台标签、无定位片段）是无体合同
-/// 降低后的唯一链接形态；provider 重映射完成后仍有 Call 指向该合同实例，
-/// 说明实现来源缺失，禁止静默编码成空体或默认值。
-/// 闭包提升但从未被可达代码调用的合同不在此失败——链接 BFS 不会把
-/// 不可达成员与合同并入 consumer。
-pub fn enforce_resolved_host_contract_bindings(
-    module: &MirModule,
-    gated_out: &[CompilerGatedOutHostProvider],
-    bindings: &[ResolvedHostProviderBinding],
-) -> Result<(), ParseError> {
-    // 依赖组声明的 `[host_contract]` 不在 `external_calls` 里（依赖 MIR 不带宿主合同
-    // 导入），只有 Resolver 记录的未配对事实知道它的身份；两条路径都必须参与门禁，
-    // 否则可达调用会静默落到空合同体。
-    let unpaired: BTreeMap<ItemInstanceId, &UnpairedHostContract> =
-        bindings.iter().flat_map(|binding| binding.unpaired.iter()).map(|(instance, fact)| (*instance, fact)).collect();
-    let unbound: BTreeMap<ItemInstanceId, &MirExternalCallContract> = module
-        .external_calls
-        .iter()
-        .filter(|contract| {
-            contract
-                .links
-                .iter()
-                .any(|link| link.matches_boundary("host") && link.platform_tag.is_none() && link.locator_segments.is_empty())
-        })
-        .filter_map(|contract| contract.instance.map(|instance| (instance, contract)))
-        .collect();
-    if unpaired.is_empty() && unbound.is_empty() {
-        return Ok(());
-    }
-    for function in &module.functions {
-        for block in &function.blocks {
-            for instruction in &block.instructions {
-                if let MirOperation::Call { callee, arguments } = &instruction.kind {
-                    for operand in std::iter::once(callee).chain(arguments.iter()) {
-                        if let MirOperand::Callable(instance) = operand {
-                            if let Some(fact) = unpaired.get(instance) {
-                                return Err(ParseError::Invalid {
-                                    message: format!("{}; function `{}`", unpaired_contract_message(fact, *instance), function.symbol),
-                                    span: None,
-                                });
-                            }
-                            let Some(contract) = unbound.get(instance)
-                            else {
-                                continue;
-                            };
-                            return Err(ParseError::Invalid {
-                                message: format!("{}; function `{}`", unbound_contract_message(contract, *instance, gated_out), function.symbol),
-                                span: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// 渲染 unbound-contract 门禁失败：合同与实例身份之外，若 Resolver 记录了
 /// 「provider 存在但被 feature gate 排除」的事实，逐条指出被排除的 provider
 /// 与其要求的 feature，给出可操作的修复面（启用 feature），而非凭空缺实现。
-fn unbound_contract_message(
+pub(super) fn unbound_contract_message(
     contract: &MirExternalCallContract,
     instance: ItemInstanceId,
     gated_out: &[CompilerGatedOutHostProvider],
@@ -757,7 +665,7 @@ fn unbound_contract_message(
 /// 渲染「可达调用指向未配对合同」的失败：合同全名与实例身份之外，同时打出
 /// 合同侧签名与 provider 族的闭合签名，让日志本身自证是签名漂移，
 /// 而不是“host 通道从未实例化”。
-fn unpaired_contract_message(fact: &UnpairedHostContract, instance: ItemInstanceId) -> String {
+pub(super) fn unpaired_contract_message(fact: &UnpairedHostContract, instance: ItemInstanceId) -> String {
     let provider_signatures = if fact.provider_signatures.is_empty() {
         "none".to_string()
     }
@@ -791,235 +699,6 @@ fn declaration_full_name(key: &DeclarationKey) -> String {
 
 fn render_host_signature(signature: &(Vec<ValkyrieType>, ValkyrieType)) -> String {
     format!("micro({}) -> {}", signature.0.iter().map(display_type).collect::<Vec<_>>().join(", "), display_type(&signature.1))
-}
-
-/// 按 Resolver 绑定把合同调用逐对重映射到 provider，并安装 provider 定义/导入。
-///
-/// 合同身份覆盖整个实例族：闭合实例按签名配对重定向到 provider 闭合副本，
-/// 族内全部合同体与导入（声明体与实例化副本）一并退役，不得留下进入后端的孤儿。
-/// 返回实际生效的合同→provider 改写表与待退役合同实例集；退役必须等
-/// `enforce_resolved_host_contract_bindings` 裁决完 still-called 合同之后执行。
-fn remap_bound_host_contracts(
-    module: &mut MirModule,
-    dependency_mirs: &[MirModule],
-    bindings: &[ResolvedHostProviderBinding],
-) -> Result<(BTreeMap<ItemInstanceId, ItemInstanceId>, BTreeSet<ItemInstanceId>), ParseError> {
-    let modules: Vec<&MirModule> = std::iter::once(&*module).chain(dependency_mirs.iter()).collect();
-    let mut plans = Vec::new();
-    // All provider copies are prepared before installing any of them into the consumer.
-    let mut aggregate_remaps = None;
-
-    // provider 只在合同**真的被调用**时安装：源码闭包里的声明/未调用导入本身不算
-    // 需求。否则一个声明了但从未调用的宿主合同（如 Windows 控制台）会连坐它
-    // 自己的 provider 体，把 provider 体内的未绑定合同变成无关构建失败。
-    // 从已链接模块的真实调用点出发求闭包；安装的 provider 体内部的调用会把
-    // 下一层绑定一并拉入，直到不再增长。
-    let mut functions_by_instance = BTreeMap::new();
-    for (module_index, dependency) in modules.iter().enumerate() {
-        for function in &dependency.functions {
-            if let Some(instance) = function.instance {
-                functions_by_instance.entry(instance).or_insert((module_index, function));
-            }
-        }
-    }
-    let import_instances = modules
-        .iter()
-        .flat_map(|dependency| dependency.external_calls.iter().filter_map(|contract| contract.instance))
-        .collect::<BTreeSet<_>>();
-    let mut bindings_by_contract = BTreeMap::<ItemInstanceId, Vec<usize>>::new();
-    for (index, binding) in bindings.iter().enumerate() {
-        for instance in &binding.contract_instances {
-            bindings_by_contract.entry(*instance).or_default().push(index);
-        }
-    }
-    let mut pending = collect_called_instances(module.functions.iter()).into_iter().collect::<Vec<_>>();
-    let mut visited = BTreeSet::new();
-    let mut selected = vec![false; bindings.len()];
-    while let Some(instance) = pending.pop() {
-        if !visited.insert(instance) {
-            continue;
-        }
-        if let Some(indices) = bindings_by_contract.get(&instance) {
-            for &index in indices {
-                if !selected[index] {
-                    selected[index] = true;
-                    pending.extend(bindings[index].provider_pairs.values().copied());
-                }
-            }
-        }
-        // A provider may reach another contract through ordinary dependency helpers.
-        if let Some((_, function)) = functions_by_instance.get(&instance) {
-            pending.extend(collect_called_instances(std::iter::once(*function)));
-        }
-    }
-
-    for (index, binding) in bindings.iter().enumerate() {
-        if !selected[index] {
-            continue;
-        }
-        let mut provider_functions = Vec::new();
-        for provider_instance in binding.provider_pairs.values() {
-            if !functions_by_instance.contains_key(provider_instance) && !import_instances.contains(provider_instance) {
-                return Err(ParseError::Invalid {
-                    message: format!("host provider `{}` 未在源码闭包中定义", provider_instance), span: None
-                });
-            }
-            if let Some(&(module_index, function)) = functions_by_instance.get(provider_instance) {
-                let mut function = function.clone();
-                // provider 体副本携带来源模块的本地聚合身份；安装进消费模块前必须
-                // 按来源模块 remap 归一到消费模块已冻结的全局 sum/variant/名义身份，
-                // 否则后续链接会把它指到另一个声明（SMIR006 undeclared variant）。
-                if module_index != 0 {
-                    if aggregate_remaps.is_none() {
-                        aggregate_remaps = Some(super::link::ProviderAggregateRemaps::freeze(module, dependency_mirs)?);
-                    }
-                    aggregate_remaps.as_ref().expect("provider aggregate remaps just initialized").normalize(module_index, &mut function)?;
-                }
-                provider_functions.push((*provider_instance, function));
-            }
-        }
-        plans.push(PlannedBinding {
-            contract_instances: binding.contract_instances.clone(),
-            pairs: binding.provider_pairs.clone(),
-            provider_functions,
-        });
-    }
-
-    // 先完成全部合同的身份映射校验，再安装 provider 定义；冲突绑定不得留下部分副作用。
-    let mut remaps = BTreeMap::<ItemInstanceId, ItemInstanceId>::new();
-    for plan in &plans {
-        for (contract_instance, provider_instance) in &plan.pairs {
-            if contract_instance == provider_instance {
-                continue;
-            }
-            if let Some(previous) = remaps.insert(*contract_instance, *provider_instance)
-                && previous != *provider_instance
-            {
-                return Err(ParseError::Invalid { message: "host contract 不能同时绑定到多个 provider".into(), span: None });
-            }
-        }
-    }
-
-    // provider 的外部导入合同：无体 provider 由目标指令实现，其链接事实在依赖模块的
-    // external_calls 里。重映射会移除原合同导入，必须把 provider 自己的导入合同
-    // 一并迁入消费模块，否则调用既无定义也无导入。
-    let selected_provider_instances = plans.iter().flat_map(|plan| plan.pairs.values().copied()).collect::<BTreeSet<_>>();
-    let provider_imports = modules
-        .iter()
-        .flat_map(|dependency| dependency.external_calls.iter())
-        .filter(|contract| contract.instance.is_some())
-        .filter(|contract| selected_provider_instances.contains(&contract.instance.expect("provider import instance")))
-        .map(|contract| (contract.instance.expect("provider import instance"), contract.clone()))
-        .collect::<BTreeMap<ItemInstanceId, MirExternalCallContract>>();
-
-    let retired_contracts = plans.iter().flat_map(|plan| plan.contract_instances.iter().copied()).collect();
-    let mut installed_definitions = module.functions.iter().filter_map(|function| function.instance).collect::<BTreeSet<_>>();
-    let mut occupied_symbols = module.callable_symbols.values().cloned().collect::<BTreeSet<_>>();
-    for plan in plans {
-        let defined = plan.provider_functions.iter().map(|(instance, _)| *instance).collect::<BTreeSet<_>>();
-        for (provider_instance, provider_function) in plan.provider_functions {
-            let symbol = format!("{}#{}", provider_function.display_symbol, provider_instance.index());
-            if installed_definitions.insert(provider_instance) {
-                module.functions.push(provider_function);
-            }
-            register_linked_callable_symbol(module, &mut occupied_symbols, provider_instance, symbol)
-                .map_err(|message| ParseError::Invalid { message, span: None })?;
-        }
-        for provider_instance in plan.pairs.values() {
-            if defined.contains(provider_instance) {
-                continue;
-            }
-            if let Some(contract) = provider_imports.get(provider_instance) {
-                install_provider_import(module, &mut occupied_symbols, contract)?;
-            }
-        }
-    }
-
-    if remaps.is_empty() {
-        return Ok((remaps, BTreeSet::new()));
-    }
-
-    for function in &mut module.functions {
-        remap_call_targets(function, &remaps);
-    }
-    // 退役整个绑定合同族（不只配对成功的实例）：开放声明级合同若被 BFS 拉入，
-    // 残留导入或定义同样会成为后端孤儿。退役本身延后到门禁之后执行。
-    Ok((remaps, retired_contracts))
-}
-
-/// 退役绑定合同族：门禁已确认没有 still-called 的未配对合同后才可执行。
-fn retire_bound_host_contracts(module: &mut MirModule, retired_contracts: &BTreeSet<ItemInstanceId>) {
-    if retired_contracts.is_empty() {
-        return;
-    }
-    for contract_instance in retired_contracts {
-        module.callable_symbols.remove(contract_instance);
-    }
-    module.external_calls.retain(|contract| !contract.instance.is_some_and(|instance| retired_contracts.contains(&instance)));
-    // Remove the whole retired family, including specialized bodies pulled in by the first link.
-    module.functions.retain(|function| !function.instance.is_some_and(|instance| retired_contracts.contains(&instance)));
-}
-
-/// 收集函数体内全部作为 callee 或实参出现的可调用实例身份。
-fn collect_called_instances<'a>(functions: impl IntoIterator<Item = &'a MirFunction>) -> BTreeSet<ItemInstanceId> {
-    let mut called = BTreeSet::new();
-    for function in functions {
-        for block in &function.blocks {
-            for instruction in &block.instructions {
-                if let MirOperation::Call { callee, arguments } = &instruction.kind {
-                    for operand in std::iter::once(callee).chain(arguments.iter()) {
-                        if let MirOperand::Callable(instance) = operand {
-                            called.insert(*instance);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    called
-}
-
-/// 把无体 provider 的外部导入合同迁入消费模块。
-///
-/// provider 没有函数体时，其目标绑定（`[wasm_operator]` / `[ovm_operator]` 等）只以外部导入
-/// 合同存在；重映射移除原合同后，消费模块必须持有 provider 自己的合同身份，
-/// 后端才能按已绑定的目标编码调用。
-fn install_provider_import(
-    module: &mut MirModule,
-    occupied_symbols: &mut BTreeSet<String>,
-    contract: &MirExternalCallContract,
-) -> Result<(), ParseError> {
-    let instance = contract.instance.expect("provider import instance");
-    if !module.external_calls.contains(contract) {
-        module.external_calls.push(contract.clone());
-    }
-    let symbol = crate::compiler::hir::symbols::stable_symbol_key(&contract.symbol);
-    let symbol = format!("{symbol}#{}", instance.index());
-    register_linked_callable_symbol(module, occupied_symbols, instance, symbol).map_err(|message| ParseError::Invalid { message, span: None })
-}
-
-/// 按合同→provider 改写表重写函数体内的 Call 目标。
-///
-/// 链接器在二次链接核对 installed 副本合同时复用同一改写事实，不得旁路复制逻辑。
-pub(super) fn remap_call_targets(function: &mut MirFunction, remaps: &BTreeMap<ItemInstanceId, ItemInstanceId>) {
-    for block in &mut function.blocks {
-        for instruction in &mut block.instructions {
-            if let MirOperation::Call { callee, arguments } = &mut instruction.kind {
-                if let MirOperand::Callable(instance) = callee {
-                    if let Some(target) = remaps.get(instance) {
-                        *callee = MirOperand::Callable(*target);
-                    }
-                }
-                for argument in arguments {
-                    if let MirOperand::Callable(instance) = argument {
-                        if let Some(target) = remaps.get(instance) {
-                            *argument = MirOperand::Callable(*target);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// 为单态化固定点播种泛型 `[host_provider]` 的具体代入请求。

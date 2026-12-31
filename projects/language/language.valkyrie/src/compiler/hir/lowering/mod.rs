@@ -128,6 +128,17 @@ pub use vx::enhance_vx_widgets;
 // hold.  All heavy lifting is delegated to the sub-modules above.
 // ---------------------------------------------------------------------------
 
+fn collect_singleton_link_roots(module: &HirModule, roots: &mut Vec<compiler_types::ItemInstanceId>) {
+    for singleton in &module.singletons {
+        roots.extend(singleton.methods.iter().chain(singleton.constructor.iter().map(Box::as_ref))
+            .chain(singleton.finalizer.iter().map(Box::as_ref)).filter(|function| !function.is_abstract)
+            .filter_map(|function| function.instance));
+    }
+    for submodule in &module.submodules {
+        collect_singleton_link_roots(submodule, roots);
+    }
+}
+
 struct LoweredSourceGroupClosure {
     modules: Vec<HirModule>,
     gate: crate::compiler::hir::HirMaterializationGate,
@@ -391,55 +402,15 @@ impl ValkyrieCompiler {
             &all_hirs,
             host_bindings,
         )?;
-        if !mir_groups.is_empty() {
-            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_private_callables(
-                &mut final_mir,
-                &mir_groups,
-                &std::collections::BTreeMap::new(),
-                &private_instances,
-            )?;
-        }
         let resolved_host_bindings = crate::compiler::emitter::pipeline::resolve_host_provider_bindings(
             &all_hirs, host_bindings, &selected_host_types, final_mir.array_owner_declaration,
         )?;
-        let host_binding_remaps = crate::compiler::emitter::pipeline::apply_host_provider_bindings(
-            &mut final_mir,
-            &mir_groups,
-            &resolved_host_bindings,
-            gated_out_host_providers,
-        )?;
-        // provider 依赖闭包：链接 BFS 在重映射前不可达 provider，其函数体引用的 wasm 导入
-        // 与本地 helper 不会随定义迁入消费模块。绑定安装后由同一 BFS 再走一遍闭合闭包；
-        // 合同调用已全部改写为 provider 身份，退役合同体不会被重新拉入。
-        // 首轮链接迁入消费模块的依赖体副本已被同一改写表重写，二次链接必须携带该事实
-        // 才能把依赖原件规范化到绑定后状态并核对冻结身份下的唯一副本。
-        if !mir_groups.is_empty() && !resolved_host_bindings.is_empty() {
-            crate::compiler::emitter::pipeline::link_reachable_dependency_mir_with_private_callables(
-                &mut final_mir,
-                &mir_groups,
-                &host_binding_remaps,
-                &private_instances,
-            )?;
-        }
-        // 链接迁入的 provider 闭包函数带来首轮表外的类型事实（如 `Option<bool>` 实例）：
-        // canonical 只消费 final 模块的身份表，二次链接后按最终载荷重建一次，
-        // 不在链接前预建超集，也不允许后端按拼写回猜 identity。
-        let modules = || std::iter::once(&final_mir).chain(mir_groups.iter());
-        final_mir.type_identities = crate::compiler::mir::ssa::type_identity_table(
-            modules().flat_map(|module| &module.functions),
-            modules().flat_map(|module| &module.external_calls),
-            modules().flat_map(|module| &module.structs),
-            &final_mir.sum_types,
-        )
-        .into();
-        // 二次链接会把 provider 转发体可达的依赖实现重新迁入消费模块；这些函数体不在
-        // `apply_host_provider_bindings` 的改写范围内。门禁必须在链接后重跑：残留的空
-        // host 链接要以带合同名与实例号的结构化错误暴露，而不是落到后端 panic。
-        // 判据与本门禁唯一实现同源，不另设平行口径。
-        crate::compiler::emitter::pipeline::enforce_resolved_host_contract_bindings(
-            &final_mir,
-            gated_out_host_providers,
-            &resolved_host_bindings,
+        // Singleton lifecycle entry points are invoked by the target, not by
+        // guest calls. Retain their frozen identities along with adapter roots.
+        let mut link_roots = private_instances.clone();
+        collect_singleton_link_roots(&final_hir, &mut link_roots);
+        crate::compiler::emitter::pipeline::link_bound_program(
+            &mut final_mir, &mir_groups, &resolved_host_bindings, gated_out_host_providers, &link_roots,
         )?;
         // 依赖组的 MIR lowering 诊断同样必须进入统一校验边界，不能在链接后静默丢弃；
         // 否则被占位替换的非法表达式会带着 Unit/Unreachable 进入机器降级并在运行时陷阱。

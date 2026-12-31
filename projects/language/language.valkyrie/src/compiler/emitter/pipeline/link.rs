@@ -3,251 +3,182 @@
 //! 链接器只接受前端已经冻结的 ItemInstanceId 闭包，不从名称或布局补造身份。
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
 
 use crate::compiler::{
-    mir::{MirFunction, MirModule, MirOperand, MirOperation, MirStruct, MirSumDeclaration},
+    mir::{MirExternalCallContract, MirFunction, MirModule, MirOperand, MirOperation, MirStruct, MirSumDeclaration},
     syntax::surface::ParseError,
-    types::hir::HirModule,
 };
 use compiler_types::{FieldId, ItemInstanceId, LayoutId, NominalInstanceId};
 use crate::compiler::valkyrie_mir::layout::{AggregateLayout, AggregateLayoutPlan};
 use crate::compiler::valkyrie_mir::types::{FunctionType, SemanticType, WitnessObject};
 
-use super::host_bindings::remap_call_targets;
+use super::{
+    context::CompilerGatedOutHostProvider,
+    host_bindings::{ResolvedHostProviderBinding, unbound_contract_message, unpaired_contract_message},
+};
 
-/// 合并已由 Compiler 统一注册的依赖实例闭包。
-///
-/// 正常编译路径使用 [`link_reachable_dependency_mir_with_hir`]。
+/// Link a dependency closure whose callables already have frozen identities.
 #[doc(hidden)]
-pub fn link_reachable_dependency_mir(
-    consumer: &mut MirModule,
-    dependency_mirs: &[MirModule],
-) -> Result<(), crate::compiler::syntax::surface::ParseError> {
-    link_reachable_dependency_mir_with_hir(consumer, dependency_mirs, &[], &BTreeMap::new())
+pub fn link_reachable_dependency_mir(consumer: &mut MirModule, dependencies: &[MirModule]) -> Result<(), ParseError> {
+    link_bound_program(consumer, dependencies, &[], &[], &[])
 }
 
-/// 合并已由 Compiler 统一注册的依赖实例闭包。
-///
-/// `host_binding_remaps` 是本次编译中 `apply_host_provider_bindings` 已实际执行的
-/// 合同→provider 调用改写表；首轮链接传空表。绑定会把消费模块内全部函数（含首轮
-/// 链接迁入的依赖体副本）的 Call 目标改写为 provider 身份，二次链接据此把依赖原件
-/// 规范化到同一绑定后状态，再与消费模块副本逐字段核对；规范化后仍不一致即真实冲突。
-#[doc(hidden)]
-pub fn link_reachable_dependency_mir_with_hir(
+/// Resolve each callable edge before traversing it. A selected provider's
+/// default body and helpers are not roots; independently reached helpers still
+/// enter the program and are validated against the selected representation.
+pub(crate) fn link_bound_program(
     consumer: &mut MirModule,
-    dependency_mirs: &[MirModule],
-    _hirs: &[&HirModule],
-    host_binding_remaps: &BTreeMap<ItemInstanceId, ItemInstanceId>,
-) -> Result<(), crate::compiler::syntax::surface::ParseError> {
-    link_reachable_dependency_mir_with_private_callables(consumer, dependency_mirs, host_binding_remaps, &[])
-}
-
-pub(crate) fn link_reachable_dependency_mir_with_private_callables(
-    consumer: &mut MirModule,
-    dependency_mirs: &[MirModule],
-    host_binding_remaps: &BTreeMap<ItemInstanceId, ItemInstanceId>,
-    private_callables: &[ItemInstanceId],
+    dependencies: &[MirModule],
+    bindings: &[ResolvedHostProviderBinding],
+    gated_out: &[CompilerGatedOutHostProvider],
+    additional_roots: &[ItemInstanceId],
 ) -> Result<(), ParseError> {
-    if dependency_mirs.is_empty() {
-        return Ok(());
-    }
-    let (structs, sum_types, remaps) = freeze_aggregate_identities(consumer, dependency_mirs)?;
-    let aggregate_layouts = merge_aggregate_layouts(consumer, dependency_mirs)?;
-    let mut definitions = BTreeMap::new();
+    let (structs, sum_types, remaps) = freeze_aggregate_identities(consumer, dependencies)?;
+    let aggregate_layouts = merge_aggregate_layouts(consumer, dependencies)?;
+    let mut definitions = BTreeMap::<ItemInstanceId, (usize, &MirFunction)>::new();
     let mut imports = BTreeMap::new();
-    for (module_index, module) in std::iter::once(&*consumer).chain(dependency_mirs).enumerate() {
+    for (module_index, module) in std::iter::once(&*consumer).chain(dependencies).enumerate() {
         if !std::sync::Arc::ptr_eq(&module.type_identities, &consumer.type_identities)
             && module.type_identities != consumer.type_identities
         {
-            return Err(ParseError::Invalid { message: "依赖链接必须消费 Compiler 统一 TypeId 表".into(), span: None });
+            return Err(link_error("dependency linking requires one frozen compiler type table"));
         }
-        for function in &module.functions {
-            if let Some(instance) = function.instance {
-                if function.declaration.is_none() {
-                    return Err(ParseError::Invalid {
-                        message: format!(
-                            "ItemInstanceId `{instance}` 缺少声明 ItemId；symbol=`{}`; module=`{}`",
-                            function.display_symbol, module.name
-                        ),
-                        span: None,
-                    });
-                }
-                if let Some((previous_index, previous_module, previous)) = definitions.insert(instance, (module_index, module, function)) {
-                    // 宿主绑定已把依赖 provider 定义迁入消费模块时，同一身份会在本模块与依赖
-                    // 模块各有一份副本。唯一副本仍归消费模块；只接受逐字段完全一致的合同，
-                    // 定义一旦不同就是真实冲突，仍然失败闭合。
-                    let installed_copy = previous_index == 0 && module_index != 0;
-                    if installed_copy {
-                        // 消费模块副本可能已被绑定改写 Call 目标（首轮链接迁入的依赖体
-                        // 同样被重写），而依赖原件保持绑定前状态。用同一改写事实规范化
-                        // 依赖原件后逐字段核对；规范化后仍不一致就是真实冲突。
-                        let matches_copy = if previous == function {
-                            true
-                        }
-                        else {
-                            let mut normalized = (*function).clone();
-                            // 依赖原件仍持有本地聚合身份；同一冻结身份核对前必须套用与
-                            // linked 副本相同的聚合重编号与绑定后调用图事实。
-                            remap_function_aggregates(&mut normalized, &remaps[module_index])?;
-                            remap_call_targets(&mut normalized, host_binding_remaps);
-                            &normalized == previous
-                        };
-                        if matches_copy {
-                            definitions.insert(instance, (previous_index, previous_module, previous));
-                            continue;
-                        }
-                    }
-                    return Err(ParseError::Invalid {
-                        message: format!(
-                            "ItemInstanceId `{instance}` 定义重复；first=`{}`@`{}`; second=`{}`@`{}`",
-                            previous.display_symbol, previous_module.name, function.display_symbol, module.name
-                        ),
-                        span: None,
-                    });
-                }
+        for body in &module.functions {
+            let instance = body.instance.ok_or_else(|| link_error(format!("function {} has no instance identity", body.display_symbol)))?;
+            if body.declaration.is_none() {
+                return Err(link_error(format!("function {} has no declaration identity", body.display_symbol)));
+            }
+            if let Some((_, previous)) = definitions.insert(instance, (module_index, body)) {
+                return Err(link_error(format!("duplicate definition of {instance}: {} and {}", previous.display_symbol, body.display_symbol)));
             }
         }
         for contract in &module.external_calls {
-            let instance =
-                contract.instance.ok_or_else(|| ParseError::Invalid { message: "外部导入缺少 ItemInstanceId".into(), span: None })?;
+            let instance = contract.instance.ok_or_else(|| link_error("import has no instance identity"))?;
             if contract.declaration.is_none() {
-                return Err(ParseError::Invalid { message: "外部导入缺少 ItemId".into(), span: None });
+                return Err(link_error(format!("import {instance} has no declaration identity")));
             }
             if let Some(previous) = imports.insert(instance, contract)
                 && previous != contract
             {
-                return Err(ParseError::Invalid { message: format!("导入实例 `{instance}` 合同冲突"), span: None });
+                return Err(link_error(format!("conflicting imports for {instance}")));
             }
         }
     }
-    let mut linked = consumer.clone();
-    let mut occupied_symbols = linked.callable_symbols.values().cloned().collect::<BTreeSet<_>>();
-    linked.structs = structs;
-    linked.sum_types = sum_types;
-    linked.aggregate_layouts = aggregate_layouts;
-    for function in &mut linked.functions {
-        remap_function_aggregates(function, &remaps[0])?;
+    let mut by_contract = BTreeMap::new();
+    for binding in bindings {
+        for &contract in &binding.contract_instances {
+            if by_contract.insert(contract, binding).is_some() {
+                return Err(link_error(format!("multiple provider bindings for {contract}")));
+            }
+        }
     }
-    let mut visited = BTreeSet::new();
-    // 链接根只取已冻结的出口/入口实例；泛型种子等不可达实例不参与传播，
-    // 否则会拉入未闭合的 requirement 或无关依赖。无出口合同的分析用闭包
-    // 以已实例化函数为根。
-    let mut pending = consumer
-        .exports
-        .iter()
-        .filter_map(|export| export.instance)
-        .chain(consumer.entries.iter().filter_map(|entry| entry.instance))
-        .collect::<Vec<_>>();
+
+    let mut pending: Vec<_> = consumer.exports.iter().filter_map(|export| export.instance)
+        .chain(consumer.entries.iter().filter_map(|entry| entry.instance)).map(|root| (root, None)).collect();
     if pending.is_empty() {
-        pending = consumer.functions.iter().filter_map(|function| function.instance).collect();
+        // A module without an executable surface still uses its own bodies as roots.
+        pending.extend(consumer.functions.iter().filter_map(|body| body.instance)
+            .filter(|id| !by_contract.contains_key(id)).map(|id| (id, None)));
     }
-    pending.extend_from_slice(private_callables);
-    // 消费模块自身发射的函数体里已冻结的调用目标同样是必须闭合的引用：
-    // 出口可达链之外的声明体（如泛型种子声明）引用依赖侧铸造的开放克隆时，
-    // 该实例必须随链接迁入消费模块，否则 `validate_static_call_resolution` 报 SMIR003。
-    // 闭包值（`LoadFunctionRef`）虽然不经静态 `Call` 边调用，其代码指针同样是必须
-    // 迁入的函数实例；漏掉该边会让 lambda 合成函数留在依赖模块，运行期间接调用无目标。
-    for function in &consumer.functions {
-        for block in &function.blocks {
-            for instruction in &block.instructions {
-                match &instruction.kind {
-                    MirOperation::Call { callee: MirOperand::Callable(callee), .. } => pending.push(*callee),
-                    MirOperation::LoadFunctionRef { instance, .. } => pending.push(*instance),
-                    _ => {}
-                }
-            }
-        }
-    }
-    while let Some(instance) = pending.pop() {
+    pending.extend(additional_roots.iter().map(|&root| (root, None)));
+    // Synthetic callable identities (currently singleton accessors) are
+    // preserved independently of materialized body and import symbols.
+    let mut symbols = consumer.callable_symbols.iter().filter(|(id, _)| !definitions.contains_key(id) && !imports.contains_key(id))
+        .map(|(&id, name)| (id, name.clone())).collect::<BTreeMap<_, _>>();
+    let mut occupied_symbols = symbols.values().cloned().collect::<BTreeSet<_>>();
+    let mut functions = Vec::new();
+    let mut external_calls = Vec::new();
+    let mut visited = BTreeSet::new();
+    while let Some((instance, caller)) = pending.pop() {
         if !visited.insert(instance) {
             continue;
         }
-        if let Some(&(module_index, _, function)) = definitions.get(&instance) {
-            // 依赖原件仍持有绑定前的调用图：先按已生效改写表规范化，再用同一副本扫边。
-            // 只做 push 侧的聚合重映射不足以阻断 BFS——它仍会沿合同边把 `host()` 空链接
-            // 原样推进 external_calls，后端随后拒绝编码。consumer 自有函数已由
-            // `apply_host_provider_bindings` 改写，二次套用会搬移已冻结的聚合身份。
-            let normalized = if module_index != 0 {
-                let mut normalized = function.clone();
-                remap_function_aggregates(&mut normalized, &remaps[module_index])?;
-                remap_call_targets(&mut normalized, host_binding_remaps);
-                Cow::Owned(normalized)
-            }
-            else {
-                Cow::Borrowed(function)
-            };
-            for block in &normalized.blocks {
-                for instruction in &block.instructions {
-                    match &instruction.kind {
-                        MirOperation::Call { callee: MirOperand::Callable(callee), .. } => pending.push(*callee),
-                        MirOperation::LoadFunctionRef { instance, .. } => pending.push(*instance),
+        if by_contract.contains_key(&instance) {
+            return Err(link_error(format!("selected contract {instance} has no guest body at this root")));
+        }
+        if let Some(&(module_index, function)) = definitions.get(&instance) {
+            let mut body = function.clone();
+            remap_function_aggregates(&mut body, &remaps[module_index])?;
+            for block in &mut body.blocks {
+                for instruction in &mut block.instructions {
+                    let mut bind = |target: &mut ItemInstanceId| -> Result<(), ParseError> {
+                        if let Some(binding) = by_contract.get(target) {
+                            let original = *target;
+                            *target = *binding.provider_pairs.get(&original).ok_or_else(|| {
+                                let detail = binding.unpaired.get(&original).map(|fact| unpaired_contract_message(fact, original))
+                                    .unwrap_or_else(|| format!("selected contract {original} has no closed provider instance"));
+                                link_error(format!("{detail}; function {}", function.display_symbol))
+                            })?;
+                        }
+                        pending.push((*target, Some(function.display_symbol.as_str())));
+                        Ok(())
+                    };
+                    match &mut instruction.kind {
+                        MirOperation::Call { callee, arguments } => {
+                            for operand in std::iter::once(callee).chain(arguments) {
+                                if let MirOperand::Callable(target) = operand {
+                                    bind(target)?;
+                                }
+                            }
+                        }
+                        MirOperation::LoadFunctionRef { instance, .. } => bind(instance)?,
                         _ => {}
                     }
                 }
             }
-            if let Cow::Owned(normalized) = normalized {
-                let symbol = format!("{}#{}", normalized.display_symbol, instance.index());
-                if let Err(detail) = register_linked_callable_symbol(&mut linked, &mut occupied_symbols, instance, symbol) {
-                    return Err(ParseError::Invalid { message: detail, span: None });
-                }
-                linked.functions.push(normalized);
+            let symbol = if module_index == 0 {
+                consumer.callable_symbols.get(&instance).cloned().unwrap_or_else(|| function.display_symbol.clone())
+            } else {
+                format!("{}#{}", function.display_symbol, instance.index())
+            };
+            register_linked_callable_symbol(&mut symbols, &mut occupied_symbols, instance, symbol).map_err(link_error)?;
+            functions.push(body);
+        } else if let Some(&contract) = imports.get(&instance) {
+            if is_unbound_host_contract(contract) {
+                return Err(link_error(format!("{}; function {}", unbound_contract_message(contract, instance, gated_out), caller.unwrap_or("<root>"))));
             }
-        }
-        else if let Some(contract) = imports.get(&instance) {
-            if !linked.external_calls.contains(contract) {
-                linked.external_calls.push((*contract).clone());
-                let base = crate::compiler::hir::symbols::stable_symbol_key(&contract.symbol);
-                let symbol = format!("{base}#{}", instance.index());
-                if let Err(detail) = register_linked_callable_symbol(&mut linked, &mut occupied_symbols, instance, symbol) {
-                    return Err(ParseError::Invalid { message: detail, span: None });
-                }
-            }
-        }
-        else {
-            let callers = consumer
-                .functions
-                .iter()
-                .chain(dependency_mirs.iter().flat_map(|module| module.functions.iter()))
-                .filter(|function| {
-                    function.blocks.iter().any(|block| {
-                        block.instructions.iter().any(|instruction| {
-                            matches!(
-                                &instruction.kind,
-                                MirOperation::Call { callee: MirOperand::Callable(callee), .. } if *callee == instance
-                            )
-                        })
-                    })
-                })
-                .map(|function| function.display_symbol.clone())
-                .collect::<Vec<_>>();
-            let local_imports = consumer.external_calls.iter().map(|c| c.symbol.to_string()).take(12).collect::<Vec<_>>();
-            return Err(ParseError::Invalid {
-                message: format!("调用实例 `{instance}` 没有定义或显式导入合同；callers={callers:?}; consumer_imports={local_imports:?}"),
-                span: None,
+            let symbol = consumer.callable_symbols.get(&instance).cloned().unwrap_or_else(|| {
+                format!("{}#{}", crate::compiler::hir::symbols::stable_symbol_key(&contract.symbol), instance.index())
             });
+            register_linked_callable_symbol(&mut symbols, &mut occupied_symbols, instance, symbol).map_err(link_error)?;
+            external_calls.push(contract.clone());
+        } else if !symbols.contains_key(&instance) {
+            return Err(link_error(format!("callable {instance} has no body or explicit import; function {}", caller.unwrap_or("<root>"))));
         }
     }
-    *consumer = linked;
+    consumer.functions = functions;
+    consumer.external_calls = external_calls;
+    consumer.callable_symbols = symbols;
+    consumer.structs = structs;
+    consumer.sum_types = sum_types;
+    consumer.aggregate_layouts = aggregate_layouts;
     Ok(())
 }
 
+fn is_unbound_host_contract(contract: &MirExternalCallContract) -> bool {
+    contract.links.iter().any(|link| link.matches_boundary("host") && link.platform_tag.is_none() && link.locator_segments.is_empty())
+}
+
+fn link_error(message: impl Into<String>) -> ParseError {
+    ParseError::Invalid { message: message.into(), span: None }
+}
+
 /// Register a linked symbol without scanning all previously installed instances.
-pub(super) fn register_linked_callable_symbol(
-    module: &mut MirModule,
+fn register_linked_callable_symbol(
+    symbols: &mut BTreeMap<ItemInstanceId, String>,
     occupied_symbols: &mut BTreeSet<String>,
     instance: ItemInstanceId,
     symbol: String,
 ) -> Result<(), String> {
-    if let Some(previous) = module.callable_symbols.get(&instance) {
+    if let Some(previous) = symbols.get(&instance) {
         return if previous == &symbol { Ok(()) } else { Err(format!("callable identity `{instance}` 对应多个 ABI 标签")) };
     }
     if !occupied_symbols.insert(symbol.clone()) {
         return Err(format!("callable ABI 标签 `{symbol}` 重复（已登记标签 `{symbol}`）"));
     }
-    module.callable_symbols.insert(instance, symbol);
+    symbols.insert(instance, symbol);
     Ok(())
 }
 
@@ -647,29 +578,6 @@ fn claim_field_identity(owners: &mut BTreeMap<FieldId, String>, id: FieldId, own
             owners.insert(id, owner.to_string());
             Ok(())
         }
-    }
-}
-
-/// 把将要安装进消费模块的依赖函数体副本，按其**来源模块**的 aggregate remap 归一。
-///
-/// provider 体在自身模块 lowering，`SumNew`/`SumPayloadGet`/`SumVariantIs`/`StructNew`
-/// 携带的是来源模块的本地 `NominalInstanceId`/`VariantId`。安装进消费模块后，链接阶段
-/// 只套消费模块自己的 remap；本地编号一旦不同就会指向另一个声明，表现为 SMIR006
-/// 「undeclared variant」。安装前先用来源模块的重映射归一到消费模块已冻结的全局身份，
-/// 再用同一组身份进入后续链接。
-pub(super) struct ProviderAggregateRemaps(Vec<AggregateRemap>);
-
-impl ProviderAggregateRemaps {
-    pub(super) fn freeze(consumer: &MirModule, dependencies: &[MirModule]) -> Result<Self, ParseError> {
-        let (_, _, remaps) = freeze_aggregate_identities(consumer, dependencies)?;
-        Ok(Self(remaps))
-    }
-
-    pub(super) fn normalize(&self, source_module_index: usize, function: &mut MirFunction) -> Result<(), ParseError> {
-        let remap = self.0.get(source_module_index).ok_or_else(|| ParseError::Invalid {
-            message: "provider 来源模块身份不在当前源码闭包中".into(), span: None,
-        })?;
-        remap_function_aggregates(function, remap)
     }
 }
 

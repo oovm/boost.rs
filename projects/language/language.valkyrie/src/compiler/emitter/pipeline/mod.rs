@@ -47,13 +47,13 @@ pub(crate) use evidence::complete_semantic_closure_hash;
 pub use evidence::{CompilerCompileEvidence, generated_source_hash, host_provider_binding_hash_for_bindings, semantic_closure_hash_for_bindings,
     semantic_closure_hash_for_groups, win64_node_source_evidence};
 pub use host_bindings::{
-    ResolvedHostProviderBinding, apply_host_provider_bindings, enforce_resolved_host_contract_bindings, host_provider_instantiation_seeds,
+    ResolvedHostProviderBinding, host_provider_instantiation_seeds,
     host_provider_root_declarations, prune_unselected_host_provider_external_calls, resolve_host_provider_bindings,
 };
 pub use lane::{AdapterStage, TargetPlanError};
 pub(crate) use host_bindings::resolve_private_callables;
-pub(crate) use link::link_reachable_dependency_mir_with_private_callables;
-pub use link::{link_reachable_dependency_mir, link_reachable_dependency_mir_with_hir, merge_aggregate_layouts, merge_entry_group_surface};
+pub(crate) use link::link_bound_program;
+pub use link::{link_reachable_dependency_mir, merge_aggregate_layouts, merge_entry_group_surface};
 pub use representation::CanonicalRepresentationPlanner;
 
 use crate::compiler::valkyrie_mir::pipeline::CompileStage;
