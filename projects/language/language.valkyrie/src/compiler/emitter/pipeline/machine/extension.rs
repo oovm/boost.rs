@@ -396,13 +396,18 @@ pub(crate) fn build_extension_input(
     } else {
         Default::default()
     };
+    let non_collecting = if managed {
+        lowerer::NonCollectingBodies::prove(ctx, &text_window_operations, &plain_operations, &typed_operations)
+    } else {
+        Default::default()
+    };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
         text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
     })?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
-        functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, &typed_operations, text_constructor)?);
+        functions.push(lowerer::lower_function_with_collection_plan(ctx, instance, reachable, &names, platform, &layouts,
+            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, &typed_operations, text_constructor, &non_collecting)?);
     }
 
     let host_library = host_import_library(&product, platform)?;

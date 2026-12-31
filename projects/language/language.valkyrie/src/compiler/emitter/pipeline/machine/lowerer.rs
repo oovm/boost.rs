@@ -10,7 +10,7 @@
 //! 未冻结或超出边界的形状一律结构化失败。
 
 use crate::compiler::valkyrie_mir::linked::{CanonicalPrimitiveType, CanonicalTypeKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use compiler_emitter::{
     emitter_backend_machine::{
@@ -307,6 +307,7 @@ struct ManagedFrame<'a> {
     runtime: NativeRuntimeLink<'a>,
     safepoints: BTreeMap<compiler_types::semantic_ids::InstructionId, Vec<u16>>,
     root_capacity: usize,
+    needs_frame: bool,
     entry_failure_label: u32,
     corrupt_frame_label: u32,
 }
@@ -367,6 +368,86 @@ fn verify_managed_utf8_carrier(ctx: &LaneContext<'_>, ty: compiler_types::TypeId
     }
 }
 
+/// Same-image guest bodies that cannot reach a collector entry. This proves
+/// nothing about purity, failure, or the validity of addresses they use.
+#[derive(Default)]
+pub(super) struct NonCollectingBodies(BTreeSet<ItemInstanceId>);
+
+impl NonCollectingBodies {
+    pub(super) fn prove(
+        ctx: &LaneContext<'_>,
+        window: &super::byte_window::VerifiedWindowOperations,
+        plain: &super::plain_storage::VerifiedOperations,
+        typed: &super::typed_storage::VerifiedOperations,
+    ) -> Self {
+        use ValkyrieMirOperation as Op;
+        use ValkyrieMirTerminator as End;
+        let mut proven = BTreeSet::new();
+        let mut callers = BTreeMap::<_, Vec<_>>::new();
+        let mut unknown = VecDeque::new();
+        for &id in ctx.reachable() {
+            let Some(body) = ctx.function(&id) else { continue };
+            if ctx.imports().contains_key(&id) {
+                continue;
+            }
+            proven.insert(id);
+            let mut local_collection_possible = false;
+            for block in collect_reachable_blocks(body).iter().filter_map(|id| body.blocks.get(id)) {
+                local_collection_possible |= !matches!(block.terminator,
+                    End::Return { .. } | End::Jump { .. } | End::Branch { .. }
+                    | End::RaiseUncaught { .. } | End::Unreachable);
+                for i in &block.instructions {
+                    local_collection_possible |= match &i.operation {
+                        Op::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => {
+                            if let Some(import) = ctx.imports().get(callee) {
+                                if let Some(operation) = window.get(callee) {
+                                    operation.allocates()
+                                } else if let Some(operation) = plain.get(callee) {
+                                    operation.allocates()
+                                } else if let Some(operation) = typed.get(callee) {
+                                    operation.allocates()
+                                } else {
+                                    // Only inline machine operations are proven here. A foreign
+                                    // or otherwise opaque target stays conservative.
+                                    !match import.links.as_slice() {
+                                        [link] => matches!(freeze_x86_64_operator(link, *callee, "",
+                                            &import.parameter_types, &import.return_type), Ok(Some(X86OperatorBinding::Frozen(_)))),
+                                        _ => false,
+                                    }
+                                }
+                            } else if ctx.function(callee).is_some() {
+                                callers.entry(*callee).or_default().push(id);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        Op::LoadConstant { constant: ValkyrieMirConstant::Int(_) | ValkyrieMirConstant::Float64(_)
+                            | ValkyrieMirConstant::Bool(_) | ValkyrieMirConstant::Unit | ValkyrieMirConstant::Null }
+                        | Op::Copy { .. } | Op::Cast { .. } | Op::StoreVar { .. }
+                        | Op::SumPayloadGet { .. } | Op::SumVariantIs { .. } | Op::FieldGet { .. }
+                        | Op::FieldSet { .. } | Op::TupleGet { .. } | Op::ArrayGet { .. }
+                        | Op::ArraySet { .. } | Op::ArrayLength { .. } | Op::NullIsNull { .. }
+                        | Op::NullUnwrap { .. } | Op::PointerDeref { .. } | Op::PointerStore { .. } => false,
+                        _ => true,
+                    };
+                }
+            }
+            if local_collection_possible { unknown.push_back(id); }
+        }
+        // Propagate uncertainty backwards, including through recursive cycles.
+        // A cycle with no path to a collector entry needs no root publication.
+        unknown.extend(callers.keys().filter(|callee| !proven.contains(callee)).copied());
+        while let Some(id) = unknown.pop_front() {
+            if let Some(dependents) = callers.remove(&id) {
+                unknown.extend(dependents);
+            }
+            proven.remove(&id);
+        }
+        Self(proven)
+    }
+}
+
 impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
@@ -375,6 +456,8 @@ impl<'a> ManagedFrame<'a> {
         plain_operations: &super::plain_storage::VerifiedOperations,
         typed_operations: &super::typed_storage::VerifiedOperations,
         text_layout: Option<LayoutId>,
+        non_collecting: &NonCollectingBodies,
+        instance: &ItemInstanceId,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| {
@@ -422,7 +505,8 @@ impl<'a> ManagedFrame<'a> {
                 }
                 let can_collect = match &instruction.operation {
                     Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => {
-                        ctx.function(instance).is_some() || window_operations.get(instance).is_some_and(|operation| operation.allocates())
+                        (ctx.function(instance).is_some() && !non_collecting.0.contains(instance))
+                            || window_operations.get(instance).is_some_and(|operation| operation.allocates())
                             || plain_operations.get(instance).is_some_and(|operation| operation.allocates())
                             || typed_operations.get(instance).is_some_and(|operation| operation.allocates())
                     }
@@ -458,7 +542,11 @@ impl<'a> ManagedFrame<'a> {
                 safepoints.insert(instruction.id, roots.into_iter().collect());
             },
         );
-        Ok(Self { runtime, safepoints, root_capacity, entry_failure_label, corrupt_frame_label })
+        // Keep the existing frame unless the entire invocation is proven
+        // non-collecting. The check also conservatively retains a frame if
+        // lowering introduced a local safepoint the proof did not eliminate.
+        let needs_frame = !non_collecting.0.contains(instance) || !safepoints.is_empty();
+        Ok(Self { runtime, safepoints, root_capacity, needs_frame, entry_failure_label, corrupt_frame_label })
     }
 }
 
@@ -506,6 +594,7 @@ impl FunctionLowerer<'_> {
 
     fn enter_managed_frame(&mut self) -> Result<(), String> {
         let Some(frame) = &self.managed else { return Ok(()) };
+        if !frame.needs_frame { return Ok(()); }
         let (runtime, root_capacity, failure) = (frame.runtime, frame.root_capacity, frame.entry_failure_label);
         let scratch = self.reserve_temps(1);
         self.push(X64TextInstruction::LoadI64(root_capacity as i64));
@@ -521,6 +610,7 @@ impl FunctionLowerer<'_> {
 
     fn leave_managed_frame(&mut self) {
         let Some(frame) = &self.managed else { return };
+        if !frame.needs_frame { return; }
         let (runtime, failure) = (frame.runtime, frame.corrupt_frame_label);
         let ready = self.fresh_label();
         self.instructions.extend([
@@ -4812,6 +4902,16 @@ pub(super) fn lower_function_for_extension(
     plain_operations: &super::plain_storage::VerifiedOperations, typed_operations: &super::typed_storage::VerifiedOperations,
     text_constructor: Option<(ItemInstanceId, LayoutId)>,
 ) -> Result<X64ProgramFunction, String> {
+    lower_function_with_collection_plan(ctx, instance, reachable, names, platform, layouts, runtime,
+        window_operations, plain_operations, typed_operations, text_constructor, &NonCollectingBodies::default())
+}
+
+pub(super) fn lower_function_with_collection_plan(
+    ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
+    platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_operations: &super::byte_window::VerifiedWindowOperations,
+    plain_operations: &super::plain_storage::VerifiedOperations, typed_operations: &super::typed_storage::VerifiedOperations,
+    text_constructor: Option<(ItemInstanceId, LayoutId)>, non_collecting: &NonCollectingBodies,
+) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
     }
@@ -4838,7 +4938,7 @@ pub(super) fn lower_function_for_extension(
     };
     let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
     let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations, typed_operations,
-        text_constructor.map(|(_, layout)| layout))).transpose()?;
+        text_constructor.map(|(_, layout)| layout), non_collecting, instance)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,
@@ -5027,6 +5127,10 @@ unite Reading {
     }
 
     fn lower_source_with_runtime(source: &str, platform: X64Platform, runtime: Option<NativeRuntimeLink<'_>>) -> Result<(Vec<X64ProgramFunction>, String), String> {
+        lower_source_with_runtime_names(source, platform, runtime, false)
+    }
+
+    fn lower_source_with_runtime_names(source: &str, platform: X64Platform, runtime: Option<NativeRuntimeLink<'_>>, name_bodies: bool) -> Result<(Vec<X64ProgramFunction>, String), String> {
         let group = CompilerSourceGroup::from_source_files(
             "app",
             "app",
@@ -5048,7 +5152,10 @@ unite Reading {
         let mut names = reachable
             .iter()
             .enumerate()
-            .map(|(index, instance)| (*instance, format!("__nyar_fn_{index}")))
+            .map(|(index, instance)| {
+                let name = if name_bodies { format!("__nyar_fn_{index}_{}", ctx.view(instance).unwrap().symbol) } else { format!("__nyar_fn_{index}") };
+                (*instance, name)
+            })
             .collect::<BTreeMap<_, _>>();
         let entry = ctx
             .fragment()
@@ -5063,13 +5170,40 @@ unite Reading {
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
         let plain = if runtime.is_some() { super::super::plain_storage::verify(&ctx, None)? } else { Default::default() };
         let mut functions = super::super::runtime::link_with_guest_operations(&ctx, &mut names, |id| plain.contains_key(&id))?;
+        let windows = Default::default();
+        let typed = Default::default();
+        let non_collecting = NonCollectingBodies::prove(&ctx, &windows, &plain, &typed);
         for instance in &reachable {
-            functions.push(lower_function_for_extension(
+            functions.push(lower_function_with_collection_plan(
                 &ctx, instance, &reachable, &names, platform, &layouts, runtime,
-                &Default::default(), &plain, &Default::default(), None,
+                &windows, &plain, &typed, None, &non_collecting,
             )?);
         }
         Ok((functions, entry_name))
+    }
+
+
+    #[test]
+    fn managed_win64_preserves_collecting_call_edges() {
+        let source = r#"namespace app;
+private micro scalar(x: i64) -> i64 { return x }
+private micro forwarded(x: i64) -> i64 { return scalar(x) }
+private micro pair(x: i64) -> (i64, i64) { return (x, 23_i64) }
+private micro materialize(x: i64) -> i64 { return pair(x).1 }
+private micro invoke(f: micro(i64) -> i64, x: i64) -> i64 { return f(x) }
+[export(name: "run")]
+micro run(x: i64) -> i64 { return invoke(forwarded, materialize(x)) }
+"#;
+        let (functions, _) = lower_source_with_runtime_names(source, X64Platform::windows_x64(), Some(NativeRuntimeLink::InImage), true).unwrap();
+        for (name, frame, polls) in [("scalar", false, 0), ("forwarded", false, 0), ("pair", true, 1),
+            ("materialize", true, 1), ("invoke", true, 1), ("run", true, 3)]
+        {
+            let body = functions.iter().find(|body| body.name.strip_prefix("__nyar_fn_")
+                .and_then(|name| name.split_once('_')).is_some_and(|(_, short)| short.ends_with(name))).expect(name);
+            let calls = |symbol| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+            assert_eq!(calls("nyar_gc_v0_push_frame"), usize::from(frame), "{name}");
+            assert_eq!(calls("nyar_gc_v0_safepoint"), polls, "{name}");
+        }
     }
 
     #[test]
