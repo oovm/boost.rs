@@ -54,13 +54,23 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
             ([_, role], [receiver], result) if role == "length" && *receiver == window_type && *result == size => WindowOperation::Length,
             ([_, role], [receiver, _], SemanticType::Integer8 { signed: false })
                 if role == "read_byte" && *receiver == window_type && import.parameter_types.get(1) == Some(&size) => WindowOperation::ReadByte,
-            ([_, role], [receiver, _, _], SemanticType::Nominal { layout, .. })
-                if role == "copy_to_fresh_storage" && *receiver == window_type
-                    && import.parameter_types.get(1..) == Some(&[size.clone(), size])
-                    && signature.return_type != window_type
-                    && super::plain_storage::element(ctx, signature.return_type).is_some_and(|element|
-                        ctx.lower_type(element).ok() == Some(SemanticType::Integer8 { signed: false }))
-                    && super::plain_storage::fresh_holder_layout(ctx, signature.return_type) == Some(*layout) => WindowOperation::CopyToFreshStorage(*layout),
+            ([_, role], [receiver, _, _], _) if role == "copy_to_fresh_storage" => {
+                if *receiver != window_type || import.parameter_types.get(1..) != Some(&[size.clone(), size]) || signature.return_type == window_type {
+                    return Err(format!("invalid rooted byte window operation signature: {link}"));
+                }
+                let ty = signature.return_type;
+                let selected = ctx.linked().closed_host_representations.get(&ty).copied();
+                let layout = ctx.layout_for_type(ty);
+                let element = super::plain_storage::element(ctx, ty);
+                let supported = super::plain_storage::fresh_holder_layout(ctx, ty).filter(|layout| {
+                    matches!(&import.return_type, SemanticType::Nominal { layout: bound, .. } if layout == bound)
+                        && element.is_some_and(|element| ctx.lower_type(element).ok() == Some(SemanticType::Integer8 { signed: false }))
+                });
+                let Some(holder_layout) = supported else {
+                    return Err(format!("invalid rooted byte window operation signature: {link}: copy requires a fresh fixed byte holder; result={ty:?}, selected={selected:?}, layout={layout:?}, element={element:?}, carrier={}", import.return_type));
+                };
+                WindowOperation::CopyToFreshStorage(holder_layout)
+            }
             _ => return Err(format!("invalid rooted byte window operation signature: {link}")),
         };
         operations.insert(instance, operation);
