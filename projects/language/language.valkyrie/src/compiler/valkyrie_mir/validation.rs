@@ -546,7 +546,7 @@ impl ValkyrieMir {
                                     return Err(ValkyrieMirError::UnknownField { function: *key, field: *field });
                                 };
                                 if record.owner != *nominal {
-                                    return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, field: *field, nominal: *nominal });
+                                    return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, instruction: instruction.id, field: *field, nominal: *nominal });
                                 }
                                 if !function.value_types.get(value).is_some_and(|actual| matches_declared_type(linked, *actual, record.ty)) {
                                     return Err(ValkyrieMirError::FieldTypeMismatch { function: *key, field: *field, value: *value });
@@ -591,7 +591,7 @@ impl ValkyrieMir {
                             if replaced_declarations.contains(&owner.declaration)
                                 || !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty)
                             {
-                                return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, field: *field, nominal: record.owner });
+                                return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, instruction: instruction.id, field: *field, nominal: record.owner });
                             }
                             let field_result_matches = instruction
                                 .results
@@ -626,7 +626,7 @@ impl ValkyrieMir {
                             if replaced_declarations.contains(&owner.declaration)
                                 || !canonical_nominal_owner_matches(&linked, *object_ty, owner.ty)
                             {
-                                return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, field: *field, nominal: record.owner });
+                                return Err(ValkyrieMirError::FieldOwnerMismatch { function: *key, instruction: instruction.id, field: *field, nominal: record.owner });
                             }
                             if !function.value_types.get(value).is_some_and(|actual| matches_declared_type(&linked, *actual, record.ty)) {
                                 return Err(ValkyrieMirError::FieldTypeMismatch { function: *key, field: *field, value: *value });

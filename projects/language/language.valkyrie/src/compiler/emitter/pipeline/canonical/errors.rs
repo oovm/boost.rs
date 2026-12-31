@@ -56,8 +56,14 @@ pub fn error(module: &MirModule, code: &'static str, message: impl Into<String>)
 }
 pub fn canonical_error(module: &MirModule, program: &ValkyrieMirProgram, error: ValkyrieMirError) -> StructuredDiagnosticSet {
     let detail = match &error {
+        ValkyrieMirError::FieldOwnerMismatch { function, instruction, field, .. } => {
+            let declared_owner = program.linked.fields.get(field).and_then(|field| program.linked.nominal_instances.get(&field.owner))
+                .map(|owner| (owner.ty, program.linked.type_surface_spellings.get(&owner.declaration)));
+            format!("canonical MIR 校验失败: {error:?}{} declared_field_owner={declared_owner:?}",
+                describe_instruction(module, program, *function, *instruction))
+        }
         ValkyrieMirError::OperationResultTypeMismatch { function, instruction } => {
-            format!("canonical MIR 校验失败: {error:?}{}", describe_operation_result_mismatch(module, program, *function, *instruction))
+            format!("canonical MIR 校验失败: {error:?}{}", describe_instruction(module, program, *function, *instruction))
         }
         ValkyrieMirError::CallResultTypeMismatch { function, callee, value } => {
             format!("canonical MIR 校验失败: {error:?}{}", describe_call_result_mismatch(module, program, *function, *callee, *value))
@@ -96,7 +102,7 @@ fn describe_call_result_mismatch(
     format!(" (caller=`{caller}` callee=`{callee_symbol}` actual={actual:?} expected_return={expected:?})")
 }
 
-fn describe_operation_result_mismatch(
+fn describe_instruction(
     module: &MirModule,
     program: &ValkyrieMirProgram,
     function: ItemInstanceId,
@@ -121,11 +127,16 @@ fn describe_operation_result_mismatch(
             let describe = |value: &MirValueId| -> String {
                 let ty = func.value_types.get(value);
                 let kind = ty.and_then(|id| program.linked.types.get(id)).map(|row| &row.kind);
-                format!("{value:?}->{ty:?}/{kind:?}")
+                let selected = ty.and_then(|id| program.linked.closed_host_representations.get(id))
+                    .map(|id| (id, program.linked.type_surface_spellings.get(id), program.linked.aggregate_layout_by_type.get(id)));
+                format!("{value:?}->{ty:?}/{kind:?} selected={selected:?}")
             };
             let result_types: Vec<_> = instr.results.iter().map(describe).collect();
             let operand_hint = match &instr.operation {
                 ValkyrieMirOperation::Copy { source } => format!(" source={}", describe(source)),
+                ValkyrieMirOperation::FieldGet { object, .. } | ValkyrieMirOperation::FieldSet { object, .. } => {
+                    format!(" receiver={}", describe(object))
+                }
                 _ => String::new(),
             };
             return format!(" (function_symbol=`{symbol}` op={:?}{operand_hint} results=[{}])", instr.operation, result_types.join(", "));

@@ -784,6 +784,8 @@ pub enum ValkyrieMirError {
     FieldOwnerMismatch {
         /// 所在函数实例。
         function: ItemInstanceId,
+        /// Access or construction rejected by the frozen field owner.
+        instruction: InstructionId,
         /// 字段身份。
         field: FieldId,
         /// 声明的 owner 名义实例。

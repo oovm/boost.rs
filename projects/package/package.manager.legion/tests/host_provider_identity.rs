@@ -487,6 +487,7 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
 [host_contract] class Array<T> { fallback: T }
 [host_contract] micro create(value: i64) -> [i64]
 [host_contract] micro read<T>(value: [T]) -> T
+micro read_fallback(value: [i64]) -> i64 { return value.fallback }
 "#;
     let provider = r#"namespace adapter;
 [host_provider(std::collection::Array)] class Representation<U> { tag: u8, value: U }
@@ -545,6 +546,19 @@ private micro churn_0(seed: i64) { let temporary = wrap(seed) }
     let rejected = compile(&request, CompileOptions::default()).unwrap();
     assert!(!rejected.success && rejected.artifacts.is_empty());
     assert!(rejected.diagnostics.iter().any(|d| d.message().contains("no selected array construction binding")), "{:?}", rejected.diagnostics);
+
+    fs::write(root.join("app/source/main.v"), source.replace("std::collection::read(retained.array)", "std::collection::read_fallback(retained.array)")).unwrap();
+    let request = package_manager_legion::legion::plan(PlanRequest {
+        project_dir: root.join("app"), output_dir: Some(root.join("fallback-access")),
+        resolved: resolve_platform_target("node").unwrap(),
+    }).unwrap();
+    let rejected = compile(&request, CompileOptions::default()).unwrap();
+    assert!(!rejected.success && rejected.artifacts.is_empty());
+    assert!(rejected.diagnostics.iter().any(|d| {
+        let detail = d.message();
+        detail.contains("FieldOwnerMismatch") && detail.contains("read_fallback")
+            && detail.contains("receiver=") && detail.contains("selected=Some")
+    }), "{:?}", rejected.diagnostics);
 }
 
 /// A provider can introduce demand for another contract through an ordinary helper.
