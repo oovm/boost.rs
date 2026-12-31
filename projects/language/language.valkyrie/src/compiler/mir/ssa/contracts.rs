@@ -62,6 +62,7 @@ pub fn collect_host_runtime_callables(declaration_base: u32, instance_base: u32)
             symbol: NamePath::new(vec![Identifier::new(name)]),
             links: vec![ExternalImportLink::host(None, vec![name.to_string()])],
             parameter_types: vec![ValkyrieType::Utf8],
+            mutable_parameters: vec![false],
             instantiation_arguments: Vec::new(),
             return_type: ValkyrieType::Unit,
         });
@@ -96,6 +97,7 @@ pub(super) fn collect_external_call_contracts(
             symbol: crate::compiler::hir::symbols::stable_hir_function_name_path(&module.name, function),
             links,
             parameter_types: function.params.iter().map(|parameter| parameter.ty.clone()).collect(),
+            mutable_parameters: function.params.iter().map(|parameter| parameter.is_mutable).collect(),
             instantiation_arguments: Vec::new(),
             return_type: function.return_type.clone(),
         })
@@ -146,6 +148,7 @@ pub(super) fn collect_external_call_contracts(
                         symbol: crate::compiler::hir::symbols::stable_hir_function_name_path(&module.name, &callable.function),
                         links,
                         parameter_types: param_types,
+                        mutable_parameters: callable.function.params.iter().map(|parameter| parameter.is_mutable).collect(),
                         instantiation_arguments: callable.instantiation_arguments.clone(),
                         return_type,
                     })
@@ -174,6 +177,7 @@ pub(super) fn collect_external_call_contracts(
                         symbol,
                         links,
                         parameter_types: function.params.iter().map(|parameter| parameter.ty.clone()).collect(),
+                        mutable_parameters: function.params.iter().map(|parameter| parameter.is_mutable).collect(),
                         instantiation_arguments: Vec::new(),
                         return_type: function.return_type.clone(),
                     })

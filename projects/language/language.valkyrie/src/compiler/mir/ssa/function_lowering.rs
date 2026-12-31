@@ -149,6 +149,7 @@ pub(super) fn lower_function_semantic(
         instance: function.instance,
         return_type: resolved_return_type,
         param_types,
+        mutable_parameters: function.params.iter().map(|parameter| parameter.is_mutable).collect(),
         instantiation_arguments: Vec::new(),
         value_types: builder.value_types,
         entry: builder.entry,

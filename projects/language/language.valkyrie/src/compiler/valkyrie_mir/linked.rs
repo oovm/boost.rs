@@ -157,6 +157,8 @@ pub struct ItemInstanceRecord {
     pub declaration: ItemId,
     /// 完成代入后的参数类型身份，顺序与调用 ABI 一致。
     pub parameter_types: Vec<TypeId>,
+    /// Language write authority, in the same order as parameter types.
+    pub mutable_parameters: Vec<bool>,
     /// 完成代入后的返回类型身份。
     pub return_type: TypeId,
 }

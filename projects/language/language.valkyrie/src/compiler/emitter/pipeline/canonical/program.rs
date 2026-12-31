@@ -230,6 +230,7 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
                     .declaration
                     .ok_or_else(|| error(module, "CAN053", format!("函数 `{}` 缺少声明 identity", function.display_symbol)))?,
                 parameter_types: function.param_types.iter().map(|ty| type_id(&type_values, ty)).collect::<Result<_, _>>()?,
+                mutable_parameters: function.mutable_parameters.clone(),
                 return_type: type_id(&type_values, &function.return_type)?,
             },
         );
@@ -260,6 +261,7 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
                     .declaration
                     .ok_or_else(|| error(module, "CAN053", format!("导入 `{}` 缺少声明 identity", contract.symbol)))?,
                 parameter_types: contract.parameter_types.iter().map(|ty| type_id(&type_values, ty)).collect::<Result<_, _>>()?,
+                mutable_parameters: contract.mutable_parameters.clone(),
                 return_type: type_id(&type_values, &contract.return_type)?,
             },
         );

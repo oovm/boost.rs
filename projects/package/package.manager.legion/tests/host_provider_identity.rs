@@ -345,7 +345,7 @@ private micro allocate_words(count: u64) -> Representation<i64>
 [runtime("fixed-plain-storage/v0", "load")]
 private micro load_word(view: Representation<i64>, index: u64) -> i64
 [runtime("fixed-plain-storage/v0", "store")]
-private micro store_word(view: Representation<i64>, index: u64, value: i64) -> unit
+private micro store_word(mut view: Representation<i64>, index: u64, value: i64) -> unit
 [host_provider(std::collection::allocate)] micro allocate(count: u64) -> Representation<i64> {
     return allocate_words(count)
 }

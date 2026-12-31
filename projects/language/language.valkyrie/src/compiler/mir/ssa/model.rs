@@ -277,6 +277,8 @@ pub struct MirExternalCallContract {
     pub instantiation_arguments: Vec<ValkyrieType>,
     /// 语义导出声明的参数类型；禁止缺失后默认成空参数列表。
     pub parameter_types: Vec<ValkyrieType>,
+    /// Write authority declared for each parameter, in signature order.
+    pub mutable_parameters: Vec<bool>,
     /// 语义导出声明的返回类型。
     pub return_type: ValkyrieType,
 }
@@ -437,6 +439,8 @@ pub struct MirFunction {
     pub return_type: ValkyrieType,
     /// 函数参数类型列表，用于后端生成调用约定与方法签名。
     pub param_types: Vec<ValkyrieType>,
+    /// Write authority declared for each entry parameter, in signature order.
+    pub mutable_parameters: Vec<bool>,
     /// 单态化实例按声明泛型形参顺序冻结的实参类型；静态布局重定位与诊断使用。
     pub instantiation_arguments: Vec<ValkyrieType>,
     /// `SSA` 值的静态类型表，供调度校验与后续 lowering 使用。

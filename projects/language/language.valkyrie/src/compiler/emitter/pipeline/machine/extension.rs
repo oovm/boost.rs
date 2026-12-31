@@ -651,18 +651,18 @@ private micro view_length(view: OwnedBytes) -> u64
 [runtime("fixed-plain-storage/v0", "load")]
 private micro load_byte(view: OwnedBytes, index: u64) -> u8
 [runtime("fixed-plain-storage/v0", "store")]
-private micro store_byte(view: OwnedBytes, index: u64, value: u8) -> unit
+private micro store_byte(mut view: OwnedBytes, index: u64, value: u8) -> unit
 [runtime("fixed-plain-storage/v0", "allocate_zeroed")]
 private micro allocate_words(count: u64) -> OwnedWords
 [runtime("fixed-plain-storage/v0", "load")]
 private micro load_word(view: OwnedWords, index: u64) -> i64
 [runtime("fixed-plain-storage/v0", "store")]
-private micro store_word(view: OwnedWords, index: u64, value: i64) -> unit
+private micro store_word(mut view: OwnedWords, index: u64, value: i64) -> unit
 private micro convert(input: Window) -> Utf8Text {
     let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)
     return Utf8Text { storage: storage }
 }
-private micro inspect(view: OwnedBytes, index: u64, stress: bool) -> i64 {
+private micro inspect(mut view: OwnedBytes, index: u64, stress: bool) -> i64 {
     let count: u64 = view_length(view)
     let first: u8 = load_byte(view, index)
     if stress { churn_15(41_i64) }
@@ -675,7 +675,7 @@ private micro inspect(view: OwnedBytes, index: u64, stress: bool) -> i64 {
 private micro fixed_length(view: OwnedBytes) -> i64 { return view_length(view) as i64 }
 [export] micro copied_length(input: Utf8Text) -> i64 { return fixed_length(input.storage) }
 [export] micro just_constructed(input: Utf8Text) -> i64 { return 123_i64 }
-private micro inspect_words(view: OwnedWords, value: i64, count: i64, stress: bool) -> i64 {
+private micro inspect_words(mut view: OwnedWords, value: i64, count: i64, stress: bool) -> i64 {
     let before: i64 = load_word(view, 0_u64)
     let mut index: i64 = 0_i64
     let mut checksum: i64 = 0_i64
@@ -703,6 +703,13 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
         }
         // One for the allocating copy and one for the resulting record.
         let bulk = build(&bulk_source, Some((0, 0, 1, 2))).expect("verified bulk copy to fresh storage");
+        for (rejected, reason) in [
+            (bulk_source.replace("store_byte(mut view:", "store_byte(view:"), "invalid fixed storage operation signature"),
+            (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
+        ] {
+            let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
+            assert!(error.contains(reason), "{error}");
+        }
         for rejected in [
             bulk_source.replace("copy_window(input,", "copy_window(Window {},"),
             bulk_source.replace("class FixedBytes<T> {}", "class FixedBytes<T> { value: i64 }"),

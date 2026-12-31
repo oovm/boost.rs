@@ -69,6 +69,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let [link] = import.links.as_slice() else { return Err("a fixed storage operation must have exactly one binding".into()) };
         let invalid = || format!("invalid fixed storage operation signature: {link}");
         let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
+        let modes = &ctx.linked().item_instances.get(&instance).ok_or_else(invalid)?.mutable_parameters;
         let (receiver, rest) = signature.parameter_types.split_first().ok_or_else(invalid)?;
         let allocate = matches!(link.locator_segments(), [_, role] if role == "allocate_zeroed");
         let view = if allocate { signature.return_type } else { *receiver };
@@ -85,7 +86,8 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                 Access::AllocateZeroed(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
             ([_, role], [], ty) if role == "length" && *ty == size => Access::Length,
             ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
-            ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element => Access::Store,
+            ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element
+                && modes.as_slice() == [true, false, false] => Access::Store,
             _ => return Err(invalid()),
         };
         operations.insert(instance, Operation { access, width, signed });
@@ -123,6 +125,14 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                         {
                             return Err(format!("fixed storage access requires the exact entry view and bound signature: operation={instance:?}, function={}",
                                 ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
+                        }
+                        if matches!(access, Access::Store) {
+                            let receiver = (arguments[0], signature.parameter_types[0]);
+                            let modes = &ctx.linked().item_instances[&function.instance].mutable_parameters;
+                            if !function.parameters.iter().zip(modes).any(|(parameter, &writable)| *parameter == receiver && writable) {
+                                return Err(format!("fixed storage write requires a mutable entry view: function={}",
+                                    ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
+                            }
                         }
                     }
                     _ => {}

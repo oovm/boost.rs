@@ -1457,7 +1457,10 @@ pub fn validate_linked_types(linked: &LinkedSemanticProgram) -> Result<(), Valky
             validate_nominal_value_type(linked, referenced, &nominal_types)?;
         }
     }
-    for record in linked.item_instances.values() {
+    for (&instance, record) in &linked.item_instances {
+        if record.mutable_parameters.len() != record.parameter_types.len() {
+            return Err(ValkyrieMirError::ParameterModeArityMismatch { function: instance });
+        }
         for ty in record.parameter_types.iter().chain(std::iter::once(&record.return_type)) {
             validate_nominal_value_type(linked, *ty, &nominal_types)?;
         }

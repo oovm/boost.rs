@@ -474,6 +474,11 @@ pub struct ValkyrieMir {
 /// Canonical MIR 合同失败的确定性原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValkyrieMirError {
+    /// The frozen signature does not supply a mode for each parameter.
+    ParameterModeArityMismatch {
+        /// Callable whose parameter modes do not match its arity.
+        function: ItemInstanceId,
+    },
     /// 名义类型没有来自声明的值/引用语义。
     MissingNominalSemantics {
         /// 缺少语义的名义声明类型。
