@@ -1102,6 +1102,11 @@ unite NestedChoice {
     Empty
 }
 structure NestedRecord { choice: NestedChoice, marker: i64 }
+[runtime("typed-storage/v0", "insert")]
+private micro insert_nested_slot(mut owner: Reservation<NestedRecord>, index: u64, length: u64, value: NestedRecord) -> unit
+private micro prepend_nested(mut owner: Reservation<NestedRecord>, value: NestedRecord) {
+    insert_nested_slot(owner, 0_u64, 1_u64, value)
+}
 private micro nested_window(mut owner: Reservation<NestedRecord>) -> RetainedView<NestedRecord> {
     return keep_writable(owner, 0_u64, 1_u64)
 }
@@ -1116,8 +1121,9 @@ private micro remember_nested(seed: i64) -> RetainedView<NestedRecord> {
     let mut entry: StoredEntry = StoredEntry { cell: cell, marker: 17_i64 }
     let choice: NestedChoice = NestedChoice::Entry { value: entry }
     let original: NestedRecord = NestedRecord { choice: choice, marker: 4_i64 }
-    let mut owner: Reservation<NestedRecord> = reserve_typed::<NestedRecord>(1_u64)
-    add_typed(owner, 0_u64, original)
+    let mut owner: Reservation<NestedRecord> = reserve_typed::<NestedRecord>(2_u64)
+    add_typed(owner, 0_u64, NestedRecord { choice: NestedChoice::Number { value: 10_i64 }, marker: 1_i64 })
+    prepend_nested(owner, original)
     entry.marker = 99_i64
     return nested_window(owner)
 }

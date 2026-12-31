@@ -1769,7 +1769,7 @@ impl FunctionLowerer<'_> {
         }
 
         let output = matches!(access, Access::Load { .. }).then(|| self.require_output_local(instruction)).transpose()?;
-        let value = output.unwrap_or_else(|| locals[2]);
+        let value = output.unwrap_or_else(|| locals[if matches!(access, Access::Insert) { 3 } else { 2 }]);
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
         let append = self.temp_slot(scratch, 2)?;
@@ -1800,6 +1800,10 @@ impl FunctionLowerer<'_> {
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
             self.finish_storage_call(runtime, symbol)?;
             self.detach_storage_members(operation.element, output, 7)
+        } else if matches!(access, Access::Insert) {
+            let symbol = "nyar_gc_v0_storage_insert";
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], locals[2], address, width])?;
+            self.finish_storage_call(runtime, symbol)
         } else if matches!(access, Access::Replace { fixed: true }) {
             let symbol = "nyar_gc_v0_storage_replace_view";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;

@@ -198,6 +198,56 @@ fn visit_references(shape: &TraceRegion, read: impl Fn(usize) -> usize, mut visi
     }
 }
 
+fn move_storage_bytes(src: &[Cell<usize>], dst: &[Cell<usize>], src_offset: usize, dst_offset: usize, bytes: usize, same_backing: bool) {
+    let copy_chunk = |from: usize, to: usize, len: usize| {
+        debug_assert!(len > 0 && len <= WORD - to % WORD);
+        if from % WORD == 0 && len == WORD {
+            dst[to / WORD].set(src[from / WORD].get());
+            return;
+        }
+        let first = src[from / WORD].get().to_ne_bytes();
+        let first_len = len.min(WORD - from % WORD);
+        let cell = &dst[to / WORD];
+        let target = to % WORD;
+        let mut out = if len == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
+        out[target..target + first_len].copy_from_slice(&first[from % WORD..from % WORD + first_len]);
+        if first_len < len {
+            let second = src[from / WORD + 1].get().to_ne_bytes();
+            out[target + first_len..target + len].copy_from_slice(&second[..len - first_len]);
+        }
+        cell.set(usize::from_ne_bytes(out));
+    };
+    if same_backing && dst_offset > src_offset && dst_offset - src_offset < bytes {
+        let mut end = bytes;
+        while end != 0 {
+            let len = ((dst_offset + end - 1) % WORD + 1).min(end);
+            end -= len;
+            copy_chunk(src_offset + end, dst_offset + end, len);
+        }
+    } else {
+        let mut copied = 0;
+        while copied < bytes {
+            let len = (WORD - (dst_offset + copied) % WORD).min(bytes - copied);
+            copy_chunk(src_offset + copied, dst_offset + copied, len);
+            copied += len;
+        }
+    }
+}
+
+fn write_storage_bytes(storage: &[Cell<usize>], offset: usize, value: &[u8]) {
+    let mut written = 0;
+    while written < value.len() {
+        let byte = offset + written;
+        let cell = &storage[byte / WORD];
+        let start = byte % WORD;
+        let count = (WORD - start).min(value.len() - written);
+        let mut word = if count == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
+        word[start..start + count].copy_from_slice(&value[written..written + count]);
+        cell.set(usize::from_ne_bytes(word));
+        written += count;
+    }
+}
+
 /// Scan each element at most once across all discovered windows on a storage
 /// slot. Keep only the disjoint scanned intervals, independent of capacity.
 fn visit_new_elements(
@@ -721,42 +771,7 @@ impl NativeHeap {
         let bytes = count * element.bytes;
         let src = &source_backing.storage[source_backing.start..];
         let dst = &destination_backing.storage[destination_backing.start..];
-        // Copy by backing word inside the exclusive heap. The published
-        // source is already valid under this descriptor, and nothing can
-        // collect before the destination range is installed.
-        let copy_chunk = |from: usize, to: usize, len: usize| {
-            debug_assert!(len > 0 && len <= WORD - to % WORD);
-            if from % WORD == 0 && len == WORD {
-                dst[to / WORD].set(src[from / WORD].get());
-                return;
-            }
-            let first = src[from / WORD].get().to_ne_bytes();
-            let first_len = len.min(WORD - from % WORD);
-            let cell = &dst[to / WORD];
-            let target = to % WORD;
-            let mut out = if len == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
-            out[target..target + first_len].copy_from_slice(&first[from % WORD..from % WORD + first_len]);
-            if first_len < len {
-                let second = src[from / WORD + 1].get().to_ne_bytes();
-                out[target + first_len..target + len].copy_from_slice(&second[..len - first_len]);
-            }
-            cell.set(usize::from_ne_bytes(out));
-        };
-        if destination.storage == source.storage && dst_offset > src_offset && dst_offset - src_offset < bytes {
-            let mut end = bytes;
-            while end != 0 {
-                let len = ((dst_offset + end - 1) % WORD + 1).min(end);
-                end -= len;
-                copy_chunk(src_offset + end, dst_offset + end, len);
-            }
-        } else {
-            let mut copied = 0;
-            while copied < bytes {
-                let len = (WORD - (dst_offset + copied) % WORD).min(bytes - copied);
-                copy_chunk(src_offset + copied, dst_offset + copied, len);
-                copied += len;
-            }
-        }
+        move_storage_bytes(src, dst, src_offset, dst_offset, bytes, destination.storage == source.storage);
         let slot = self.by_address[&holder];
         self.windows.get_mut(&slot).expect("active storage owner").elements.end = end;
         Ok(())
@@ -814,6 +829,39 @@ impl NativeHeap {
         } {
             return Err(NativeHeapError::InvalidElementExtent);
         }
+        self.validate_storage_references(element, value)?;
+        let offset = (window.elements.start + index) * element.bytes;
+        write_storage_bytes(&backing.storage[backing.start..], offset, value);
+        if append {
+            let slot = self.by_address[&holder];
+            self.windows.get_mut(&slot).expect("active storage owner").elements.end += 1;
+        }
+        Ok(())
+    }
+
+    /// Inserts into the current owner range without changing any retained
+    /// window bounds. All checks precede the first write; no step collects.
+    pub fn insert_storage(&mut self, holder: usize, index: usize, expected_len: usize, value: &[u8]) -> Result<(), NativeHeapError> {
+        let window = self.storage_window(holder)?;
+        let backing = self.objects[window.storage].as_ref().expect("live storage edge");
+        let (element, capacity) = backing.elements.as_ref().expect("typed storage layout");
+        if window.access != WindowAccess::StorageOwner || window.elements.len() != expected_len
+            || index > expected_len || expected_len >= *capacity || value.len() != element.bytes
+        {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        self.validate_storage_references(element, value)?;
+        let base = (window.elements.start + index) * element.bytes;
+        let bytes = (expected_len - index) * element.bytes;
+        let storage = &backing.storage[backing.start..];
+        move_storage_bytes(storage, storage, base, base + element.bytes, bytes, true);
+        write_storage_bytes(storage, base, value);
+        let slot = self.by_address[&holder];
+        self.windows.get_mut(&slot).expect("active storage owner").elements.end += 1;
+        Ok(())
+    }
+
+    fn validate_storage_references(&self, element: &TraceRegion, value: &[u8]) -> Result<(), NativeHeapError> {
         let mut invalid = None;
         visit_references(element, |offset| usize::from_ne_bytes(value[offset..offset + WORD].try_into().unwrap()), |address| {
             if address != 0 && !self.by_address.contains_key(&address) {
@@ -821,22 +869,6 @@ impl NativeHeap {
             }
         });
         if let Some(address) = invalid { return Err(NativeHeapError::UnknownReference(address)); }
-        let offset = (window.elements.start + index) * element.bytes;
-        let mut written = 0;
-        while written < value.len() {
-            let byte = offset + written;
-            let cell = &backing.storage[backing.start + byte / WORD];
-            let start = byte % WORD;
-            let count = (WORD - start).min(value.len() - written);
-            let mut word = if count == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
-            word[start..start + count].copy_from_slice(&value[written..written + count]);
-            cell.set(usize::from_ne_bytes(word));
-            written += count;
-        }
-        if append {
-            let slot = self.by_address[&holder];
-            self.windows.get_mut(&slot).expect("active storage owner").elements.end += 1;
-        }
         Ok(())
     }
 

@@ -25,6 +25,7 @@ pub(super) enum Access {
     Replace { fixed: bool },
     Append,
     AppendRange,
+    Insert,
 }
 
 impl Access {
@@ -33,7 +34,7 @@ impl Access {
             Self::Reserve(_) => None,
             Self::View { writable, .. } => Some(writable),
             Self::Capacity | Self::Length | Self::Load { .. } => Some(false),
-            Self::Truncate | Self::Replace { .. } | Self::Append | Self::AppendRange => Some(true),
+            Self::Truncate | Self::Replace { .. } | Self::Append | Self::AppendRange | Self::Insert => Some(true),
         }
     }
 }
@@ -47,7 +48,7 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
-            || (matches!(self.access, Access::Load { .. } | Access::Replace { .. } | Access::Append) && self.element.is_value_box())
+            || (matches!(self.access, Access::Load { .. } | Access::Replace { .. } | Access::Append | Access::Insert) && self.element.is_value_box())
     }
 
     /// Only fixed holders can cache an address and bound across safepoints.
@@ -107,6 +108,8 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                 if unit && [1, 3, 4].into_iter().all(argument_is_size)
                     && plain_storage::fresh_holder_layout(ctx, *source).is_some()
                     && plain_storage::element(ctx, *source) == Some(element) => Access::AppendRange,
+            ("insert", [_, _, _, value], [true, false, false, false])
+                if unit && [1, 2].into_iter().all(argument_is_size) && *value == element => Access::Insert,
             ("load" | "load_view", [_, _], [false, false])
                 if argument_is_size(1) && signature.return_type == element =>
                 Access::Load { fixed: role == "load_view" },
@@ -142,7 +145,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                     let result_ok = match (operation.access, instruction.results.as_slice()) {
                         (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Length | Access::Load { .. }, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
-                        (Access::Truncate | Access::Replace { .. } | Access::Append | Access::AppendRange, []) => true,
+                        (Access::Truncate | Access::Replace { .. } | Access::Append | Access::AppendRange | Access::Insert, []) => true,
                         _ => false,
                     };
                     let invalid = || format!("reference storage access requires the exact entry holder and permission: operation={instance:?}, function={:?}", function.instance);

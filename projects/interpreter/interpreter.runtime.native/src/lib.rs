@@ -568,6 +568,60 @@ mod tests {
     }
 
     #[test]
+    fn insert_validates_before_mutating_live_owner_and_windows() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let refs = [0usize];
+        let element = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: word, reference_offsets: refs.as_ptr(), reference_count: 1 },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        unsafe {
+            let fresh = || {
+                let mut address = ptr::null_mut();
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, &mut address), Status::Ok);
+                address
+            };
+            let (owner, view, first, second, third) = (fresh(), fresh(), fresh(), fresh(), fresh());
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, owner, word, &element, 4), Status::Ok);
+            for (index, value) in [first, second].into_iter().enumerate() {
+                assert_eq!(nyar_gc_v0_storage_write(heap.0, owner, index, (&raw const value).cast(), word, 1), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, view, owner, 1, 2, 0), Status::Ok);
+            let insert = |holder, index, len, value: usize| nyar_gc_v0_storage_insert(heap.0, holder, index, len, (&raw const value).cast(), word);
+            let read = |holder, index| {
+                let mut value = 0usize;
+                assert_eq!(nyar_gc_v0_storage_read(heap.0, holder, index, (&raw mut value).cast(), word), Status::Ok);
+                value
+            };
+            assert_eq!(insert(owner, 0, 1, third.addr()), Status::InvalidArgument);
+            assert_eq!(insert(owner, 3, 2, third.addr()), Status::InvalidArgument);
+            assert_eq!(insert(view, 0, 1, third.addr()), Status::InvalidArgument);
+            assert_eq!(insert(owner, 0, 2, 1), Status::UnknownReference);
+            let mut len = 0;
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, owner, &mut len), Status::Ok);
+            assert_eq!(len, 2);
+            assert_eq!([read(owner, 0), read(owner, 1), read(view, 0)], [first.addr(), second.addr(), second.addr()]);
+            assert_eq!(insert(owner, 0, 2, third.addr()), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_write(heap.0, owner, 3, (&raw const third).cast(), word, 1), Status::Ok);
+            assert_eq!(insert(owner, 0, 4, first.addr()), Status::InvalidArgument);
+            assert_eq!([read(owner, 0), read(owner, 1), read(owner, 2), read(owner, 3)],
+                [third.addr(), first.addr(), second.addr(), third.addr()]);
+            assert_eq!(read(view, 0), first.addr());
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, view), Status::Ok);
+            let mut swept = 0;
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 3, "the owner and two references outside the window are dead");
+            assert_eq!(read(view, 0), first.addr());
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert_eq!(swept, 3, "the window, backing and last payload die together");
+        }
+    }
+
+    #[test]
     fn append_range_checks_both_ranges_and_retains_copied_edges() {
         let heap = Domain(nyar_gc_v0_create());
         let word = size_of::<usize>();

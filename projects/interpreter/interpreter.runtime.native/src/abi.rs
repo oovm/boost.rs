@@ -622,6 +622,22 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_write(
     heap.0.write_storage(holder.addr(), index, data, append != 0).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Inserts an element and publishes the extended owner range without collecting.
+///
+/// # Safety
+/// The caller must have the reservation's write grant and the verified closed
+/// element type. Input bytes (including padding) must be initialized and
+/// disjoint from the heap. The holder and active references must remain live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_insert(
+    heap: *mut Heap, holder: *const u8, index: usize, expected_len: usize, data: *const u8, len: usize,
+) -> Status {
+    if len == 0 { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    let data = match unsafe { descriptor_slice(data, len) } { Ok(data) => data, Err(status) => return status };
+    heap.0.insert_storage(holder.addr(), index, expected_len, data).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Replaces a traced element of a fixed writable view. Does not collect.
 ///
 /// # Safety
