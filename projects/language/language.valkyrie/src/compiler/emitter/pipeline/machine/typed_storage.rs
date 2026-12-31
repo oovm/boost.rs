@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use compiler_emitter::emitter_backend_machine::{ResolvedLayoutPlan, SUM_CARRIER_BYTES};
 use compiler_types::{ItemInstanceId, LayoutId, NominalInstanceId, StorageKind, TypeId};
 
 use super::{super::lane::LaneContext, plain_storage};
@@ -50,6 +51,19 @@ pub(super) enum Element {
     // layout, and use its own reference graph for the stored bytes.
     Record(LayoutId),
     Sum(NominalInstanceId),
+}
+
+impl Element {
+    pub(super) fn physical_extent(self, layouts: &ResolvedLayoutPlan) -> Result<(u32, u32), String> {
+        match self {
+            Self::Reference => Ok((8, 8)),
+            Self::Record(id) => {
+                let layout = layouts.layout(id).ok_or_else(|| format!("storage element lacks physical layout {id:?}"))?;
+                Ok((layout.size, layout.align))
+            }
+            Self::Sum(_) => Ok((SUM_CARRIER_BYTES as u32, 8)),
+        }
+    }
 }
 
 impl Operation {
@@ -122,6 +136,10 @@ fn sum_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<NominalInstanceId> {
     has_references.then_some(id)
 }
 
+pub(super) fn value_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<Element> {
+    record_value_layout(ctx, ty).map(Element::Record).or_else(|| sum_element(ctx, ty).map(Element::Sum))
+}
+
 pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
     let size = SemanticType::Integer64 { signed: false };
@@ -141,7 +159,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
         let element_type = match abi.as_str() {
             REFERENCE_ABI if is_reference_element(ctx, element) => Element::Reference,
-            VALUE_ABI => record_value_layout(ctx, element).map(Element::Record).or_else(|| sum_element(ctx, element).map(Element::Sum))
+            VALUE_ABI => value_element(ctx, element)
                 .ok_or_else(|| format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots"))?,
             _ => return Err(invalid()),
         };

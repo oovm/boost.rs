@@ -257,7 +257,7 @@ micro query<U>() -> usize
 [c("fixture.lib", "layout_alignment")]
 micro measure<U>() -> usize
 "#;
-    let source = r#"namespace app;
+    let mut source = String::from(r#"namespace app;
 using std.primitive;
 [export] micro small_first(first: bool) -> i64 {
     let small = core::query::<u8>() as i64
@@ -271,7 +271,61 @@ using std.primitive;
     if first { return large }
     return small
 }
-"#;
+"#);
+    if delivery.is_some() {
+        source.push_str(r#"
+class Cell { number: i64 }
+structure Pair { cell: Cell, marker: i64 }
+unite Choice {
+    [constructor]
+    Reference { value: Cell }
+    [constructor]
+    Number { value: i64 }
+}
+class Slots<T> {}
+[runtime("value-storage/v0", "reserve")]
+private micro reserve<T>(capacity: usize) -> Slots<T>
+[runtime("value-storage/v0", "append")]
+private micro append<T>(mut holder: Slots<T>, index: usize, value: T) -> unit
+[runtime("value-storage/v0", "load")]
+private micro load<T>(holder: Slots<T>, index: usize) -> T
+private micro fill<T>(mut holder: Slots<T>, first: T, second: T) {
+    append(holder, 0_usize, first)
+    append(holder, 1_usize, second)
+}
+private micro read<T>(holder: Slots<T>, index: usize) -> T { return load(holder, index) }
+private micro number(choice: Choice) -> i64 {
+    match choice {
+        case Reference(cell): return cell.number
+        case Number(number): return number
+    }
+}
+[export] micro record_extent(size: bool) -> i64 {
+    if size { return core::query::<Pair>() as i64 }
+    return core::measure::<Pair>() as i64
+}
+[export] micro choice_extent(size: bool) -> i64 {
+    if size { return core::query::<Choice>() as i64 }
+    return core::measure::<Choice>() as i64
+}
+[export] micro reference_extent(size: bool) -> i64 {
+    if size { return core::query::<Cell>() as i64 }
+    return core::measure::<Cell>() as i64
+}
+[export] micro adjacent_slots(seed: i64, record: bool, first_slot: bool) -> i64 {
+    let first: Cell = Cell { number: seed }
+    let second: Cell = Cell { number: 7_i64 }
+    let mut records: Slots<Pair> = reserve::<Pair>(2_usize)
+    fill(records, Pair { cell: first, marker: 19_i64 }, Pair { cell: second, marker: 29_i64 })
+    let mut choices: Slots<Choice> = reserve::<Choice>(2_usize)
+    fill(choices, Choice::Reference { value: read(records, 0_usize).cell }, Choice::Number { value: 83_i64 })
+    let mut index: usize = 1_usize
+    if first_slot { index = 0_usize }
+    if record { return read(records, index).marker }
+    return number(read(choices, index))
+}
+"#);
+    }
     let assembly = r#"# target x86_64-pc-windows-msvc
 # library fixture.lib
 # prototype uint64_t
@@ -291,7 +345,7 @@ layout_alignment:
     let target = "x86_64-pc-windows-msvc";
     write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
     write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider), ("layout.s", assembly)], target, Some("library"));
-    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", &source)], target, Some("library"));
     let request = plan_with_delivery(PlanRequest {
         project_dir: root.join("app"),
         output_dir: Some(root.join("dist")),
@@ -307,7 +361,19 @@ layout_alignment:
         assert.equal(addon.smallFirst(false), 8n);
         assert.equal(addon.largeFirst(true), 8n);
         assert.equal(addon.largeFirst(false), 1n);
-    "#, artifact.as_str()]).output().unwrap();
+        if (process.argv[2] === 'tracing') {
+            for (const [extent, bytes] of [[addon.recordExtent, 16n], [addon.choiceExtent, 16n], [addon.referenceExtent, 8n]]) {
+                assert.equal(extent(true), bytes);
+                assert.equal(extent(false), 8n);
+            }
+            for (const seed of [42n, -70000n]) {
+                assert.equal(addon.adjacentSlots(seed, true, true), 19n);
+                assert.equal(addon.adjacentSlots(seed, true, false), 29n);
+                assert.equal(addon.adjacentSlots(seed, false, true), seed);
+                assert.equal(addon.adjacentSlots(seed, false, false), 83n);
+            }
+        }
+    "#, artifact.as_str(), if delivery.is_some() { "tracing" } else { "unselected" }]).output().unwrap();
     assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
 
     fs::write(root.join("adapter/source/layout.s"), assembly.replace("mov rax, 0", "mov rax, [rcx]")).unwrap();

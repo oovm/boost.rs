@@ -1655,18 +1655,18 @@ impl FunctionLowerer<'_> {
         self.uses_failure_exit = true;
         // Access and allocation share this same physical element shape. In
         // particular, a scalar payload can occupy the same bytes as a reference.
-        let (bytes, alignment, references, tag_tests) = match operation.element {
-            Element::Reference => (8, 8, vec![0], Vec::new()),
+        let (bytes, alignment) = operation.element.physical_extent(self.layouts)?;
+        let (references, tag_tests) = match operation.element {
+            Element::Reference => (vec![0], Vec::new()),
             Element::Record(layout) => {
-                let (bytes, fields) = self.aggregate_fields(layout, "value storage")?;
-                let alignment = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
-                (bytes, alignment, self.traced_fields(layout, &fields)?, Vec::new())
+                let (_, fields) = self.aggregate_fields(layout, "value storage")?;
+                (self.traced_fields(layout, &fields)?, Vec::new())
             }
             Element::Sum(id) => {
                 let variants = &self.ctx.sum_representations()[&id].variants;
                 let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty)))
                     .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
-                (SUM_CARRIER_BYTES as u32, 8, Vec::new(), tags)
+                (Vec::new(), tags)
             }
         };
         let guarded = tag_tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
@@ -2077,8 +2077,7 @@ impl FunctionLowerer<'_> {
                     self.view.symbol
                 )
             })?;
-            let ty = self.ctx.lower_type(type_id)?;
-            let (size, alignment) = self.storage_layout_shape(&ty, 0)?;
+            let (size, alignment) = self.closed_storage_extent(type_id)?;
             let value = match property.as_str() {
                 "layout_size" => size,
                 "layout_alignment" => alignment,
@@ -2354,9 +2353,8 @@ impl FunctionLowerer<'_> {
         normalize(ty, &encodings)
     }
 
-    /// 机器 lane 的存储槽宽度与对齐。x86-64 槽统一为 8 字节：标量按自身宽度，
-    /// 其余聚合/文本/数组/闭包/sum 等一律以 8 字节堆对象或引用指针承载；
-    /// `Storage<T>`、指针解引用与数组元素步长都消费同一份表示事实。
+    /// Slot width and alignment for the existing boxed carrier ABI. This
+    /// counts an aggregate box pointer, not the bytes of the aggregate value.
     fn storage_layout_shape(&self, ty: &SemanticType, depth: usize) -> Result<(u64, u64), String> {
         let _ = depth;
         let width = match ty {
@@ -2384,6 +2382,30 @@ impl FunctionLowerer<'_> {
             }
         };
         Ok((width, width))
+    }
+
+    fn closed_storage_extent(&self, ty: compiler_types::TypeId) -> Result<(u64, u64), String> {
+        use super::typed_storage::{Element, is_reference_element, value_element};
+        let carrier = self.ctx.lower_type(ty)?;
+        if self.managed.is_none() {
+            return self.storage_layout_shape(&carrier, 0);
+        }
+        if let Some((width, _)) = super::operator::scalar_memory_shape(&carrier) {
+            return Ok((u64::from(width), u64::from(width)));
+        }
+        let element = if is_reference_element(self.ctx, ty)
+            || matches!(carrier, SemanticType::Utf8) && managed_value_reference(
+                self.ctx, ty, &carrier, self.text_constructor.map(|(_, layout)| layout),
+            )?
+        {
+            Element::Reference
+        } else if matches!(carrier, SemanticType::RawPointer { .. }) {
+            return Ok((8, 8));
+        } else {
+            value_element(self.ctx, ty).ok_or_else(|| format!("closed storage layout is not established for {ty:?} ({carrier})"))?
+        };
+        let (size, align) = element.physical_extent(self.layouts)?;
+        Ok((u64::from(size), u64::from(align)))
     }
 
     /// 堆数组元素 `T` 的冻结对象表示：`Array<T>` / `Storage<T>` 的物理偏移与元素步长。
