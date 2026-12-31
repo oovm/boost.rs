@@ -404,10 +404,25 @@ pub(crate) fn build_extension_input(
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
         text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
     })?;
+    let mut refusals = Vec::new();
     for instance in reachable {
-        ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
-        functions.push(lowerer::lower_function_with_collection_plan(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, &typed_operations, text_constructor, &non_collecting)?);
+        let view = ctx.view(instance).ok_or_else(|| format!("missing frozen callable view: {instance:?}"))?;
+        match lowerer::lower_function_with_collection_plan(
+            ctx, instance, reachable, &names, platform, &layouts, managed.then_some(NativeRuntimeLink::InImage),
+            &text_window_operations, &plain_operations, &typed_operations, text_constructor, &non_collecting,
+        ) {
+            Ok(function) if refusals.is_empty() => functions.push(function),
+            Ok(_) => {},
+            Err(error) => {
+                // The rest of the reachable bodies can be checked independently.
+                // No partial image may reach assembly or artifact publication.
+                if refusals.is_empty() { functions.clear(); }
+                refusals.push(format!("{} ({instance:?}): {error}", view.symbol));
+            },
+        }
+    }
+    if !refusals.is_empty() {
+        return Err(format!("{} reachable callable projections refused (first refusal per body):\n{}", refusals.len(), refusals.join("\n")));
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -1463,6 +1478,43 @@ console.log('Managed source storage: host input and literals, checked native rea
             assert!(output.status.success(), "{kind}: {}", String::from_utf8_lossy(&output.stderr));
             eprint!("{kind}: {}", String::from_utf8_lossy(&output.stdout));
         }
+    }
+
+    #[test]
+    fn projection_reports_independent_reachable_refusals_without_an_image() {
+        use crate::compiler::emitter::pipeline::lane::build_lane_context_with_private_callables;
+        use crate::compiler::hir::{ValkyrieCompiler, lowering::{CompilerSourceFile, CompilerSourceGroup}};
+        use crate::compiler::semantic::closure::source_group_closure_for_delivery;
+        use compiler_target::{ArtifactContract, TargetRequest};
+
+        let source = r#"namespace app;
+using std.primitive;
+[c("kernel32", "GetTickCount")] private micro tick() -> i64
+[c("kernel32", "GetTickCount64")] private micro tick64() -> i64
+[c("kernel32", "GetThreadLocale")] private micro locale() -> i64
+private micro unreachable_body() -> i64 { return locale() }
+[export] micro first() -> i64 { return tick() }
+[export] micro valid() -> i64 { return 42_i64 }
+[export] micro second() -> i64 { return tick64() }
+"#;
+        let groups = [CompilerSourceGroup::from_source_files("app", "app", vec![
+            CompilerSourceFile { path: "primitive.v".into(), source: "namespace std.primitive; [primitive(std::primitive::i64)] structure i64 {}".into() },
+            CompilerSourceFile { path: "app.v".into(), source: source.into() },
+        ], Vec::new()).as_entry()];
+        let closure = source_group_closure_for_delivery(&groups, &[], &[], "x86_64", true).unwrap();
+        let (program, private, _) = ValkyrieCompiler::default()
+            .compile_source_group_closure(&groups, &[], &[], &[], "x86_64", closure).unwrap();
+        let (fragment, data) = program.mir_program().linked.fragments.iter().next().unwrap();
+        let roots = data.export_names.keys().copied().collect::<Vec<_>>();
+        let ctx = build_lane_context_with_private_callables(&program, fragment, &roots, &private).unwrap();
+        let target = ResolvedTarget { request: TargetRequest::Node, platform: "x86_64-pc-windows-msvc".parse().unwrap(), contract: ArtifactContract::NodeApi };
+        let result = build_extension_input(&ctx, &target, true, None);
+        let Err(error) = result else { panic!("rejected bodies must prevent image construction") };
+        assert!(error.starts_with("2 reachable callable projections refused"), "{error}");
+        let refuses = |field: &str, caller: &str| error.lines().any(|line| line.contains(field) && line.contains(caller));
+        assert!(refuses("kernel32::GetTickCount ", "first"), "{error}");
+        assert!(refuses("kernel32::GetTickCount64 ", "second"), "{error}");
+        assert!(!error.contains("GetThreadLocale"), "{error}");
     }
 
     fn instance(index: u32) -> ItemInstanceId {
