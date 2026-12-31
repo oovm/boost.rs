@@ -15,9 +15,8 @@ pub mod window;
 
 pub use frame_loop::{FrameLoop, FrameLoopConfig, StepMode};
 pub use host::{
-    AppExit, CursorGrabPref, DrawBuffer2d, FrameSnapshot, NativeGamePlugin, OsCursorVisible, RenderFrame2d,
-    RenderSchedule2d, RenderSystem2d, RuntimeFailure, RuntimeHost2d, RustCommands, RustPhase, SparkRuntime,
-    SystemContext, SystemOrder, UiBuffer2d,
+    AppExit, CursorGrabPref, DrawBuffer2d, FrameSnapshot, NativeGamePlugin, OsCursorVisible, RenderFrame2d, RenderSchedule2d, RenderSystem2d,
+    RuntimeFailure, RuntimeHost2d, RustCommands, RustPhase, SparkRuntime, SystemContext, SystemOrder, UiBuffer2d,
 };
 pub use input::{
     InputError, InputEventKind, InputQueue, InputSnapshot, InputSource, InputState, KEY_ENTER, KEY_ESCAPE, KEY_SPACE, KeyCode, ScheduledInput,

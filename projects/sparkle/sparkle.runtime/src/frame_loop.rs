@@ -73,11 +73,7 @@ impl FrameLoopConfig {
 
 enum LoopClock {
     Variable,
-    Fixed {
-        step_ns: u64,
-        max_substeps: u32,
-        accumulator_ns: u128,
-    },
+    Fixed { step_ns: u64, max_substeps: u32, accumulator_ns: u128 },
     FixedHz(FixedClock),
 }
 
@@ -109,15 +105,7 @@ impl FrameLoop {
                 (LoopClock::FixedHz(clock), NANOS_PER_SECOND / u64::from(hz), 1.0 / hz as f32)
             }
         };
-        Self {
-            clock,
-            time_scale: scale,
-            paused: config.paused,
-            frame: 0,
-            last_report: FrameReport::default(),
-            step_ns,
-            step_seconds,
-        }
+        Self { clock, time_scale: scale, paused: config.paused, frame: 0, last_report: FrameReport::default(), step_ns, step_seconds }
     }
 
     /// 替换帧循环配置（宿主在启动前配置；重置时钟、帧号与余量）。
@@ -155,12 +143,7 @@ impl FrameLoop {
         self.frame = self.frame.saturating_add(1);
         let frame_index = self.frame;
         let paused = self.paused || self.time_scale == 0.0;
-        let scaled_ns = if paused {
-            0
-        }
-        else {
-            scaled_ns(dt_ns, self.time_scale)
-        };
+        let scaled_ns = if paused { 0 } else { scaled_ns(dt_ns, self.time_scale) };
 
         let report = if paused {
             match &mut self.clock {
@@ -177,13 +160,7 @@ impl FrameLoop {
                 LoopClock::FixedHz(clock) => {
                     self.step_ns = clock.step_nanos();
                     self.step_seconds = 1.0 / clock.hz() as f32;
-                    report_zero_fixed(
-                        frame_index,
-                        dt_ns,
-                        clock.max_steps_per_frame(),
-                        clock.remainder_scaled(),
-                        u64::from(clock.hz()),
-                    )
+                    report_zero_fixed(frame_index, dt_ns, clock.max_steps_per_frame(), clock.remainder_scaled(), u64::from(clock.hz()))
                 }
             }
         }
@@ -339,22 +316,12 @@ impl FrameLoop {
 }
 
 fn normalized_scale(scale: f32) -> f32 {
-    if scale.is_finite() {
-        scale.max(0.0)
-    }
-    else {
-        0.0
-    }
+    if scale.is_finite() { scale.max(0.0) } else { 0.0 }
 }
 
 fn scaled_ns(dt_ns: u64, scale: f32) -> u64 {
     let scaled = (dt_ns as f64) * (scale as f64);
-    if scaled >= u64::MAX as f64 {
-        u64::MAX
-    }
-    else {
-        scaled.round().max(0.0) as u64
-    }
+    if scaled >= u64::MAX as f64 { u64::MAX } else { scaled.round().max(0.0) as u64 }
 }
 
 fn report_zero(frame: u64, input_ns: u64, max_substeps: u32) -> FrameReport {
@@ -391,4 +358,3 @@ fn report_zero_fixed(frame: u64, input_ns: u64, max_substeps: u32, remainder_sca
         drop_policy: DropPolicy::DropExcessWholeSteps,
     }
 }
-

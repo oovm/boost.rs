@@ -9,9 +9,7 @@
 use std::time::Instant;
 
 use sparkle_input::Input;
-use sparkle_renderer::{
-    DrawList, FrameCtx, FrameTiming, UiRenderBatch, WindowConfig, WindowPump2d, WindowRenderer2d,
-};
+use sparkle_renderer::{DrawList, FrameCtx, FrameTiming, UiRenderBatch, WindowConfig, WindowPump2d, WindowRenderer2d};
 use sparkle_types::Color;
 
 use crate::{FrameLoopConfig, RuntimeHost2d, SparkRuntime};
@@ -33,12 +31,8 @@ where
     P: WindowPump2d,
 {
     let mut renderer = WindowRenderer2d::open_with_visibility(&window, visible)?;
-    let clear = Color::rgba(
-        window.clear_color[0] as f32,
-        window.clear_color[1] as f32,
-        window.clear_color[2] as f32,
-        window.clear_color[3] as f32,
-    );
+    let clear =
+        Color::rgba(window.clear_color[0] as f32, window.clear_color[1] as f32, window.clear_color[2] as f32, window.clear_color[3] as f32);
     let mut input = Input::default();
     let mut last = Instant::now();
     let mut timing = FrameTiming::default();
@@ -57,15 +51,7 @@ where
         renderer.pump_input(&mut input);
 
         let update_start = Instant::now();
-        let frame = FrameCtx {
-            input: &input,
-            dt,
-            dt_ns,
-            screen_w: width as f32,
-            screen_h: height as f32,
-            dpi_scale: 1.0,
-            timing,
-        };
+        let frame = FrameCtx { input: &input, dt, dt_ns, screen_w: width as f32, screen_h: height as f32, dpi_scale: 1.0, timing };
         pump.simulate(&frame);
         let update_secs = update_start.elapsed().as_secs_f32();
         renderer.set_cursor_grab(pump.cursor_grab());
@@ -103,11 +89,7 @@ where
 ///
 /// # Errors
 /// Returns an error string from window/GPU creation or presentation.
-pub fn run_runtime_with(
-    window: WindowConfig,
-    runtime: SparkRuntime,
-    loop_config: FrameLoopConfig,
-) -> Result<(), String> {
+pub fn run_runtime_with(window: WindowConfig, runtime: SparkRuntime, loop_config: FrameLoopConfig) -> Result<(), String> {
     let host = RuntimeHost2d::new(runtime.with_loop_config(loop_config.clone()), loop_config);
     run_window_2d(window, host)
 }
@@ -118,8 +100,10 @@ mod tests {
     use sparkle_renderer::WindowConfig;
     use sparkle_types::Rect;
 
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
 
     struct TwoFramePump {
         frames: Arc<AtomicU32>,
@@ -158,12 +142,8 @@ mod tests {
 
     #[test]
     fn hidden_window_runs_two_frames_with_texture_upload() {
-        let config = WindowConfig {
-            title: "sparkle-runtime-hidden-window-test".into(),
-            width: 96,
-            height: 64,
-            clear_color: [0.05, 0.06, 0.10, 1.0],
-        };
+        let config =
+            WindowConfig { title: "sparkle-runtime-hidden-window-test".into(), width: 96, height: 64, clear_color: [0.05, 0.06, 0.10, 1.0] };
         let frames = Arc::new(AtomicU32::new(0));
         let textured = Arc::new(AtomicU32::new(0));
         let pump = TwoFramePump { frames: frames.clone(), textured_frames: textured.clone() };

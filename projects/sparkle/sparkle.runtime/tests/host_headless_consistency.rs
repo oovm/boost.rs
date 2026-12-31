@@ -4,8 +4,8 @@ use sparkle_ecs::World;
 use sparkle_input::{ButtonState, Input, Key};
 use sparkle_renderer::{FrameCtx, WindowPump2d};
 use sparkle_runtime::{
-    FrameLoopConfig, FrameReport, FrameSnapshot, InputEventKind, InputSnapshot, KEY_SPACE, Runtime, RuntimeHost2d,
-    RustPhase, SparkRuntime, StepContext,
+    FrameLoopConfig, FrameReport, FrameSnapshot, InputEventKind, InputSnapshot, KEY_SPACE, Runtime, RuntimeHost2d, RustPhase, SparkRuntime,
+    StepContext,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

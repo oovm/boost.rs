@@ -4,8 +4,7 @@ use sparkle_ecs::World;
 use sparkle_input::Input;
 use sparkle_renderer::{DrawList, FrameCtx, FrameTiming, UiRenderBatch, WindowPump2d};
 use sparkle_runtime::{
-    AppExit, FrameLoopConfig, NativeGamePlugin, RenderFrame2d, RuntimeHost2d, RustPhase, SparkRuntime,
-    SystemContext, SystemOrder, UiBuffer2d,
+    AppExit, FrameLoopConfig, NativeGamePlugin, RenderFrame2d, RuntimeHost2d, RustPhase, SparkRuntime, SystemContext, SystemOrder, UiBuffer2d,
 };
 use sparkle_types::Color;
 
@@ -73,18 +72,13 @@ impl NativeGamePlugin for TestPlugin {
                 intent_log.lock().unwrap().push("intent");
             },
         );
-        runtime.add_system_ctx_with_order(
-            RustPhase::FixedUpdate,
-            "authority",
-            SystemOrder::default(),
-            move |ctx: &mut SystemContext<'_>| {
-                fixed_log.lock().unwrap().push("authority");
-                ctx.world.resources.get_mut::<Counts>().unwrap().fixed += 1;
-                if ctx.world.resources.get::<AppExit>().is_some_and(|exit| exit.requested) {
-                    // 退出请求在下一帧由 should_exit 读取。
-                }
-            },
-        );
+        runtime.add_system_ctx_with_order(RustPhase::FixedUpdate, "authority", SystemOrder::default(), move |ctx: &mut SystemContext<'_>| {
+            fixed_log.lock().unwrap().push("authority");
+            ctx.world.resources.get_mut::<Counts>().unwrap().fixed += 1;
+            if ctx.world.resources.get::<AppExit>().is_some_and(|exit| exit.requested) {
+                // 退出请求在下一帧由 should_exit 读取。
+            }
+        });
         runtime.add_render_fn("test_draw", move |world: &mut World, _frame: &RenderFrame2d, draw: &mut DrawList| {
             render_log.lock().unwrap().push("draw");
             world.resources.get_mut::<Counts>().unwrap().render += 1;
