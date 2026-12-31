@@ -7,7 +7,7 @@ use common::*;
 use sparkle_harness::Dx12OffscreenRenderer;
 use sparkle_harness::{
     Capabilities, CliCommand, CliContext, FramePlan, HarnessError, OffscreenError, OffscreenFrame, OffscreenQuad, OffscreenRenderer,
-    OffscreenScene, OffscreenStatus, Scenario, ScenarioResolver, ScenarioSpec, TestMode, execute_cli, run_offscreen_scenario,
+    OffscreenScene, OffscreenStatus, OffscreenTexture, Scenario, ScenarioResolver, ScenarioSpec, TestMode, execute_cli, run_offscreen_scenario,
 };
 use sparkle_runtime::Runtime;
 
@@ -151,6 +151,19 @@ fn frame_and_scene_validation_rejects_bad_inputs() {
     assert!(matches!(OffscreenScene::new(4, 4, [0.0; 4], Vec::new()), Err(OffscreenError::InvalidScene(_))));
     assert!(matches!(OffscreenScene::new(4, 4, [0.0; 4], vec![quad(0.0, 0.0, f32::NAN, 1.0, [1.0; 4])]), Err(OffscreenError::InvalidScene(_))));
     assert!(matches!(OffscreenFrame::new(2, 2, vec![0; 4]), Err(OffscreenError::SizeMismatch { expected: 16, actual: 4 })));
+    // 纹理四边形必须拒绝零尺寸、长度不匹配和非法 UV，不得把坏纹理静默当纯色渲染。
+    assert!(matches!(
+        OffscreenScene::new(4, 4, [0.0; 4], vec![OffscreenQuad::textured([0.0, 0.0], [2.0, 2.0], [1.0; 4], OffscreenTexture { width: 0, height: 1, rgba: Vec::new() })]),
+        Err(OffscreenError::InvalidScene(_))
+    ));
+    assert!(matches!(
+        OffscreenScene::new(4, 4, [0.0; 4], vec![OffscreenQuad::textured([0.0, 0.0], [2.0, 2.0], [1.0; 4], OffscreenTexture { width: 2, height: 2, rgba: vec![255; 15] })]),
+        Err(OffscreenError::InvalidScene(_))
+    ));
+    assert!(matches!(
+        OffscreenScene::new(4, 4, [0.0; 4], vec![OffscreenQuad::textured([0.0, 0.0], [2.0, 2.0], [1.0; 4], OffscreenTexture { width: 1, height: 1, rgba: vec![255; 4] }).with_uv([0.0, f32::NAN, 1.0, 1.0])]),
+        Err(OffscreenError::InvalidScene(_))
+    ));
     assert!(!TestMode::Offscreen.needs_window());
 }
 
