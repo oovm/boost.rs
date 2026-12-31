@@ -344,7 +344,12 @@ impl BatchConverter {
         let id = if let Some(&id) = self.glyph_ids.get(&key) {
             id
         } else {
-            let (w, h, rgba) = sparkle_renderer::rasterize_text_run(text, pixel_height, wide).map_err(BatchConvertError::Glyph)?;
+            #[cfg(windows)]
+            let raster = sparkle_renderer::rasterize_text_run(text, pixel_height, wide);
+            #[cfg(not(windows))]
+            let raster: Result<(u32, u32, Vec<u8>), String> =
+                Err("真实字形栅格化当前仅支持 Windows GDI；非 Windows 平台不生成替代字形".into());
+            let (w, h, rgba) = raster.map_err(BatchConvertError::Glyph)?;
             let id = TextureId(self.next_glyph_id);
             self.next_glyph_id = self.next_glyph_id.wrapping_add(1).max(0xF000_0000);
             self.textures.upload(id, w, h, rgba).map_err(BatchConvertError::Texture)?;
