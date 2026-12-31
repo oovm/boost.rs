@@ -1706,10 +1706,10 @@ impl FunctionLowerer<'_> {
     fn emit_typed_storage_operation(
         &mut self, instruction: &ValkyrieMirInstruction, operation: super::typed_storage::Operation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::{storage_element::{Element, is_reference_element}, typed_storage::Access};
+        use super::{storage_element::Element, typed_storage::Access};
         use X64TextInstruction as Lir;
-        use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
-            allocate_guarded_win64, allocate_traced_object_win64, allocate_typed_storage_win64};
+        use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64TagTest, Win64TraceRegion,
+            allocate_traced_object_win64, allocate_typed_storage_win64};
 
         let runtime = self.managed.as_ref().ok_or("reference storage requires a selected tracing domain")?.runtime;
         let heap = self.heap_slot();
@@ -1720,21 +1720,8 @@ impl FunctionLowerer<'_> {
         // Access and allocation share this same physical element shape. In
         // particular, a scalar payload can occupy the same bytes as a reference.
         let (bytes, alignment) = operation.element.physical_extent(self.layouts)?;
-        let (references, tag_tests) = match operation.element {
-            Element::Reference => (vec![0], Vec::new()),
-            Element::Record { layout, .. } => {
-                let (_, fields) = self.aggregate_fields(layout, "value storage")?;
-                (self.traced_fields(layout, &fields)?, Vec::new())
-            }
-            Element::Sum { nominal: id, .. } => {
-                let variants = &self.ctx.sum_representations()[&id].variants;
-                let utf8 = self.text_constructor.map(|(_, layout)| layout);
-                let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty, utf8)))
-                    .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
-                (Vec::new(), tags)
-            }
-            Element::Scalar { .. } | Element::RawPointer => (Vec::new(), Vec::new()),
-        };
+        let (references, tags) = self.storage_box_edges(operation.element)?;
+        let tag_tests: Vec<_> = tags.into_iter().map(|expected| [Win64TagTest::U32 { offset: 0, expected }]).collect();
         let guarded = tag_tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
         let region = Win64TraceRegion { bytes, references: &references, conditional: &guarded };
         if let Access::Reserve(layout) | Access::View { layout, .. } = access {
@@ -1786,33 +1773,33 @@ impl FunctionLowerer<'_> {
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
         let append = self.temp_slot(scratch, 2)?;
-        if matches!(operation.element, Element::Reference | Element::RawPointer | Element::Scalar { .. }) {
+        if !operation.element.is_value_box() {
             self.push(Lir::LoadSlotAddress(value));
         } else {
+            // Writes with nested value boxes take a private snapshot before
+            // publishing the slot. Bulk copies can share those snapshots:
+            // a load also detaches nested values before returning to MIR.
+            let working = self.temp_slot(scratch, 6)?;
             if let Some(output) = output {
-                let ready = self.fresh_label();
-                // Neither allocation nor the runtime copy can collect before
-                // the initialized box exists. The preceding safepoint roots
-                // the source holder; subsequent safepoints can root the box.
-                if guarded.is_empty() {
-                    self.reserve_temps(references.len() + 7);
-                    self.instructions.extend(allocate_traced_object_win64(runtime, heap, bytes, alignment,
-                        &references, scratch, ready, self.failure_label)?);
-                } else {
-                    let layout = Win64GuardedAllocation { alignment, prefix: region, tail: None };
-                    let (allocate, end) = allocate_guarded_win64(runtime, heap, layout, scratch, ready, self.failure_label)?;
-                    self.reserve_temps(usize::from(end - scratch));
-                    self.instructions.extend(allocate);
-                }
+                self.allocate_storage_box(operation.element, 7)?;
                 self.push(Lir::StoreSlot(output));
+                self.push(Lir::LoadSlot(output));
+            } else if !self.storage_nested_boxes(operation.element)?.is_empty() {
+                self.allocate_storage_box(operation.element, 7)?;
+                self.push(Lir::StoreSlot(working));
+                self.copy_storage_box(value, working, bytes, 7)?;
+                self.detach_storage_members(operation.element, working, 7)?;
+                self.push(Lir::LoadSlot(working));
+            } else {
+                self.push(Lir::LoadSlot(value));
             }
-            self.push(Lir::LoadSlot(value));
         }
         self.instructions.extend([Lir::StoreSlot(address), Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(width)]);
-        if output.is_some() {
+        if let Some(output) = output {
             let symbol = if matches!(access, Access::Load { fixed: true }) { "nyar_gc_v0_storage_read_view" } else { "nyar_gc_v0_storage_read" };
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
-            self.finish_storage_call(runtime, symbol)
+            self.finish_storage_call(runtime, symbol)?;
+            self.detach_storage_members(operation.element, output, 7)
         } else if matches!(access, Access::Replace { fixed: true }) {
             let symbol = "nyar_gc_v0_storage_replace_view";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
@@ -1823,6 +1810,113 @@ impl FunctionLowerer<'_> {
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width, append])?;
             self.finish_storage_call(runtime, symbol)
         }
+    }
+
+    fn storage_record_members(&self, ty: compiler_types::TypeId, layout: LayoutId) -> Result<Vec<(u32, super::storage_element::Element)>, String> {
+        use super::storage_element::{Element, record_members};
+        let fields = &self.layouts.layout(layout).ok_or("missing storage record extent")?.fields;
+        let utf8 = self.text_constructor.map(|(_, layout)| layout);
+        record_members(self.ctx, ty, layout)?.into_iter().zip(fields).map(|(member, field)| {
+            let plan = Element::classify(self.ctx, member, utf8)?.ok_or_else(|| format!("no storage plan for member {member:?}"))?;
+            let valid = match plan {
+                Element::Scalar { width, .. } => field.size >= u32::from(width) && matches!(field.size, 4 | 8),
+                _ => field.size == 8 && field.offset % 8 == 0,
+            };
+            if !valid { return Err(format!("invalid storage carrier for {ty:?}.{} ({member:?})", field.name)); }
+            Ok((field.offset, plan))
+        }).collect()
+    }
+
+    fn storage_sum_members(&self, nominal: NominalInstanceId) -> Result<Vec<(u32, super::storage_element::Element)>, String> {
+        use super::storage_element::{Element, sum_members};
+        let utf8 = self.text_constructor.map(|(_, layout)| layout);
+        sum_members(self.ctx, nominal).map(|(tag, member)| {
+            Element::classify(self.ctx, member, utf8)?.map(|plan| (tag, plan))
+                .ok_or_else(|| format!("no storage plan for {nominal:?} tag {tag} payload {member:?}"))
+        }).collect()
+    }
+
+    fn storage_box_edges(&self, element: super::storage_element::Element) -> Result<(Vec<u32>, Vec<u32>), String> {
+        use super::storage_element::Element;
+        let edge = |plan: Element| matches!(plan, Element::Reference) || plan.is_value_box();
+        Ok(match element {
+            Element::Reference => (vec![0], vec![]),
+            Element::Record { ty, layout, .. } => (self.storage_record_members(ty, layout)?.into_iter()
+                .filter_map(|(offset, plan)| edge(plan).then_some(offset)).collect(), vec![]),
+            Element::Sum { nominal, .. } => (vec![], self.storage_sum_members(nominal)?.into_iter()
+                .filter_map(|(tag, plan)| edge(plan).then_some(tag)).collect()),
+            _ => (vec![], vec![]),
+        })
+    }
+
+    fn storage_nested_boxes(&self, element: super::storage_element::Element) -> Result<Vec<(Option<u32>, u32, super::storage_element::Element)>, String> {
+        use super::storage_element::Element;
+        Ok(match element {
+            Element::Record { ty, layout, .. } => self.storage_record_members(ty, layout)?.into_iter()
+                .filter_map(|(offset, plan)| plan.is_value_box().then_some((None, offset, plan))).collect(),
+            Element::Sum { nominal, .. } => self.storage_sum_members(nominal)?.into_iter()
+                .filter_map(|(tag, plan)| plan.is_value_box().then_some((Some(tag), SUM_PAYLOAD_OFFSET as u32, plan))).collect(),
+            _ => vec![],
+        })
+    }
+
+    fn allocate_storage_box(&mut self, element: super::storage_element::Element, start: usize) -> Result<(), String> {
+        use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
+            allocate_guarded_win64, allocate_traced_object_win64};
+        let (bytes, alignment) = element.physical_extent(self.layouts)?;
+        let (references, tags) = self.storage_box_edges(element)?;
+        let runtime = self.managed.as_ref().ok_or("storage box requires a tracing domain")?.runtime;
+        let heap = self.heap_slot();
+        let base = self.reserve_temps(start + references.len() + 7);
+        let scratch = self.temp_slot(base, start)?;
+        let ready = self.fresh_label();
+        // The entire private snapshot is built between safepoints. Allocation,
+        // slot transfer and copying do not collect or run guest code.
+        if tags.is_empty() {
+            self.instructions.extend(allocate_traced_object_win64(runtime, heap, bytes, alignment, &references, scratch, ready, self.failure_label)?);
+        } else {
+            let tests: Vec<_> = tags.into_iter().map(|expected| [Win64TagTest::U32 { offset: 0, expected }]).collect();
+            let guarded: Vec<_> = tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect();
+            let prefix = Win64TraceRegion { bytes, references: &references, conditional: &guarded };
+            let (allocate, end) = allocate_guarded_win64(runtime, heap, Win64GuardedAllocation { alignment, prefix, tail: None }, scratch, ready, self.failure_label)?;
+            self.reserve_temps(usize::from(end - base));
+            self.instructions.extend(allocate);
+        }
+        Ok(())
+    }
+
+    fn copy_storage_box(&mut self, source: u16, target: u16, bytes: u32, start: usize) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        if bytes == 0 { return Ok(()); }
+        let base = self.reserve_temps(start + 1);
+        let size = self.temp_slot(base, start)?;
+        self.instructions.extend([Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(size), Lir::LoadSlotToRdx(size),
+            Lir::LoadSlotToRcx(source), Lir::LoadSlot(target), Lir::CopyBytes]);
+        Ok(())
+    }
+
+    fn detach_storage_members(&mut self, element: super::storage_element::Element, target: u16, start: usize) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        for (tag, offset, member) in self.storage_nested_boxes(element)? {
+            let next = self.fresh_label();
+            let base = self.reserve_temps(start + 2);
+            let source_slot = self.temp_slot(base, start)?;
+            let new_slot = self.temp_slot(base, start + 1)?;
+            if let Some(tag) = tag {
+                self.instructions.extend([Lir::LoadI64(i64::from(tag)), Lir::StoreSlot(source_slot), Lir::LoadSlot(target),
+                    Lir::LoadDwordFromRax, Lir::LoadSlotToRcx(source_slot), Lir::Operator(X86_64OperatorCode::I64CompareEqual), Lir::JumpIfZero(next)]);
+            }
+            let offset = i32::try_from(offset).map_err(|_| "storage field displacement overflow")?;
+            self.instructions.extend([Lir::LoadSlot(target), Lir::LoadFromRaxDisplacement(offset),
+                Lir::JumpIfZero(self.failure_label), Lir::StoreSlot(source_slot)]);
+            self.allocate_storage_box(member, start + 2)?;
+            self.push(Lir::StoreSlot(new_slot));
+            let (bytes, _) = member.physical_extent(self.layouts)?;
+            self.copy_storage_box(source_slot, new_slot, bytes, start + 2)?;
+            self.detach_storage_members(member, new_slot, start + 2)?;
+            self.instructions.extend([Lir::LoadSlotToRdx(new_slot), Lir::LoadSlot(target), Lir::StoreRdxToRaxDisplacement(offset), Lir::Label(next)]);
+        }
+        Ok(())
     }
 
     fn finish_storage_call(&mut self, runtime: NativeRuntimeLink<'_>, symbol: &str) -> Result<(), String> {

@@ -1094,6 +1094,63 @@ private micro inspect_choice(choice: StoredChoice) -> i64 {
     }
     return 0_i64
 }
+unite NestedChoice {
+    [constructor]
+    Entry { value: StoredEntry }
+    [constructor]
+    Number { value: i64 }
+    Empty
+}
+structure NestedRecord { choice: NestedChoice, marker: i64 }
+private micro nested_window(mut owner: Reservation<NestedRecord>) -> RetainedView<NestedRecord> {
+    return keep_writable(owner, 0_u64, 1_u64)
+}
+private micro nested_value(view: RetainedView<NestedRecord>) -> NestedRecord {
+    return read_retained(view, 0_u64)
+}
+private micro replace_nested_record(mut view: RetainedView<NestedRecord>, value: NestedRecord) {
+    replace_retained(view, 0_u64, value)
+}
+private micro remember_nested(seed: i64) -> RetainedView<NestedRecord> {
+    let cell: CapturedValue = CapturedValue { value: seed }
+    let mut entry: StoredEntry = StoredEntry { cell: cell, marker: 17_i64 }
+    let choice: NestedChoice = NestedChoice::Entry { value: entry }
+    let original: NestedRecord = NestedRecord { choice: choice, marker: 4_i64 }
+    let mut owner: Reservation<NestedRecord> = reserve_typed::<NestedRecord>(1_u64)
+    add_typed(owner, 0_u64, original)
+    entry.marker = 99_i64
+    return nested_window(owner)
+}
+private micro nested_score(value: NestedRecord) -> i64 {
+    match value.choice {
+        case Entry(item): return add_word(add_word(item.marker, item.cell.value), value.marker)
+        case Number(number): return add_word(number, value.marker)
+        case Empty: return value.marker
+    }
+}
+private micro mutate_nested(value: NestedRecord, seed: i64) {
+    match value.choice {
+        case Entry(item):
+            let mut cell: CapturedValue = item.cell
+            change_cell(cell, seed)
+        case Number(_): return
+        case Empty: return
+    }
+}
+[export] micro retained_nested(seed: i64, stress: bool) -> i64 {
+    let mut view: RetainedView<NestedRecord> = remember_nested(seed)
+    if stress { churn_15(61_i64) }
+    let original: NestedRecord = nested_value(view)
+    if equal_word(nested_score(original), add_word(seed, 21_i64)) {
+        mutate_nested(original, add_word(seed, 1_i64))
+        if equal_word(nested_score(nested_value(view)), add_word(seed, 22_i64)) {
+            replace_nested_record(view, NestedRecord { choice: NestedChoice::Number { value: 37_i64 }, marker: 5_i64 })
+            if stress { churn_15(67_i64) }
+            return add_word(nested_score(original), nested_score(nested_value(view)))
+        }
+    }
+    return 0_i64
+}
 type Callback = micro() -> i64;
 [runtime("typed-storage/v0", "reserve")]
 private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
@@ -1312,6 +1369,7 @@ for (const stress of [false, true]) {
     for (const seed of [133n, -5000000000n]) {
         assert.equal(addon.retainedEntry(seed, stress), seed + 20n);
         assert.equal(addon.retainedChoice(seed, stress), seed + 3n);
+        assert.equal(addon.retainedNested(seed, stress), seed + 64n);
     }
 }
 for (const capacity of [0n, 1n, 47n]) {

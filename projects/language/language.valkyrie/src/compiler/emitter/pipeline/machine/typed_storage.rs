@@ -47,7 +47,7 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
-            || (matches!(self.access, Access::Load { .. }) && matches!(self.element, Element::Record { .. } | Element::Sum { .. }))
+            || (matches!(self.access, Access::Load { .. } | Access::Replace { .. } | Access::Append) && self.element.is_value_box())
     }
 
     /// Only fixed holders can cache an address and bound across safepoints.
@@ -86,10 +86,10 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
         let holder = if role == "reserve" { signature.return_type } else { *params.first().ok_or_else(invalid)? };
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
-        let element_type = Element::classify(ctx, element, utf8)?.ok_or_else(|| format!(
-            "typed storage operation {link} has no closed physical plan for {element:?} ({})",
-            ctx.lower_type(element).map_or_else(|reason| reason, |ty| ty.to_string()),
-        ))?;
+        let unsupported = || format!("typed storage operation {link} has no closed physical plan for {element:?} ({})",
+            super::storage_element::describe(ctx, element));
+        let element_type = Element::classify(ctx, element, utf8).map_err(|reason| format!("{}: {reason}", unsupported()))?
+            .ok_or_else(unsupported)?;
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);
         let unit = import.return_type == SemanticType::Unit;
         let operation = match (role.as_str(), params, modes.as_slice()) {

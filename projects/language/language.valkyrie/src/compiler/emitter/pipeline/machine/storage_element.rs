@@ -14,7 +14,7 @@ pub(super) enum Element {
     Scalar { width: u8, signed: bool },
     RawPointer,
     Reference,
-    Record { layout: LayoutId, has_references: bool },
+    Record { ty: TypeId, layout: LayoutId, has_references: bool },
     Sum { nominal: NominalInstanceId, has_references: bool },
 }
 
@@ -42,8 +42,11 @@ impl Element {
         if matches!(carrier, SemanticType::RawPointer { .. }) {
             return Ok(Some(Self::RawPointer));
         }
-        Ok(record_value_layout(ctx, ty, utf8).map(|(layout, has_references)| Self::Record { layout, has_references })
-            .or_else(|| sum_element(ctx, ty, utf8).map(|(nominal, has_references)| Self::Sum { nominal, has_references })))
+        aggregate_element(ctx, ty, utf8, &mut Vec::new())
+    }
+
+    pub(super) fn is_value_box(self) -> bool {
+        matches!(self, Self::Record { .. } | Self::Sum { .. })
     }
 }
 
@@ -61,46 +64,81 @@ pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Opti
     ctx.has_object_reference(ty)
 }
 
-fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<(LayoutId, bool)> {
+pub(super) fn record_members(ctx: &LaneContext<'_>, ty: TypeId, layout: LayoutId) -> Result<Vec<TypeId>, String> {
     let linked = ctx.linked();
     let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
-    let layout = ctx.layout_for_type(ty)?;
-    let record = linked.nominal_instances.values().find(|item| item.ty == selected && item.semantics == NominalValueSemantics::Value)?;
-    let shape = ctx.aggregate_layouts().layout(layout)?;
-    // A field stored as a reference may share its target. A field that is
-    // itself a boxed value would need recursive value materialization and
-    // must remain rejected until that copy plan exists.
-    if shape.storage != StorageKind::Value || shape.fields.is_empty() || shape.fields.len() != record.fields.len() {
-        return None;
-    }
-    let mut has_references = false;
-    for index in 0..shape.fields.len() {
-        let field = ctx.field_type_for_layout_slot(layout, u32::try_from(index).ok()?)?;
-        if is_reference_element(ctx, field, utf8) {
-            has_references = true;
-        } else {
-            super::operator::scalar_memory_shape(&ctx.lower_type(field).ok()?)?;
+    let invalid = || format!("missing closed value members for {} ({ty:?}, {layout:?})", describe(ctx, ty));
+    let shape = ctx.aggregate_layouts().layout(layout).ok_or_else(invalid)?;
+    if shape.storage != StorageKind::Value { return Err(invalid()); }
+    let members = match linked.types.get(&selected).map(|row| &row.kind) {
+        Some(CanonicalTypeKind::Tuple(items)) => items.clone(),
+        Some(CanonicalTypeKind::LabeledTuple { fields }) => fields.iter().map(|(_, ty)| *ty).collect(),
+        _ => {
+            let record = linked.nominal_instances.values().find(|item| item.ty == selected && item.semantics == NominalValueSemantics::Value).ok_or_else(invalid)?;
+            if shape.fields.len() != record.fields.len() { return Err(invalid()); }
+            (0..shape.fields.len()).map(|i| {
+                ctx.field_type_for_layout_slot(layout, i as u32).ok_or_else(invalid)
+            }).collect::<Result<Vec<_>, _>>()?
         }
-    }
-    Some((layout, has_references))
+    };
+    if members.len() != shape.fields.len() { return Err(invalid()); }
+    Ok(members)
 }
 
-fn sum_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<(NominalInstanceId, bool)> {
-    let linked = ctx.linked();
-    // The carrier and its variant tags must be those of this exact closed
-    // sum. A representation replacement needs its own copy proof.
-    if linked.closed_host_representations.contains_key(&ty) { return None; }
-    let (&id, _) = linked.nominal_instances.iter().find(|(_, item)| item.ty == ty && item.semantics == NominalValueSemantics::Value)?;
-    let sum = ctx.sum_representations().get(&id)?;
-    let mut has_references = false;
-    for variant in sum.variants.values() {
-        if let Some(payload) = variant.payload_type {
-            if is_reference_element(ctx, payload, utf8) {
-                has_references = true;
-            } else {
-                super::operator::scalar_memory_shape(&ctx.lower_type(payload).ok()?)?;
-            }
+pub(super) fn describe(ctx: &LaneContext<'_>, ty: TypeId) -> String {
+    let display = |id| ctx.lower_type(id).map_or_else(|_| format!("{id:?}"), |ty| ty.to_string());
+    match ctx.linked().types.get(&ty).map(|row| &row.kind) {
+        Some(CanonicalTypeKind::Nominal { arguments, .. }) if !arguments.is_empty() => {
+            let args = arguments.iter().map(|&arg| format!("{arg:?}: {}", display(arg))).collect::<Vec<_>>().join(", ");
+            format!("{} [{args}]", display(ty))
         }
+        _ => display(ty),
     }
-    Some((id, has_references))
+}
+
+// Box edges belong to the machine trace graph, even for a language value
+// whose recursively contained fields have no reference identity. Only
+// reference values themselves can be copied by sharing those edges.
+fn member_has_edge(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>, active: &mut Vec<TypeId>) -> Result<bool, String> {
+    if is_reference_element(ctx, ty, utf8) { return Ok(true); }
+    let carrier = ctx.lower_type(ty)?;
+    if super::operator::scalar_memory_shape(&carrier).is_some() || matches!(carrier, SemanticType::RawPointer { .. }) {
+        return Ok(false);
+    }
+    if aggregate_element(ctx, ty, utf8, active)?.is_some() { return Ok(true); }
+    Err(format!("unsupported storage member {ty:?} ({})", describe(ctx, ty)))
+}
+
+pub(super) fn sum_members<'a>(ctx: &'a LaneContext<'_>, id: NominalInstanceId) -> impl Iterator<Item = (u32, TypeId)> + 'a {
+    ctx.sum_representations()[&id].variants.values().filter_map(|variant| variant.payload_type.map(|ty| (variant.tag, ty)))
+}
+
+fn aggregate_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>, active: &mut Vec<TypeId>) -> Result<Option<Element>, String> {
+    if active.contains(&ty) { return Err(format!("cyclic storage value {ty:?} ({})", describe(ctx, ty))); }
+    active.push(ty);
+    let result = (|| {
+        let linked = ctx.linked();
+        let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
+        if selected == ty && let Some((&id, sum)) = ctx.sum_representations().iter()
+            .find(|(id, _)| linked.nominal_instances.get(id).is_some_and(|item| item.ty == ty && item.semantics == NominalValueSemantics::Value))
+        {
+            let mut has_references = false;
+            for (&variant_id, variant) in &sum.variants {
+                if let Some(payload) = variant.payload_type {
+                    has_references |= member_has_edge(ctx, payload, utf8, active)
+                        .map_err(|reason| format!("variant {variant_id:?} payload: {reason}"))?;
+                }
+            }
+            return Ok(Some(Element::Sum { nominal: id, has_references }));
+        }
+        let Some(layout) = ctx.layout_for_type(ty) else { return Ok(None) };
+        let mut has_references = false;
+        for (slot, member) in record_members(ctx, ty, layout)?.into_iter().enumerate() {
+            has_references |= member_has_edge(ctx, member, utf8, active)
+                .map_err(|reason| format!("{layout:?} field {slot}: {reason}"))?;
+        }
+        Ok(Some(Element::Record { ty, layout, has_references }))
+    })();
+    active.pop();
+    result
 }
