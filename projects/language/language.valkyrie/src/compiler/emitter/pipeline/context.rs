@@ -76,8 +76,6 @@ pub struct CompilerBuildContext {
     pub wasm_package_kind: WasmPackageKind,
     /// Explicit runtime selection for managed Win64 Node extensions.
     pub win64_managed_extension: Option<Win64ManagedExtensionDelivery>,
-    /// Private source bindings for the selected native delivery.
-    pub(crate) native_guest_bindings: CompilerNativeGuestBindings,
     /// 装配层已按 target/profile 过滤的 host provider 选择结果。
     pub selected_host_providers: Vec<CompilerHostProviderBinding>,
     /// 因 `[gate(feature = "...")]` 未启用而被排除的 host provider（诊断事实）。
@@ -115,7 +113,6 @@ impl CompilerBuildContext {
             artifact_purpose: ArtifactPurpose::Application,
             wasm_package_kind,
             win64_managed_extension: None,
-            native_guest_bindings: CompilerNativeGuestBindings::default(),
             selected_host_providers: Vec::new(),
             gated_out_host_providers: Vec::new(),
             test_entry_names: Vec::new(),

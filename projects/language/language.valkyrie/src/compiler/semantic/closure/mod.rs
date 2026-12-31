@@ -60,6 +60,8 @@ pub struct SemanticClosure {
     pub primitive_identities: PrimitiveIdentityTable,
     /// 未能建立声明索引的 inventory 文件（`依赖组::路径` → 失败原因）。
     pub unindexed_source_files: BTreeMap<String, String>,
+    /// Private constructor selected by the Win64 Node delivery.
+    pub(crate) win64_node_utf8_input: Option<DeclarationKey>,
     /// 闭包稳定摘要。
     pub digest: String,
 }
@@ -109,6 +111,8 @@ pub enum SemanticClosureError {
     },
     /// A requested private callable is outside the frozen source inventory.
     PrivateCallableNotFound(DeclarationKey),
+    /// The active representation has invalid or competing source construction bindings.
+    Win64NodeUtf8Input(String),
     /// 同一 provider 符号命中多个声明身份：不得择一继续。
     HostProviderAmbiguous {
         /// 绑定中的 provider 稳定符号。
@@ -181,6 +185,7 @@ impl std::fmt::Display for SemanticClosureError {
             Self::PrivateCallableNotFound(key) => {
                 write!(formatter, "private callable `{}` is absent from the source inventory", key.encoded())
             }
+            Self::Win64NodeUtf8Input(reason) => write!(formatter, "Win64 Node UTF-8 input: {reason}"),
             Self::HostProviderAmbiguous { symbol, declarations } => {
                 write!(formatter, "host provider `{symbol}` 在语义源码闭包中命中多个声明身份: {declarations:?}")
             }
@@ -224,5 +229,5 @@ pub use plan::{
     micro_declaration_key, plan_semantic_closure, plan_semantic_closure_with_host_bindings, source_group_closure,
     source_group_closure_selecting_host_providers, source_group_closure_with_host_bindings,
 };
-pub(crate) use plan::source_group_closure_with_private_callables;
+pub(crate) use plan::source_group_closure_for_delivery;
 pub use retain::retain_demanded_declarations;

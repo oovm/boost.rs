@@ -523,9 +523,29 @@ fn read_compile_evidence_digest(output_dir: &Path) -> LegionResult<Option<Compil
 
 #[doc(hidden)]
 pub fn expected_resolver_compile_evidence(plan: &BuildPlan) -> LegionResult<CompileEvidenceDigest> {
+    expected_resolver_compile_evidence_for_delivery(plan, None)
+}
+
+pub(crate) fn expected_resolver_compile_evidence_for_delivery(
+    plan: &BuildPlan,
+    delivery: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+) -> LegionResult<CompileEvidenceDigest> {
     let groups = compile_source_snapshot(&plan.project.semantic_source_groups)?;
     let host_bindings = crate::legion::workspace::planner::compiler_host_provider_bindings(&plan.project.selected_host_providers)?;
-    Ok(expected_resolver_compile_evidence_from_groups(&groups, &host_bindings, compile_arch(plan)))
+    let Some(delivery) = delivery else {
+        return Ok(expected_resolver_compile_evidence_from_groups(&groups, &host_bindings, compile_arch(plan)));
+    };
+    use language_valkyrie::compiler::emitter::pipeline::{host_provider_binding_hash_for_bindings, win64_node_source_evidence};
+    let (semantic_closure_hash, native_guest_utf8_input_binding) = win64_node_source_evidence(&groups, &host_bindings, compile_arch(plan))
+        .map_err(|error| LegionError::msg(error.to_string()))?;
+    Ok(CompileEvidenceDigest {
+        semantic_closure_hash,
+        native_guest_utf8_input_binding,
+        canonical_surface_hash: String::new(),
+        host_provider_binding_hash: host_provider_binding_hash_for_bindings(&host_bindings),
+        generated_source_hash: String::new(),
+        win64_managed_runtime_sha256: delivery.runtime_sha256().to_owned(),
+    })
 }
 
 /// 与 build 阶段共用同一架构键，保证 compile evidence 可比较。

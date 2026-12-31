@@ -8,7 +8,7 @@ use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, W
 use data_checksum::sha2::Sha256;
 use package_manager_legion::{
     execution::{check_artifact_fresh, check_artifact_fresh_for_delivery},
-    legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target},
+    legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target},
     product::{BuildOptions, Win64NodeDelivery, Win64NodeDeliveryRequest, build_project_with_delivery},
 };
 
@@ -53,10 +53,9 @@ micro make(seed: i64) -> Pair { return Pair { cell: Cell { value: seed }, number
 }
 "#;
     let build = |project: &std::path::Path, output_dir: &std::path::Path, target: &str| {
-        let mut plan = plan(PlanRequest { project_dir: project.to_owned(), output_dir: Some(output_dir.to_owned()),
-            resolved: resolve_platform_target(target).unwrap() }).unwrap();
-        plan.win64_managed_extension = Some(delivery.clone());
-        compile(&plan, CompileOptions::default()).unwrap()
+        let plan = plan_with_delivery(PlanRequest { project_dir: project.to_owned(), output_dir: Some(output_dir.to_owned()),
+            resolved: resolve_platform_target(target).unwrap() }, Some(delivery.clone()));
+        compile(&plan.unwrap(), CompileOptions::default()).unwrap()
     };
     fs::write(root.join("source/main.v"), source).unwrap();
     let request = Win64NodeDeliveryRequest {
@@ -172,9 +171,9 @@ using std.primitive;
     assert!(!unsupported.success && unsupported.artifacts.is_empty());
     assert!(unsupported.diagnostics.iter().any(|d| d.message().contains("verified guest text boundary binding")), "{:?}", unsupported.diagnostics);
 
-    let wrong_target = build(root, &root.join("native"), "native");
-    assert!(!wrong_target.success && wrong_target.artifacts.is_empty());
-    assert!(wrong_target.diagnostics.iter().any(|d| d.message().contains("requires a Win64 Node-API extension")), "{:?}", wrong_target.diagnostics);
+    let wrong_target = plan_with_delivery(PlanRequest { project_dir: root.to_owned(), output_dir: Some(root.join("native")),
+        resolved: resolve_platform_target("native").unwrap() }, Some(delivery.clone()));
+    assert!(wrong_target.unwrap_err().to_string().contains("requires a Win64 Node-API extension"));
 
     // An ordinary private body is neither an export nor a construction binding.
     // Leave an unsupported private body beside the entry to exercise demand pruning.
@@ -200,4 +199,11 @@ private micro utf8_from_host_window(input: utf8) -> utf8 {{ return input }}")).u
     let refused = build(root, &root.join("decoy-constructor"), "node");
     assert!(!refused.success && refused.artifacts.is_empty());
     assert!(refused.diagnostics.iter().any(|d| d.message().contains("verified guest text boundary binding")), "{:?}", refused.diagnostics);
+    let impersonating = format!("{text}\n[win64_node_utf8_input(std::text::Utf8Text)]\nprivate micro named_role(input: utf8) -> utf8 {{ return input }}");
+    fs::write(root.join("source/main.v"), impersonating).unwrap();
+    let outside_owner = build_project_with_delivery(&BuildOptions {
+        project_dir: root.to_owned(), target: Some("node".into()), output_dir: Some(root.join("outside-owner")),
+    }, Some(&checked_delivery));
+    assert!(!outside_owner.ok && outside_owner.artifacts.is_empty(), "{outside_owner:?}");
+    assert!(outside_owner.error.unwrap().contains("verified guest text boundary binding"));
 }

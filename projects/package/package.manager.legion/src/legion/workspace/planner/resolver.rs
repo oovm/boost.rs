@@ -234,8 +234,22 @@ impl WorkspaceResolver {
 
     /// 按请求生成构建计划：解析构建目标、依赖与源码闭包。
     pub fn build_plan(&self, request: &BuildRequest) -> PlannerResult<BuildPlan> {
+        self.build_plan_with_delivery(request, None)
+    }
+
+    pub(crate) fn build_plan_with_delivery(
+        &self, request: &BuildRequest,
+        delivery: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+    ) -> PlannerResult<BuildPlan> {
+        use compiler_emitter::emitter_backend_machine::X64Platform;
+        let managed_win64_node = delivery.is_some();
+        if managed_win64_node && (request.resolved.contract != compiler_target::ArtifactContract::NodeApi
+            || !X64Platform::from_canonical(request.resolved.platform).is_ok_and(X64Platform::is_windows))
+        {
+            return Err(PlannerError::CompileFailed { message: "selected managed runtime requires a Win64 Node-API extension".into() });
+        }
         if let Some(ctx) = &self.single_script {
-            return self.build_plan_for_manifest(ctx.project_dir.clone(), &ctx.manifest, request);
+            return self.build_plan_for_manifest(ctx.project_dir.clone(), &ctx.manifest, request, managed_win64_node);
         }
 
         let project_dir = if self.workspace_manifest.is_none() {
@@ -264,7 +278,7 @@ impl WorkspaceResolver {
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), managed_win64_node)?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -343,7 +357,7 @@ impl WorkspaceResolver {
         source_files.sort();
         source_files.dedup();
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), false)?;
         let test_entries = test_entry_names(&semantic_source_groups, build_target.target.arch.as_str())?;
 
         Ok((
@@ -540,7 +554,9 @@ impl WorkspaceResolver {
         Ok(())
     }
 
-    fn build_plan_for_manifest(&self, project_dir: PathBuf, manifest: &ProjectManifest, request: &BuildRequest) -> PlannerResult<BuildPlan> {
+    fn build_plan_for_manifest(
+        &self, project_dir: PathBuf, manifest: &ProjectManifest, request: &BuildRequest, managed_win64_node: bool,
+    ) -> PlannerResult<BuildPlan> {
         let build_target = select_build_target(manifest, &request.resolved.platform)
             .ok_or_else(|| PlannerError::MissingBuildTarget { project: manifest.name.clone(), target: request.resolved.platform.clone() })?;
 
@@ -553,7 +569,7 @@ impl WorkspaceResolver {
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str())?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), managed_win64_node)?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -709,9 +725,10 @@ fn host_inventory_for_groups(
     build_target: &BuildTargetSpec,
     enabled_features: Option<&std::collections::BTreeSet<String>>,
     host_abi: &str,
+    managed_win64_node: bool,
 ) -> PlannerResult<super::host::HostInventory> {
     let arch = build_target.target.arch.as_str();
     let mut features = enabled_features.cloned().unwrap_or_default();
     features.insert(format!("host_abi:{host_abi}"));
-    collect_host_inventory(semantic_source_groups, target, arch, Some(&features))
+    collect_host_inventory(semantic_source_groups, target, arch, Some(&features), managed_win64_node)
 }

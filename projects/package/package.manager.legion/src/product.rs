@@ -196,10 +196,8 @@ pub fn build_project_with_delivery(options: &BuildOptions, delivery: Option<&Win
         .name("legion-build".into())
         .stack_size(WORKER_STACK_SIZE)
         .spawn(move || {
-            let mut build_plan = plan(PlanRequest { project_dir, resolved, output_dir }).map_err(LegionError::Planner)?;
-            if let Some(delivery) = delivery {
-                build_plan.win64_managed_extension = Some(delivery.0);
-            }
+            let build_plan = crate::legion::api::plan_with_delivery(PlanRequest { project_dir, resolved, output_dir }, delivery.map(|delivery| delivery.0))
+                .map_err(LegionError::Planner)?;
             compile(&build_plan, CompileOptions::default())
         })
         .expect("failed to spawn legion build thread");

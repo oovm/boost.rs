@@ -11,10 +11,11 @@ use std::path::Path;
 
 use crate::compiler::{
     emitter::assembly::{assemble_fragment_with_delivery, build_output_surface_counts, plan_artifacts_from_compiled_program},
-    hir::lowering::{CompilerSourceGroup, CompilerSourceInput, ValkyrieCompiler},
+    hir::lowering::{CompilerSourceGroup, CompilerSourceInput, HirError, ValkyrieCompiler},
+    semantic::closure::source_group_closure_for_delivery,
 };
 
-use super::{context::CompilerBuildContext, evidence::CompilerCompileEvidence};
+use super::{context::{CompilerBuildContext, CompilerNativeGuestBindings}, evidence::CompilerCompileEvidence};
 
 /// Wasm artifact surface 合同校验失败（结构化，不包装成 Display 文本）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub struct CompilerBuildBundle {
     win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
     private_delivery_instances: Vec<compiler_types::ItemInstanceId>,
     utf8_input_constructor: Option<compiler_types::ItemInstanceId>,
+    utf8_input_binding: String,
     test_entry_names: Vec<String>,
 }
 
@@ -82,25 +84,26 @@ pub fn compile_source_groups_to_backend_bundle(
     {
         return Err(PipelineError::msg("selected managed runtime requires a Win64 Node-API extension"));
     }
-    let private_roots = context.native_guest_bindings.roots();
-    if !private_roots.is_empty() && context.win64_managed_extension.is_none() {
-        return Err(PipelineError::msg("private delivery callables require a managed Win64 delivery"));
-    }
     // 编译单元入口清空诊断暂存汇：本单元内各检查阶段记录的可恢复诊断
     // 都属于本单元，失败路径由调用方一次性取出渲染，不带上一单元的残留。
     crate::compiler::diagnostics::pending::clear_pending_diagnostics();
-    let (compiled_program, private_delivery_instances, semantic_closure_hash) = compiler.compile_source_groups_with_private_callables(
+    let closure = source_group_closure_for_delivery(groups, &context.selected_host_providers, &[], &context.arch,
+        context.win64_managed_extension.is_some()).map_err(HirError::from)?;
+    let guest_bindings = CompilerNativeGuestBindings { utf8_input_constructor: closure.win64_node_utf8_input.clone(), ..Default::default() };
+    let private_roots = guest_bindings.roots();
+    let (compiled_program, private_delivery_instances, semantic_closure_hash) = compiler.compile_source_group_closure(
         groups,
         &context.selected_host_providers,
         &context.gated_out_host_providers,
         &private_roots,
         &context.arch,
+        closure,
     )?;
     // 产物化前的最终边界：任何阶段遗留在暂存汇中的 Error 级诊断都必须在产物落盘前收口，
     // 不允许带被丢弃项的编译单元产出产物。
     crate::compiler::hir::lowering::HirError::reject_pending_errors()?;
     let artifact_plan = plan_artifacts_from_compiled_program(&compiled_program, context.resolved.platform.clone())?;
-    let utf8_input_constructor = context.native_guest_bindings.resolved_utf8_constructor(&private_roots, &private_delivery_instances)
+    let utf8_input_constructor = guest_bindings.resolved_utf8_constructor(&private_roots, &private_delivery_instances)
         .map_err(PipelineError::msg)?;
     let bundle = CompilerBuildBundle {
         compiled_program,
@@ -112,6 +115,7 @@ pub fn compile_source_groups_to_backend_bundle(
         win64_managed_extension: context.win64_managed_extension.clone(),
         private_delivery_instances,
         utf8_input_constructor,
+        utf8_input_binding: guest_bindings.utf8_input_binding_digest(),
         test_entry_names: context.test_entry_names.clone(),
     };
     validate_artifact_surface(&bundle)?;
@@ -140,7 +144,7 @@ pub fn compile_source_groups_to_artifacts(
     );
     if let Some(delivery) = &bundle.win64_managed_extension {
         evidence.win64_managed_runtime_sha256 = delivery.runtime_sha256().to_owned();
-        evidence.native_guest_utf8_input_binding = context.native_guest_bindings.utf8_input_binding_digest();
+        evidence.native_guest_utf8_input_binding = bundle.utf8_input_binding.clone();
     }
     let driver = compiler_emitter::compile_frontend_bundle_with_bundled_backends(
         &bundle,

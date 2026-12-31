@@ -351,7 +351,9 @@ pub(crate) fn build_extension_input(
         match (first_text_input, utf8_input_constructor) {
             (Some(method), None) => return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name)),
             (None, None) if has_text_literals => return Err("managed UTF-8 literals need a verified guest text constructor binding".into()),
-            (None, Some(_)) if !has_text_literals => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs or literals".into()),
+            // Source demand is deliberately conservative (e.g. a quote can
+            // settle to char). Still verify the selected private body; publish
+            // no host text conversion when the boundary does not need it.
             (_, Some(instance)) => {
                 let (layout, operations) = verify_managed_text_constructor(ctx, instance, &exports)?;
                 if has_text_literals { verify_literal_constructor_closure(ctx, instance)?; }
@@ -497,7 +499,7 @@ mod tests {
         use crate::compiler::hir::{ValkyrieCompiler, lowering::{CompilerSourceFile, CompilerSourceGroup}};
         use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionTools, Win64ManagedRuntimeArchive, X64TextInstruction as Lir, assemble_win64_managed_extension_image};
         use compiler_target::{ArtifactContract, TargetRequest};
-        use compiler_types::{DeclarationKey, DeclarationKind};
+        use crate::compiler::semantic::closure::source_group_closure_for_delivery;
         use data_checksum::sha2::Sha256;
 
         let primitives = ["i64", "u64", "u8"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
@@ -510,6 +512,7 @@ class Escape { captured: Window }
 [x86_64_operator("long.compare_equal")] private micro is_zero_count(left: i64, right: i64) -> bool
 [runtime("readonly-byte-window/v0", "length")] private micro length(input: Window) -> u64
 [runtime("readonly-byte-window/v0", "read_byte")] private micro byte_at(input: Window, index: u64) -> u8
+[win64_node_utf8_input(std::text::Utf8Text)]
 private micro convert(input: Window) -> Utf8Text {
     let n: u64 = length(input)
     if is_zero_count(n as i64, 0_i64) { return Utf8Text { count: 0_u64, byte: 0_u64 } }
@@ -582,12 +585,11 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
                 CompilerSourceFile { path: "text.v".into(), source: source.into() },
             ], Vec::new()).as_entry();
-            let role = DeclarationKey {
-                dependency_key: "app".into(), source_path: "text.v".into(), namespace: vec!["std".into(), "text".into()],
-                kind: DeclarationKind::Micro, owner: None, name: "convert".into(), member_selector: None,
-            };
+            let groups = [group];
+            let closure = source_group_closure_for_delivery(&groups, &[], &[], "x86_64", true).map_err(|err| err.to_string())?;
+            let role = closure.win64_node_utf8_input.clone().ok_or("missing source-owned UTF-8 role")?;
             let (program, instances, _) = ValkyrieCompiler::default()
-                .compile_source_groups_with_private_callables(&[group], &[], &[], &[role], "x86_64")
+                .compile_source_group_closure(&groups, &[], &[], &[role], "x86_64", closure)
                 .map_err(|err| err.to_string())?;
             let canonical = program.mir_program();
             let fragment = canonical.linked.fragments.keys().next().unwrap();
@@ -640,6 +642,13 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
 
         // Two record constructions; the scalar window reads add no safepoints.
         let input = build(&source, Some((1, 2, 0, 2))).expect("verified text constructor");
+        let marker = "[win64_node_utf8_input(std::text::Utf8Text)]\n";
+        let missing = source.replace(marker, "");
+        assert!(build(&missing, None).err().unwrap().contains("missing source-owned UTF-8 role"));
+        let duplicate = source.replace(marker, &marker.repeat(2));
+        assert!(build(&duplicate, None).err().unwrap().contains("competing constructors"));
+        let bad = source.replace("win64_node_utf8_input(std::text::Utf8Text)", "win64_node_utf8_input(Utf8Text)");
+        assert!(build(&bad, None).err().unwrap().contains("expected one qualified representation reference"));
         for (changed, expected) in [
             (source.replace("length(input)", "length(Window {})"), "constructor's rooted input"),
             (source.replace("let n: u64 = length(input)", "let escaped: Escape = Escape { captured: input }\n    let n: u64 = length(input)"), "cannot be stored"),
@@ -714,6 +723,7 @@ private micro copy_owned_bytes(start: u64, input: Window, end: u64) -> OwnedByte
     if less_word(count as i64, end as i64) { return copy_window(input, end, start) }
     return copy_window(input, start, end)
 }
+[win64_node_utf8_input(std::text::Utf8Text)]
 private micro convert(input: Window) -> Utf8Text {
     let storage: OwnedBytes = copy_owned_bytes(1_u64, input, 4_u64)
     return Utf8Text { storage: storage }

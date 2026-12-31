@@ -43,6 +43,7 @@ pub(crate) fn collect_host_inventory(
     target: CanonicalTarget,
     arch: &str,
     enabled_features: Option<&std::collections::BTreeSet<String>>,
+    managed_win64_node: bool,
 ) -> PlannerResult<HostInventory> {
     let mut inventory = HostInventory::default();
     for group in groups {
@@ -86,13 +87,13 @@ pub(crate) fn collect_host_inventory(
     let compiler_groups = compile_source_snapshot(groups).map_err(|error| PlannerError::CompileFailed { message: error.to_string() })?;
     let mut selected_providers = Vec::new();
     let mut gated_out_providers = Vec::new();
-    let closure = source_group_closure_selecting_host_providers(&compiler_groups, arch, |newly_demanded| {
+    let closure = source_group_closure_selecting_host_providers(&compiler_groups, arch, managed_win64_node, |newly_demanded| {
         let (selected, gated_out) =
             select_host_providers(&inventory.contracts, &inventory.providers, Some(newly_demanded), target, enabled_features)?;
-        let provider_declarations = selected.iter().map(|provider| provider.key.clone()).collect();
+        let bindings = super::bindings::compiler_host_provider_bindings(&selected)?;
         selected_providers.extend(selected);
         gated_out_providers.extend(gated_out);
-        Ok::<_, HostDemandError>(provider_declarations)
+        Ok::<_, HostDemandError>(bindings)
     });
     match closure {
         Ok(_) => {}
@@ -381,7 +382,7 @@ mod tests {
 
         let target = CanonicalTarget::browser();
         let empty = BTreeSet::new();
-        let inventory = collect_host_inventory(&groups, target, target.arch.as_str(), Some(&empty)).unwrap();
+        let inventory = collect_host_inventory(&groups, target, target.arch.as_str(), Some(&empty), false).unwrap();
         let [selected] = inventory.selected_providers.as_slice() else { panic!("{:?}", inventory.selected_providers) };
         assert_eq!(selected.key.name, "Representation");
         assert_eq!(selected.key.source_path, "provider.v");
@@ -399,7 +400,7 @@ mod tests {
         let error = compiler.compile_source_groups_to_program_with_host_bindings(&snapshot, &wrong_file, &[], target.arch.as_str()).unwrap_err();
         assert!(error.to_string().contains("contract does not resolve to one frozen declaration"), "{error}");
         assert!(matches!(
-            collect_host_inventory(&groups, target, target.arch.as_str(), Some(&BTreeSet::from(["alternate".into()]))),
+            collect_host_inventory(&groups, target, target.arch.as_str(), Some(&BTreeSet::from(["alternate".into()])), false),
             Err(PlannerError::ConflictingHostProviders { .. })
         ));
     }

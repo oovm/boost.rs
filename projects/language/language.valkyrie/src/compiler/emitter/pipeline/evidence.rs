@@ -5,7 +5,7 @@ use compiler_types::combined_content_hash;
 use crate::compiler::valkyrie_mir::CompiledValkyrieProgram;
 
 use crate::compiler::hir::lowering::{CompilerSourceGroup, GeneratedSourceGroup};
-use crate::compiler::semantic::closure::source_group_closure_with_private_callables;
+use crate::compiler::semantic::closure::{SemanticClosureError, source_group_closure_for_delivery};
 
 use super::context::{CompilerHostProviderBinding, CompilerNativeGuestBindings};
 
@@ -129,17 +129,31 @@ pub fn host_provider_binding_hash_for_bindings(host_bindings: &[CompilerHostProv
 pub fn semantic_closure_hash_for_bindings(
     groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], arch: &str,
 ) -> String {
-    semantic_closure_hash_for_delivery(groups, bindings, &CompilerNativeGuestBindings::default(), arch)
+    match source_group_closure_for_delivery(groups, bindings, &[], arch, false) {
+        Ok(closure) => complete_semantic_closure_hash(groups, closure.digest),
+        Err(error) => complete_semantic_closure_hash(groups, format!("closure-plan-error:{error}")),
+    }
+}
+
+/// Recompute the closure and the separate constructor identity for a
+/// checked Win64 Node runtime delivery, using current sources and providers.
+pub fn win64_node_source_evidence(
+    groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], arch: &str,
+) -> Result<(String, String), SemanticClosureError> {
+    let closure = source_group_closure_for_delivery(groups, bindings, &[], arch, true)?;
+    let guest = CompilerNativeGuestBindings { utf8_input_constructor: closure.win64_node_utf8_input, ..Default::default() };
+    Ok((complete_semantic_closure_hash(groups, closure.digest), guest.utf8_input_binding_digest()))
 }
 
 /// Recompute the compiler's source closure for a delivery with private guest
 /// entry points. The requested declaration keys come from the current binding,
 /// not the artifact under verification. Missing keys record a failed plan.
+#[cfg(test)]
 pub(crate) fn semantic_closure_hash_for_delivery(
     groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], guest_bindings: &CompilerNativeGuestBindings, arch: &str,
 ) -> String {
     // 闭包和摘要使用同一 Compiler 生产者，不能信任调用方提交的摘要。
-    let digest = match source_group_closure_with_private_callables(groups, bindings, &guest_bindings.roots(), arch) {
+    let digest = match source_group_closure_for_delivery(groups, bindings, &guest_bindings.roots(), arch, false) {
         Ok(closure) => closure.digest,
         // 不可规划的入口不是一次成功闭包：摘要显式记录失败事实，供 freshness 区分。
         Err(error) => format!("closure-plan-error:{error}"),

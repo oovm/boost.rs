@@ -15,7 +15,7 @@ use crate::compiler::{
     },
     mir::{SINGLETON_CONSTRUCTOR_NAME, SINGLETON_FINALIZER_NAME},
     semantic::{
-        closure::{DeclarationKey, GroupSemanticClosure, retain_demanded_declarations, source_group_closure_with_private_callables},
+        closure::{DeclarationKey, GroupSemanticClosure, SemanticClosure, retain_demanded_declarations, source_group_closure_for_delivery},
         operator_members,
     },
     syntax::surface::{self as frontend, ValkyrieRoot},
@@ -313,8 +313,21 @@ impl ValkyrieCompiler {
         private_callables: &[DeclarationKey],
         arch: &str,
     ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>, String), HirError> {
+        let closure = source_group_closure_for_delivery(groups, host_bindings, private_callables, arch, false)?;
+        self.compile_source_group_closure(groups, host_bindings, gated_out_host_providers, private_callables, arch, closure)
+    }
+
+    pub(crate) fn compile_source_group_closure(
+        &self,
+        groups: &[CompilerSourceGroup],
+        host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
+        gated_out_host_providers: &[crate::compiler::emitter::pipeline::CompilerGatedOutHostProvider],
+        private_callables: &[DeclarationKey],
+        arch: &str,
+        closure: SemanticClosure,
+    ) -> Result<(crate::compiler::valkyrie_mir::CompiledValkyrieProgram, Vec<compiler_types::ItemInstanceId>, String), HirError> {
         let entry_indices = groups.iter().enumerate().filter(|(_, group)| group.is_entry).map(|(index, _)| index).collect::<Vec<_>>();
-        let (mut hir_groups, gate, private_instances, closure_hash) = self.resolve_source_groups_with_private_callables(groups, host_bindings, private_callables, arch)?;
+        let (mut hir_groups, gate, private_instances, closure_hash) = self.lower_source_group_closure(groups, host_bindings, private_callables, arch, closure)?;
         if hir_groups.is_empty() {
             return Err(HirError::EmptySemanticSourceGroupPlan { source: plan_source(), span: plan_span() });
         }
@@ -472,19 +485,20 @@ impl ValkyrieCompiler {
         host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
         arch: &str,
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate), HirError> {
-        self.resolve_source_groups_with_private_callables(groups, host_bindings, &[], arch)
+        let closure = source_group_closure_for_delivery(groups, host_bindings, &[], arch, false)?;
+        self.lower_source_group_closure(groups, host_bindings, &[], arch, closure)
             .map(|(modules, gate, _, _)| (modules, gate))
     }
 
-    fn resolve_source_groups_with_private_callables(
+    fn lower_source_group_closure(
         &self,
         groups: &[CompilerSourceGroup],
         host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
         private_callables: &[DeclarationKey],
         arch: &str,
+        closure: SemanticClosure,
     ) -> Result<(Vec<HirModule>, crate::compiler::hir::HirMaterializationGate, Vec<compiler_types::ItemInstanceId>, String), HirError> {
         validate_source_groups(groups)?;
-        let closure = source_group_closure_with_private_callables(groups, host_bindings, private_callables, arch)?;
         // 闭包索引解析是批处理编译的第一阶段边界：解析恢复丢弃的项必须在此收口。
         // 索引覆盖闭包内全部库存文件，任何文件的丢项都意味着声明索引缺事实；
         // 不允许缺项事实进入 HIR 物化而演变成下游误导性级联错误。
@@ -507,12 +521,8 @@ impl ValkyrieCompiler {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let foundation_imports = if group.direct_dependencies.iter().any(|key| key == crate::compiler::foundation::FOUNDATION_GROUP) {
-                exports.get(crate::compiler::foundation::FOUNDATION_GROUP).map(source_group::foundation_imports).unwrap_or_default()
-            }
-            else {
-                Vec::new()
-            };
+            let foundation_imports = group.direct_dependencies.iter().find(|key| crate::compiler::foundation::is_foundation_group(key))
+                .and_then(|key| exports.get(key)).map(source_group::foundation_imports).unwrap_or_default();
             let mut hir_module = self.parse_source_files_without_call_resolution(
                 group,
                 selection,

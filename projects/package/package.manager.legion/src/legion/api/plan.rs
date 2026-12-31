@@ -72,11 +72,18 @@ pub struct LegionBuildPlan {
     pub inner: BuildPlan,
     /// Explicit, non-serialized native delivery selection. The receipt records the verified archive digest.
     #[serde(skip)]
-    pub win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+    pub(super) win64_managed_extension: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
 }
 
 /// 解析工程并生成 plan；不进入 Compiler。
 pub fn plan(request: PlanRequest) -> PlannerResult<LegionBuildPlan> {
+    plan_with_delivery(request, None)
+}
+
+/// Plan the source and provider closure for the checked runtime used by compilation.
+pub fn plan_with_delivery(
+    request: PlanRequest, delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
+) -> PlannerResult<LegionBuildPlan> {
     let project_input = resolve_project_path(&request.project_dir)?;
     let workspace = WorkspaceResolver::discover_for_project(&project_input)?;
     let build_request = BuildRequest {
@@ -85,8 +92,10 @@ pub fn plan(request: PlanRequest) -> PlannerResult<LegionBuildPlan> {
         output_dir: request.output_dir,
         ..Default::default()
     };
-    let inner = workspace.build_plan(&build_request)?;
-    Ok(LegionBuildPlan::from_build_plan(inner))
+    let inner = workspace.build_plan_with_delivery(&build_request, delivery.as_ref())?;
+    let mut plan = LegionBuildPlan::from_build_plan(inner);
+    plan.win64_managed_extension = delivery;
+    Ok(plan)
 }
 
 impl LegionBuildPlan {

@@ -5,6 +5,8 @@ use compiler_types::{
     compiler_input::{DeclarationIndexEntry, DeclarationKey, DeclarationKind, DeclarationLink, EntryPointKind},
 };
 
+use crate::compiler::{emitter::pipeline::CompilerHostProviderBinding, text_carrier::TextPrimitiveFamily};
+
 use super::{
     ClosureGroupInput, GroupSemanticClosure, SemanticClosure, SemanticClosureError,
     index_file::{IndexedFile, index_source_file},
@@ -38,7 +40,17 @@ pub(crate) fn source_group_closure_with_private_callables(
     private_callables: &[DeclarationKey],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
-    plan_source_groups(groups, host_bindings, private_callables, arch, |_| Ok(Vec::new()))
+    source_group_closure_for_delivery(groups, host_bindings, private_callables, arch, false)
+}
+
+pub(crate) fn source_group_closure_for_delivery(
+    groups: &[crate::compiler::input::CompilerSourceGroup],
+    host_bindings: &[CompilerHostProviderBinding],
+    private_callables: &[DeclarationKey],
+    arch: &str,
+    managed_win64_node: bool,
+) -> Result<SemanticClosure, SemanticClosureError> {
+    plan_source_groups(groups, host_bindings, private_callables, arch, managed_win64_node, |_| Ok(Vec::new()))
 }
 
 /// Extend language demand with target-selected providers without rebuilding the source inventory.
@@ -46,9 +58,10 @@ pub(crate) fn source_group_closure_with_private_callables(
 pub fn source_group_closure_selecting_host_providers<Error: From<SemanticClosureError>>(
     groups: &[crate::compiler::input::CompilerSourceGroup],
     arch: &str,
-    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+    managed_win64_node: bool,
+    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<CompilerHostProviderBinding>, Error>,
 ) -> Result<SemanticClosure, Error> {
-    plan_source_groups(groups, &[], &[], arch, select_providers)
+    plan_source_groups(groups, &[], &[], arch, managed_win64_node, select_providers)
 }
 
 fn plan_source_groups<Error: From<SemanticClosureError>>(
@@ -56,7 +69,8 @@ fn plan_source_groups<Error: From<SemanticClosureError>>(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     private_callables: &[DeclarationKey],
     arch: &str,
-    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+    managed_win64_node: bool,
+    select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<CompilerHostProviderBinding>, Error>,
 ) -> Result<SemanticClosure, Error> {
     let dependency_keys =
         groups.iter().map(|group| group.direct_dependencies.iter().map(String::as_str).collect::<Vec<_>>()).collect::<Vec<_>>();
@@ -71,7 +85,7 @@ fn plan_source_groups<Error: From<SemanticClosureError>>(
             files: &group.sources,
         })
         .collect::<Vec<_>>();
-    plan_semantic_closure_selecting_host_providers(&inputs, host_bindings, private_callables, arch, select_providers)
+    plan_semantic_closure_selecting_host_providers(&inputs, host_bindings, private_callables, arch, managed_win64_node, select_providers)
 }
 
 /// 从入口组与其依赖 inventory 规划完整语义闭包；`arch` 决定 TGrammar 模板分支。
@@ -85,7 +99,7 @@ pub fn plan_semantic_closure_with_host_bindings(
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> Result<SemanticClosure, SemanticClosureError> {
-    plan_semantic_closure_selecting_host_providers(groups, host_bindings, &[], arch, |_| Ok(Vec::new()))
+    plan_semantic_closure_selecting_host_providers(groups, host_bindings, &[], arch, false, |_| Ok(Vec::new()))
 }
 
 fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureError>>(
@@ -93,7 +107,8 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
     host_bindings: &[crate::compiler::emitter::pipeline::CompilerHostProviderBinding],
     private_callables: &[DeclarationKey],
     arch: &str,
-    mut select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<DeclarationKey>, Error>,
+    managed_win64_node: bool,
+    mut select_providers: impl FnMut(&BTreeSet<DeclarationKey>) -> Result<Vec<CompilerHostProviderBinding>, Error>,
 ) -> Result<SemanticClosure, Error> {
     let inventory = groups.iter().map(|group| group.dependency_key).collect::<BTreeSet<_>>();
     // 可见性：本组 + 直接依赖组。这是闭包允许跨组命中声明的唯一范围；
@@ -291,6 +306,20 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         queue.push_back(key.clone());
     }
 
+    let utf8 = managed_win64_node.then(|| primitive_identities.iter()
+        .find(|record| record.identity.text_family == Some(TextPrimitiveFamily::Utf8))).flatten();
+    let mut utf8_demand = false;
+    let mut utf8_representation = utf8.map(|record| record.declaration.clone());
+    if let Some(record) = utf8 {
+        for binding in host_bindings {
+            if binding.contract == record.declaration {
+                utf8_representation = Some(binding.provider.clone());
+                break;
+            }
+        }
+    }
+    let mut utf8_constructor = None;
+    let mut utf8_role_resolved = false;
     let mut traits_by_impl = BTreeMap::<&DeclarationKey, BTreeSet<DeclarationKey>>::new();
     loop {
         let mut newly_demanded = BTreeSet::new();
@@ -299,6 +328,14 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
                 continue;
             }
             newly_demanded.insert(key.clone());
+            if let Some(record) = utf8.filter(|_| !utf8_demand) {
+                let file = indexed_files.get(&(key.dependency_key.clone(), key.source_path.clone()));
+                utf8_demand = key == record.declaration || record.aliases.contains(&key)
+                    || file.is_some_and(|file| file.potential_text_literals.contains(&key) || file.module_has_potential_text_literal);
+                if utf8_demand && !demanded.contains(&record.declaration) {
+                    queue.push_back(record.declaration.clone());
+                }
+            }
             let entry = match declaration_index.get(&key) {
                 Some(entry) => entry,
                 None => continue,
@@ -328,11 +365,14 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
             }
         }
         if !newly_demanded.is_empty() {
-            for provider in select_providers(&newly_demanded)? {
-                if !declaration_index.contains_key(&provider) {
-                    return Err(SemanticClosureError::HostProviderNotResolved { symbol: provider.encoded() }.into());
+            for binding in select_providers(&newly_demanded)? {
+                if !declaration_index.contains_key(&binding.provider) {
+                    return Err(SemanticClosureError::HostProviderNotResolved { symbol: binding.provider.encoded() }.into());
                 }
-                queue.push_back(provider);
+                if utf8.is_some_and(|record| binding.contract == record.declaration) {
+                    utf8_representation = Some(binding.provider.clone());
+                }
+                queue.push_back(binding.provider);
             }
         }
         // 选择名驱动的成员提升：成员调用的接收者类型在索引阶段不可知，
@@ -432,6 +472,15 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
             }
         }
         if promoted.is_empty() && queue.is_empty() {
+            if utf8_demand && !utf8_role_resolved {
+                utf8_role_resolved = true;
+                let representation = utf8_representation.as_ref().expect("UTF-8 demand has a canonical declaration");
+                utf8_constructor = resolve_win64_node_utf8_input(representation, indexed_files.values(), &indexes, &visibility)?;
+                if let Some(constructor) = &utf8_constructor {
+                    queue.push_back(constructor.clone());
+                    continue;
+                }
+            }
             break;
         }
         queue.extend(promoted);
@@ -464,7 +513,7 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         });
     }
 
-    let digest = compute_closure_digest(&closure_groups, &indexed_files, private_callables, arch);
+    let digest = compute_closure_digest(&closure_groups, &indexed_files, private_callables.iter().chain(&utf8_constructor), arch);
     Ok(SemanticClosure {
         groups: closure_groups,
         declaration_index,
@@ -472,8 +521,42 @@ fn plan_semantic_closure_selecting_host_providers<Error: From<SemanticClosureErr
         test_entries: test_entry_names,
         primitive_identities,
         unindexed_source_files,
+        win64_node_utf8_input: utf8_constructor,
         digest,
     })
+}
+
+fn resolve_win64_node_utf8_input<'a>(
+    representation: &DeclarationKey,
+    files: impl Iterator<Item = &'a IndexedFile>,
+    indexes: &DeclarationIndexes,
+    visibility: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Option<DeclarationKey>, SemanticClosureError> {
+    let source_package = crate::compiler::foundation::workspace_foundation_owner(&representation.dependency_key)
+        .unwrap_or(&representation.dependency_key);
+    let mut binding: Option<&DeclarationKey> = None;
+    for (candidate, owner) in files.flat_map(|file| &file.utf8_roles) {
+        // An application or sibling package cannot assign a role to somebody
+        // else's representation, even if the declaration is visible to it.
+        if candidate.dependency_key != source_package && candidate.dependency_key != representation.dependency_key {
+            continue;
+        }
+        let invalid = |reason| SemanticClosureError::Win64NodeUtf8Input(format!("{}: {reason}", candidate.encoded()));
+        let owner = owner.as_ref().ok_or_else(|| invalid("expected one qualified representation reference"))?;
+        let resolved = indexes.resolve_identity_source(owner, &visibility[&candidate.dependency_key]);
+        if resolved.len() != 1 {
+            return Err(invalid("representation reference must resolve uniquely"));
+        }
+        if !resolved.contains(representation) {
+            continue;
+        }
+        if let Some(other) = binding.replace(candidate) {
+            return Err(SemanticClosureError::Win64NodeUtf8Input(format!(
+                "competing constructors {} and {} for {}", other.encoded(), candidate.encoded(), representation.encoded()
+            )));
+        }
+    }
+    Ok(binding.cloned())
 }
 
 fn enqueue_selected_host_providers(
@@ -572,12 +655,12 @@ fn push_scoped_references(
         }
     }
 }
-fn compute_closure_digest(
+fn compute_closure_digest<'a>(
     groups: &[GroupSemanticClosure], files: &BTreeMap<(String, String), IndexedFile>,
-    private_callables: &[DeclarationKey], arch: &str,
+    private_callables: impl Iterator<Item = &'a DeclarationKey>, arch: &str,
 ) -> String {
     let mut parts = vec![format!("planner:{CLOSURE_PLANNER_VERSION}"), format!("arch:{arch}")];
-    for key in private_callables.iter().collect::<BTreeSet<_>>() {
+    for key in private_callables.collect::<BTreeSet<_>>() {
         parts.push(format!("private-root:{}", key.encoded()));
     }
     for group in groups {
@@ -599,11 +682,66 @@ fn compute_closure_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler_types::compiler_input::CompilerSourceFile;
+    use compiler_types::compiler_input::{CompilerSourceFile, CompilerSourceGroup};
     use std::collections::BTreeSet;
 
     fn source_file(path: &str, source: &str) -> CompilerSourceFile {
         CompilerSourceFile { path: path.into(), source: source.into() }
+    }
+
+    #[test]
+    fn win64_node_role_uses_the_selected_representation_and_demands_its_dependencies() {
+        let core = CompilerSourceGroup::single_source("core", "core", "namespace std.text;\n\
+            [primitive(std::text::utf8)] [host_contract] class Text {}\n\
+            type utf8 = Text;\n\
+            [win64_node_utf8_input(std::text::Text)] private micro fallback(x: i64) -> i64 { return x }");
+        let adapter = CompilerSourceGroup::single_source("adapter", "adapter", "namespace adapter;\n\
+            [host_provider(std::text::Text)] class Representation {}\n\
+            [host_contract] micro helper(x: i64) -> i64\n\
+            [win64_node_utf8_input(adapter::Representation)] private micro construct(x: i64) -> i64 { return helper(x) }\n\
+            private micro other(x: i64) -> i64 { return helper(x) }")
+            .with_direct_dependencies(vec!["core".into()]);
+        let service = CompilerSourceGroup::single_source("service", "service", "namespace service;\n\
+            [host_provider(adapter::helper)] micro implementation(x: i64) -> i64 { return x }")
+            .with_direct_dependencies(vec!["adapter".into()]);
+        let app = CompilerSourceGroup::single_source("app", "app", "namespace app;\n\
+            [export] micro run(input: std::text::utf8) -> i64 { return 0 }\n\
+            [win64_node_utf8_input(adapter::Representation)] private micro decoy(x: i64) -> i64 { return x }")
+            .with_direct_dependencies(vec!["core".into(), "adapter".into(), "service".into()]).as_entry();
+        let mut groups = [core, adapter, service, app];
+        let key = |dependency: &str, kind, namespace: &[&str], name: &str| DeclarationKey {
+            dependency_key: dependency.into(), source_path: format!("{dependency}.v"), kind, owner: None,
+            namespace: namespace.iter().map(|part| (*part).into()).collect(), name: name.into(), member_selector: None,
+        };
+        let representation = CompilerHostProviderBinding {
+            contract: key("core", DeclarationKind::Class, &["std", "text"], "Text"),
+            provider: key("adapter", DeclarationKind::Class, &["adapter"], "Representation"),
+            required_capabilities: Vec::new(), foreign_bindings: Vec::new(),
+        };
+        let implementation = CompilerHostProviderBinding {
+            contract: key("adapter", DeclarationKind::Micro, &["adapter"], "helper"),
+            provider: key("service", DeclarationKind::Micro, &["service"], "implementation"),
+            required_capabilities: Vec::new(), foreign_bindings: Vec::new(),
+        };
+        let plan = source_group_closure_selecting_host_providers(&groups, "x86_64", true, |demand| {
+            Ok::<_, SemanticClosureError>([&representation, &implementation].into_iter()
+                .filter(|binding| demand.contains(&binding.contract)).cloned().collect())
+        }).unwrap();
+        assert_eq!(plan.win64_node_utf8_input, Some(key("adapter", DeclarationKind::Micro, &["adapter"], "construct")));
+        assert!(plan.demanded_declarations.contains(&implementation.provider));
+        assert!(!plan.demanded_declarations.iter().any(|key| key.name == "decoy" || key.name == "fallback"));
+
+        let evidence = |groups: &[CompilerSourceGroup]| crate::compiler::emitter::pipeline::win64_node_source_evidence(
+            groups, &[representation.clone(), implementation.clone()], "x86_64",
+        ).unwrap();
+        let first = evidence(&groups);
+        let marker = "[win64_node_utf8_input(adapter::Representation)] ";
+        let source = &mut groups[1].sources[0].source;
+        *source = source.replace(marker, "").replace("private micro other", &format!("{marker}private micro other"));
+        let second = evidence(&groups);
+        assert_ne!(first.1, second.1);
+        let actual = source_group_closure_for_delivery(&groups, &[], &[], "x86_64", false).unwrap();
+        assert!(actual.win64_node_utf8_input.is_none());
     }
 
     #[test]

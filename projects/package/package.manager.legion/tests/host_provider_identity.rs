@@ -241,7 +241,7 @@ fn traced_layout_import_uses_callee_type_arguments() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn layout_import_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>) {
-    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target};
     let folder = boost_fs::temp::create_folder().unwrap();
     let root = folder.path().to_owned();
     fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
@@ -292,12 +292,11 @@ layout_alignment:
     write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
     write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider), ("layout.s", assembly)], target, Some("library"));
     write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
-    let mut request = plan(PlanRequest {
+    let request = plan_with_delivery(PlanRequest {
         project_dir: root.join("app"),
         output_dir: Some(root.join("dist")),
         resolved: resolve_platform_target("node").unwrap(),
-    }).unwrap();
-    request.win64_managed_extension = delivery.clone();
+    }, delivery.clone()).unwrap();
     let outcome = compile(&request, CompileOptions::default()).unwrap();
     assert!(outcome.success, "{:?}", outcome.diagnostics);
     let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
@@ -312,12 +311,11 @@ layout_alignment:
     assert!(runtime.status.success(), "{}", String::from_utf8_lossy(&runtime.stderr));
 
     fs::write(root.join("adapter/source/layout.s"), assembly.replace("mov rax, 0", "mov rax, [rcx]")).unwrap();
-    let mut request = plan(PlanRequest {
+    let request = plan_with_delivery(PlanRequest {
         project_dir: root.join("app"),
         output_dir: Some(root.join("wrong-relocation-body")),
         resolved: resolve_platform_target("node").unwrap(),
-    }).unwrap();
-    request.win64_managed_extension = delivery;
+    }, delivery).unwrap();
     let rejected = compile(&request, CompileOptions::default()).unwrap();
     assert!(!rejected.success && rejected.artifacts.is_empty(), "invalid relocation published an artifact");
     assert!(rejected.diagnostics.iter().any(|d| {
@@ -329,7 +327,7 @@ layout_alignment:
 #[test]
 #[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
 fn fixed_native_array_provider_owns_construction_and_access() {
-    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target};
     let folder = boost_fs::temp::create_folder().unwrap();
     let root = folder.path().to_owned();
     fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
@@ -366,10 +364,9 @@ private micro store_word(mut view: Representation<i64>, index: u64, value: i64) 
     write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
     for (name, declarations) in [("original", contract.to_owned()), ("reordered", contract.replace("stride: u64, capacity: u64", "capacity: u64, stride: u64"))] {
         fs::write(root.join("core/source/core.v"), declarations).unwrap();
-        let mut request = plan(PlanRequest {
+        let request = plan_with_delivery(PlanRequest {
             project_dir: root.join("app"), output_dir: Some(root.join(name)), resolved: resolve_platform_target("node").unwrap(),
-        }).unwrap();
-        request.win64_managed_extension = Some(selected_test_heap());
+        }, Some(selected_test_heap())).unwrap();
         let outcome = compile(&request, CompileOptions::default()).unwrap();
         assert!(outcome.success, "{name}: {:?}", outcome.diagnostics);
         let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
@@ -388,7 +385,7 @@ private micro store_word(mut view: Representation<i64>, index: u64, value: i64) 
 #[test]
 #[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
 fn selected_array_provider_carries_values_without_the_default_storage() {
-    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target};
     let folder = boost_fs::temp::create_folder().unwrap();
     let root = folder.path().to_owned();
     fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
@@ -416,10 +413,9 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
     write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
     let delivery = selected_test_heap();
     for (output, heap) in [("ordinary", None), ("traced", Some(delivery))] {
-        let mut request = plan(PlanRequest {
+        let request = plan_with_delivery(PlanRequest {
             project_dir: root.join("app"), output_dir: Some(root.join(output)), resolved: resolve_platform_target("node").unwrap(),
-        }).unwrap();
-        request.win64_managed_extension = heap;
+        }, heap).unwrap();
         let outcome = compile(&request, CompileOptions::default()).unwrap();
         assert!(outcome.success, "{output}: {:?}", outcome.diagnostics);
         let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
@@ -434,7 +430,7 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
     // A carrier alone does not supply the array literal constructor. The
     // fallback field must not be used to materialize a selected array.
     fs::write(root.join("app/source/main.v"), source.replace("std::collection::create(seed)", "[seed]")).unwrap();
-    let request = plan(PlanRequest {
+    let request = package_manager_legion::legion::plan(PlanRequest {
         project_dir: root.join("app"), output_dir: Some(root.join("missing-constructor")),
         resolved: resolve_platform_target("node").unwrap(),
     }).unwrap();
@@ -698,7 +694,7 @@ fn selected_test_heap() -> compiler_emitter::emitter_backend_machine::Win64Manag
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn class_provider_fixture(delivery: Option<compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>, generic: bool) {
-    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target};
     let root = boost_fs::temp::create_folder().unwrap();
     let root = root.path();
     fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
@@ -765,9 +761,8 @@ private micro churn_batch_0(value: i64) { let temporary = core::make(value) }
         )).unwrap();
     }
     let build = |directory| {
-        let mut build = plan(PlanRequest { project_dir: root.join("app"), output_dir: Some(root.join(directory)),
-            resolved: resolve_platform_target("node").unwrap() }).unwrap();
-        build.win64_managed_extension = delivery.clone();
+        let build = plan_with_delivery(PlanRequest { project_dir: root.join("app"), output_dir: Some(root.join(directory)),
+            resolved: resolve_platform_target("node").unwrap() }, delivery.clone()).unwrap();
         compile(&build, CompileOptions::default()).unwrap()
     };
     let outcome = build("selected-class");

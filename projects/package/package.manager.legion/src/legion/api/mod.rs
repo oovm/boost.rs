@@ -9,7 +9,7 @@ pub mod test;
 
 pub use compile::{LegionCompileReport, LegionStageStatus, compile, compile_project};
 pub use diagnostic::{LegionDiagnostic, LegionDiagnosticKind, LegionSeverity, LegionSpan, LegionStage};
-pub use plan::{LegionBuildPlan, LegionHostProviderSummary, LegionSemanticGroupSummary, plan};
+pub use plan::{LegionBuildPlan, LegionHostProviderSummary, LegionSemanticGroupSummary, plan, plan_with_delivery};
 pub use request::{CompileOptions, PlanRequest};
 pub use session::CompilerSession;
 pub use test::{LegionTargetTestResults, LegionTestCaseResult, LegionTestReport, LegionTestSelector, test_project, test_project_at};

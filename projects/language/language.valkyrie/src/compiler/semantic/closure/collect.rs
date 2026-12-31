@@ -147,6 +147,16 @@ fn collect_item(builder: &mut FileBuilder, namespace: &[String], item: &ast::Sta
             collect_micro(micro, &mut references);
             let entry_point = entry_point_annotation(&micro.annotations);
             let key = builder.register(namespace, DeclarationKind::Micro, &micro.name.name, None, None, entry_point, references);
+            for attribute in micro.annotations.iter().filter(|attribute| attribute.name.name == "win64_node_utf8_input") {
+                let owner = match attribute.args.as_slice() {
+                    [argument] if argument.key.is_none() => match &argument.value {
+                        ast::TermExpression::NamePath(path) if path.parts.len() > 1 => Some(name_path_segments(path)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                builder.utf8_roles.push((key.clone(), owner));
+            }
             if micro.params.first().is_some_and(|param| param.name.name == "self") {
                 builder.register_extension_function(key);
             }
@@ -705,6 +715,9 @@ fn collect_pattern(pattern: &ast::Pattern, references: &mut References) {
 /// 找不到 formatter 与文本连接声明。`r` 内容不插值、`b` 是字节字面量；模板语法错误
 /// 由 HIR 结构化报错，此处不重复诊断。
 fn collect_quote_literal(literal: &ast::QuoteLiteral, references: &mut References) {
+    // A quote can still settle to a character instead of text. The target
+    // uses actual MIR demand; the declaration closure is an upper bound.
+    references.has_potential_text_literal |= literal.prefix.as_ref().is_none_or(|prefix| prefix.name == "r");
     if literal.prefix.is_some() || !literal.content.contains('{') {
         return;
     }

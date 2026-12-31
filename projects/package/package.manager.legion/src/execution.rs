@@ -10,7 +10,7 @@ use crate::legion::{
         error::LegionResult,
         run::{
             ExecutionManifest, LibraryExportIndexEntry, ManifestVerdict, ManifestVerificationContext, ManifestVerificationLevel,
-            collect_execution_input_digests, expected_resolver_compile_evidence,
+            collect_execution_input_digests, expected_resolver_compile_evidence_for_delivery,
         },
     },
     ArtifactContract, ResolvedTarget, resolve_platform_target,
@@ -171,7 +171,7 @@ pub fn check_artifact_fresh_for_delivery(
         return stale("manifest managed runtime differs from the requested delivery".into());
     }
     let verdict = match project_dir {
-        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, expected_runtime),
+        Some(dir) => verify_against_project(&manifest, output_dir, resolved, dir, managed),
         None => manifest.verify_against_output_dir(output_dir),
     };
     verdict_to_freshness(verdict)
@@ -182,7 +182,7 @@ fn verify_against_project(
     output_dir: &Path,
     target: ResolvedTarget,
     project_dir: &Path,
-    expected_runtime: &str,
+    managed: Option<&compiler_emitter::emitter_backend_machine::Win64ManagedExtensionDelivery>,
 ) -> LegionResult<ManifestVerdict> {
     let workspace = WorkspaceResolver::discover_for_project(project_dir)
         .map_err(|error| crate::legion::LegionError::msg(format!("workspace discovery failed for `{}`: {error}", project_dir.display())))?;
@@ -193,11 +193,10 @@ fn verify_against_project(
         ..Default::default()
     };
     let plan = workspace
-        .build_plan(&request)
+        .build_plan_with_delivery(&request, managed)
         .map_err(|error| crate::legion::LegionError::msg(format!("build plan failed for `{}`: {error}", project_dir.display())))?;
     let inputs = collect_execution_input_digests(&plan)?;
-    let mut expected = expected_resolver_compile_evidence(&plan)?;
-    expected.win64_managed_runtime_sha256 = expected_runtime.to_owned();
+    let expected = expected_resolver_compile_evidence_for_delivery(&plan, managed)?;
     let plan_target = plan.project.build_target.target.to_string();
     let context = ManifestVerificationContext {
         expected_project: Some((plan.project.name.as_str(), plan_target.as_str(), plan.project.artifact_kind)),
