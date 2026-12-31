@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use compiler_target::{CanonicalAbi, CanonicalArch, CanonicalSpecification, CanonicalTarget, CanonicalVendor};
+use compiler_target::{ArtifactContract, CanonicalAbi, CanonicalArch, CanonicalSpecification, CanonicalTarget, CanonicalVendor};
 use data_text_valkyrie::lexer::token_type::ValkyrieTokenType;
 
 use super::surface::{
@@ -38,7 +38,7 @@ pub struct WhenPredicate {
 /// 单个 `[gate(...)]` attribute item 归一后的功能/构建条件（不与其他 `gate` 自动组合）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatePredicate {
-    /// 条件键（第一版主要为 `feature`）。
+    /// 条件键（`feature`、`host_abi` 或 `native_heap`）。
     pub key: String,
     /// 条件值（字符串字面量）。
     pub value: String,
@@ -228,23 +228,38 @@ pub fn target_axis_passes(whens: &[WhenPredicate], target: CanonicalTarget) -> b
     }
 }
 
+/// Heap service selected for native execution. No selection does not imply a
+/// particular lifetime policy for host handles or explicitly owned storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeHeapSelection {
+    Unselected,
+    Tracing,
+}
+
+/// Conditional inputs from distinct sources. Features cannot substitute for
+/// the resolved host ABI or the heap chosen by the delivery planner.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GateInputs<'a> {
+    pub enabled_features: Option<&'a BTreeSet<String>>,
+    pub host_abi: Option<&'a ArtifactContract>,
+    pub native_heap: Option<NativeHeapSelection>,
+}
+
 /// 文件级 / provider 的 gate 轴：0 条 gate 恒通过；有 gate 时仅当每条都被确认 `Enabled` 才通过。
 ///
-/// fail-closed：`enabled_features == None`（无 feature 构建上下文）与未知 gate key 都得到
-/// `Unknown`，按不通过处理；显式传入空集表示“未启用任何 feature”，因此所有 feature gate
-/// 为 `Disabled`。
+/// 缺少该 gate 所需的已决构建输入时得到 `Unknown`，不视为通过。
 /// 多 gate 当前采取 "全部 Enabled 才通过" 的保守语义（避免隐式 OR）。
-pub fn gate_axis_passes(gates: &[GatePredicate], enabled_features: Option<&BTreeSet<String>>) -> bool {
-    gate_axis_state(gates, enabled_features) == GateState::Enabled
+pub fn gate_axis_passes(gates: &[GatePredicate], inputs: GateInputs<'_>) -> bool {
+    gate_axis_state(gates, inputs) == GateState::Enabled
 }
 
 /// 聚合 gate 轴的诊断状态：任一 `Disabled` 立即为 `Disabled`；否则任一 `Unknown` 为 `Unknown`。
 ///
 /// 只有空 gate 或全部 `Enabled` 才返回 `Enabled`。调用方不得把 `Unknown` 当作通过。
-pub fn gate_axis_state(gates: &[GatePredicate], enabled_features: Option<&BTreeSet<String>>) -> GateState {
+pub fn gate_axis_state(gates: &[GatePredicate], inputs: GateInputs<'_>) -> GateState {
     let mut state = GateState::Enabled;
     for gate in gates {
-        match evaluate_gate_item(gate, enabled_features) {
+        match evaluate_gate_item(gate, inputs) {
             GateState::Enabled => {}
             GateState::Disabled => return GateState::Disabled,
             GateState::Unknown => state = GateState::Unknown,
@@ -253,22 +268,24 @@ pub fn gate_axis_state(gates: &[GatePredicate], enabled_features: Option<&BTreeS
     state
 }
 
-pub fn evaluate_gate_item(gate: &GatePredicate, enabled_features: Option<&BTreeSet<String>>) -> GateState {
-    match enabled_features {
-        None => GateState::Unknown,
-        Some(features) => {
-            if gate.key == "host_abi" {
-                return if features.contains(&format!("host_abi:{}", gate.value)) {
-                    GateState::Enabled
-                } else {
-                    GateState::Disabled
-                };
-            }
-            if gate.key != "feature" {
-                return GateState::Unknown;
-            }
-            if features.contains(&gate.value) { GateState::Enabled } else { GateState::Disabled }
+pub fn evaluate_gate_item(gate: &GatePredicate, inputs: GateInputs<'_>) -> GateState {
+    let matches = match gate.key.as_str() {
+        "feature" => inputs.enabled_features.map(|features| features.contains(&gate.value)),
+        "host_abi" => inputs.host_abi.map(|host| host.as_str() == gate.value),
+        "native_heap" => {
+            let required = match gate.value.as_str() {
+                "unselected" => NativeHeapSelection::Unselected,
+                "tracing" => NativeHeapSelection::Tracing,
+                _ => return GateState::Unknown,
+            };
+            inputs.native_heap.map(|heap| heap == required)
         }
+        _ => None,
+    };
+    match matches {
+        Some(true) => GateState::Enabled,
+        Some(false) => GateState::Disabled,
+        None => GateState::Unknown,
     }
 }
 
@@ -287,14 +304,14 @@ fn normalize_line_endings(source: &str) -> String {
 pub fn source_file_conditions_pass(
     source: &str,
     target: CanonicalTarget,
-    enabled_features: Option<&BTreeSet<String>>,
+    inputs: GateInputs<'_>,
     source_id: &str,
 ) -> Result<bool, String> {
     let source = normalize_line_endings(source);
     let root = parse_source_with_identity(&source, source_id).map_err(|error| error.to_string())?;
     Ok(match file_level_condition_items_from_root(&root) {
         None => true,
-        Some(items) => target_axis_passes(&items.whens, target) && gate_axis_passes(&items.gates, enabled_features),
+        Some(items) => target_axis_passes(&items.whens, target) && gate_axis_passes(&items.gates, inputs),
     })
 }
 
@@ -304,7 +321,7 @@ pub fn source_file_active_for_target_and_features(
     target: CanonicalTarget,
     enabled_features: Option<&BTreeSet<String>>,
 ) -> bool {
-    source_file_conditions_pass(source, target, enabled_features, ANONYMOUS_SOURCE_ID).unwrap_or(false)
+    source_file_conditions_pass(source, target, GateInputs { enabled_features, ..GateInputs::default() }, ANONYMOUS_SOURCE_ID).unwrap_or(false)
 }
 
 /// 兼容旧签名：不传 feature 上下文时，无 gate 的文件照常通过；带 gate 的文件得到
@@ -396,42 +413,42 @@ mod tests {
     #[test]
     fn gate_axis_unknown_without_feature_context_fails_closed() {
         let gates = vec![feature_gate("fetch")];
-        assert_eq!(gate_axis_state(&gates, None), GateState::Unknown);
-        assert!(!gate_axis_passes(&gates, None));
+        assert_eq!(gate_axis_state(&gates, GateInputs::default()), GateState::Unknown);
+        assert!(!gate_axis_passes(&gates, GateInputs::default()));
     }
 
     #[test]
     fn gate_axis_disabled_feature_is_not_enabled() {
         let gates = vec![feature_gate("fetch")];
         let enabled = feature_set(&[]);
-        assert_eq!(gate_axis_state(&gates, Some(&enabled)), GateState::Disabled);
+        assert_eq!(gate_axis_state(&gates, GateInputs { enabled_features: Some(&enabled), ..GateInputs::default() }), GateState::Disabled);
     }
 
     #[test]
     fn gate_axis_enabled_feature_passes() {
         let gates = vec![feature_gate("fetch")];
         let enabled = feature_set(&["fetch"]);
-        assert_eq!(gate_axis_state(&gates, Some(&enabled)), GateState::Enabled);
+        assert_eq!(gate_axis_state(&gates, GateInputs { enabled_features: Some(&enabled), ..GateInputs::default() }), GateState::Enabled);
     }
 
     #[test]
     fn gate_axis_non_feature_key_is_unknown() {
         let gates = vec![GatePredicate { key: "vendor".into(), value: "browser".into() }];
         let enabled = feature_set(&["fetch"]);
-        assert_eq!(gate_axis_state(&gates, Some(&enabled)), GateState::Unknown);
+        assert_eq!(gate_axis_state(&gates, GateInputs { enabled_features: Some(&enabled), ..GateInputs::default() }), GateState::Unknown);
     }
 
     #[test]
     fn empty_gate_axis_is_enabled_regardless_of_context() {
-        assert_eq!(gate_axis_state(&[], None), GateState::Enabled);
-        assert!(gate_axis_passes(&[], None));
+        assert_eq!(gate_axis_state(&[], GateInputs::default()), GateState::Enabled);
+        assert!(gate_axis_passes(&[], GateInputs::default()));
     }
 
     #[test]
     fn mixed_gate_axis_reports_unknown_not_enabled() {
         let gates = vec![feature_gate("fetch"), GatePredicate { key: "vendor".into(), value: "browser".into() }];
         let enabled = feature_set(&["fetch"]);
-        assert_eq!(gate_axis_state(&gates, Some(&enabled)), GateState::Unknown);
+        assert_eq!(gate_axis_state(&gates, GateInputs { enabled_features: Some(&enabled), ..GateInputs::default() }), GateState::Unknown);
     }
 
     #[test]

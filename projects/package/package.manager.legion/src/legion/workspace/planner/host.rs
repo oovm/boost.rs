@@ -3,13 +3,13 @@ use std::{
     fs,
 };
 
-use compiler_target::CanonicalTarget;
+use compiler_target::{ArtifactContract, CanonicalTarget};
 use language_valkyrie::compiler::{
     semantic::closure::{
         DeclarationIndexEntry, DeclarationIndexes, DeclarationKey, ReferencePath, SemanticClosureError, index_parsed_root,
         source_group_closure_selecting_host_providers,
     },
-    syntax::surface::parse_source_with_identity,
+    syntax::{conditions::{GateInputs, NativeHeapSelection}, surface::parse_source_with_identity},
 };
 
 use crate::legion::workspace::source_snapshot::compile_source_snapshot;
@@ -42,8 +42,7 @@ pub(crate) fn collect_host_inventory(
     groups: &[PlannedSemanticSourceGroup],
     target: CanonicalTarget,
     arch: &str,
-    enabled_features: Option<&std::collections::BTreeSet<String>>,
-    managed_win64_node: bool,
+    gate_inputs: GateInputs<'_>,
 ) -> PlannerResult<HostInventory> {
     let mut inventory = HostInventory::default();
     for group in groups {
@@ -83,13 +82,14 @@ pub(crate) fn collect_host_inventory(
             .then(left.line.cmp(&right.line))
     });
     inventory.providers.dedup_by(|left, right| left.key == right.key && left.contract == right.contract);
-    resolve_inventory(&mut inventory, groups, target, enabled_features)?;
+    resolve_inventory(&mut inventory, groups, target, gate_inputs)?;
     let compiler_groups = compile_source_snapshot(groups).map_err(|error| PlannerError::CompileFailed { message: error.to_string() })?;
     let mut selected_providers = Vec::new();
     let mut gated_out_providers = Vec::new();
+    let managed_win64_node = matches!(gate_inputs.host_abi, Some(ArtifactContract::NodeApi)) && gate_inputs.native_heap == Some(NativeHeapSelection::Tracing);
     let closure = source_group_closure_selecting_host_providers(&compiler_groups, arch, managed_win64_node, |newly_demanded| {
         let (selected, gated_out) =
-            select_host_providers(&inventory.contracts, &inventory.providers, Some(newly_demanded), target, enabled_features)?;
+            select_host_providers(&inventory.contracts, &inventory.providers, Some(newly_demanded), target, gate_inputs)?;
         let bindings = super::bindings::compiler_host_provider_bindings(&selected)?;
         selected_providers.extend(selected);
         gated_out_providers.extend(gated_out);
@@ -99,7 +99,7 @@ pub(crate) fn collect_host_inventory(
         Ok(_) => {}
         Err(HostDemandError::Closure(SemanticClosureError::MissingEntryDeclaration { .. })) => {
             (selected_providers, gated_out_providers) =
-                select_host_providers(&inventory.contracts, &inventory.providers, None, target, enabled_features)?;
+                select_host_providers(&inventory.contracts, &inventory.providers, None, target, gate_inputs)?;
         }
         Err(HostDemandError::Closure(error)) => return Err(PlannerError::CompileFailed { message: error.to_string() }),
         Err(HostDemandError::Selection(error)) => return Err(error),
@@ -140,7 +140,7 @@ impl From<PlannerError> for HostDemandError {
 ///   `resolve_host_provider_bindings` 在 HIR 物化后按实例身份重新判定「谁被真调用」，
 ///   本层只负责让 provider 的候选能力与它体内的调用边一致。
 fn resolve_inventory(
-    inventory: &mut HostInventory, groups: &[PlannedSemanticSourceGroup], target: CanonicalTarget, enabled_features: Option<&BTreeSet<String>>,
+    inventory: &mut HostInventory, groups: &[PlannedSemanticSourceGroup], target: CanonicalTarget, gate_inputs: GateInputs<'_>,
 ) -> PlannerResult<()> {
     let inventory_keys = groups.iter().map(|group| group.dependency_key.as_str()).collect::<BTreeSet<_>>();
     let visibility = groups
@@ -163,7 +163,7 @@ fn resolve_inventory(
         let Some(reference) = inventory.type_provider_references.get(&provider.key) else {
             continue;
         };
-        let active = provider_passes_target_axis(provider, target) && provider_passes_gate_axis(provider, enabled_features);
+        let active = provider_passes_target_axis(provider, target) && provider_passes_gate_axis(provider, gate_inputs);
         let visible = visibility.get(&provider.key.dependency_key).unwrap_or(&empty_visible);
         let matches = reference.as_ref().map(|path| indexes.resolve(path, &provider.key.namespace, visible)).unwrap_or_default();
         let mut matches = matches.into_iter().filter(is_type_declaration);
@@ -262,7 +262,7 @@ fn select_host_providers(
     providers: &[PlannedHostProvider],
     demanded_declaration_keys: Option<&BTreeSet<DeclarationKey>>,
     target: CanonicalTarget,
-    enabled_features: Option<&std::collections::BTreeSet<String>>,
+    gate_inputs: GateInputs<'_>,
 ) -> PlannerResult<(Vec<PlannedHostProvider>, Vec<PlannedHostProviderExclusion>)> {
     let available_capabilities = target_host_capability_space(target);
     let mut providers_by_contract: BTreeMap<String, Vec<&PlannedHostProvider>> = BTreeMap::new();
@@ -301,7 +301,7 @@ fn select_host_providers(
             .iter()
             .copied()
             .filter(|provider| provider_passes_target_axis(provider, target))
-            .filter(|provider| provider_passes_gate_axis(provider, enabled_features))
+            .filter(|provider| provider_passes_gate_axis(provider, gate_inputs))
             .filter(|provider| provider_matches_target(provider, &available_capabilities, target))
             .collect();
 
@@ -312,7 +312,7 @@ fn select_host_providers(
             // 记录被 feature gate 排除的候选：编译期 unbound-contract 诊断据此
             // 指出「provider 存在但被哪个 feature 排除」，不是凭空缺实现。
             for candidate in candidates {
-                if !provider_passes_gate_axis(candidate, enabled_features) {
+                if !provider_passes_gate_axis(candidate, gate_inputs) {
                     for gate in &candidate.gate_attributes {
                         if gate.key == "feature" {
                             gated_out.push(PlannedHostProviderExclusion { provider: (*candidate).clone(), feature: gate.value.clone() });
@@ -382,7 +382,7 @@ mod tests {
 
         let target = CanonicalTarget::browser();
         let empty = BTreeSet::new();
-        let inventory = collect_host_inventory(&groups, target, target.arch.as_str(), Some(&empty), false).unwrap();
+        let inventory = collect_host_inventory(&groups, target, target.arch.as_str(), GateInputs { enabled_features: Some(&empty), ..GateInputs::default() }).unwrap();
         let [selected] = inventory.selected_providers.as_slice() else { panic!("{:?}", inventory.selected_providers) };
         assert_eq!(selected.key.name, "Representation");
         assert_eq!(selected.key.source_path, "provider.v");
@@ -400,7 +400,7 @@ mod tests {
         let error = compiler.compile_source_groups_to_program_with_host_bindings(&snapshot, &wrong_file, &[], target.arch.as_str()).unwrap_err();
         assert!(error.to_string().contains("contract does not resolve to one frozen declaration"), "{error}");
         assert!(matches!(
-            collect_host_inventory(&groups, target, target.arch.as_str(), Some(&BTreeSet::from(["alternate".into()])), false),
+            collect_host_inventory(&groups, target, target.arch.as_str(), GateInputs { enabled_features: Some(&BTreeSet::from(["alternate".into()])), ..GateInputs::default() }),
             Err(PlannerError::ConflictingHostProviders { .. })
         ));
     }

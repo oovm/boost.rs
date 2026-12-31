@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use language_valkyrie::compiler::syntax::conditions::{GateInputs, NativeHeapSelection};
+
 use crate::legion::workspace::manifest::{BuildTargetSpec, DependencySpec, ProjectManifest, WorkspaceManifest};
 
 use super::{
@@ -248,8 +250,9 @@ impl WorkspaceResolver {
         {
             return Err(PlannerError::CompileFailed { message: "selected managed runtime requires a Win64 Node-API extension".into() });
         }
+        let gate_inputs = delivery_gate_inputs(request, managed_win64_node);
         if let Some(ctx) = &self.single_script {
-            return self.build_plan_for_manifest(ctx.project_dir.clone(), &ctx.manifest, request, managed_win64_node);
+            return self.build_plan_for_manifest(ctx.project_dir.clone(), &ctx.manifest, request, gate_inputs);
         }
 
         let project_dir = if self.workspace_manifest.is_none() {
@@ -273,12 +276,12 @@ impl WorkspaceResolver {
         // 收集源码闭包：包含项目自身及其所有依赖（含传递依赖）的源文件。
         // 这是模块系统的核心：让编译器能看到依赖项目定义的 struct/function/type。
         let mut visited = BTreeSet::new();
-        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, gate_inputs);
         let source_files = self.collect_source_closure(&project_dir, manifest, &build_target, &mut visited, true)?;
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), managed_win64_node)?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, gate_inputs)?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -342,7 +345,8 @@ impl WorkspaceResolver {
             .unwrap_or_else(|| project_dir.join(".cache").join("test").join(request.resolved.platform.as_canonical_str()));
 
         let mut visited = BTreeSet::new();
-        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
+        let gate_inputs = delivery_gate_inputs(request, false);
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, gate_inputs);
         let mut source_files = self.collect_source_closure(&project_dir, &manifest, &build_target, &mut visited, true)?;
         source_files = source_conditions.filter_paths(source_files)?;
 
@@ -357,7 +361,7 @@ impl WorkspaceResolver {
         source_files.sort();
         source_files.dedup();
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), false)?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, gate_inputs)?;
         let test_entries = test_entry_names(&semantic_source_groups, build_target.target.arch.as_str())?;
 
         Ok((
@@ -555,7 +559,7 @@ impl WorkspaceResolver {
     }
 
     fn build_plan_for_manifest(
-        &self, project_dir: PathBuf, manifest: &ProjectManifest, request: &BuildRequest, managed_win64_node: bool,
+        &self, project_dir: PathBuf, manifest: &ProjectManifest, request: &BuildRequest, gate_inputs: GateInputs<'_>,
     ) -> PlannerResult<BuildPlan> {
         let build_target = select_build_target(manifest, &request.resolved.platform)
             .ok_or_else(|| PlannerError::MissingBuildTarget { project: manifest.name.clone(), target: request.resolved.platform.clone() })?;
@@ -564,12 +568,12 @@ impl WorkspaceResolver {
         let output_dir = request.output_dir.clone().unwrap_or_else(|| default_dist_output_dir(&project_dir, &request.resolved));
 
         let mut visited = BTreeSet::new();
-        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, &request.enabled_features);
+        let mut source_conditions = SourceFileConditions::new(request.resolved.platform, gate_inputs);
         let source_files = self.collect_source_closure(&project_dir, manifest, &build_target, &mut visited, true)?;
         let semantic_source_groups = source_conditions.filter_groups(self.collect_semantic_source_groups(&project_dir, manifest, &build_target)?)?;
         let source_files = source_conditions.filter_paths(source_files)?;
         let host_inventory =
-            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, Some(&request.enabled_features), request.resolved.contract.as_str(), managed_win64_node)?;
+            host_inventory_for_groups(&semantic_source_groups, request.resolved.platform, &build_target, gate_inputs)?;
 
         Ok(BuildPlan {
             workspace_root: self.root_dir.clone(),
@@ -719,16 +723,20 @@ fn append_test_files_to_entry_group(groups: &mut [PlannedSemanticSourceGroup], t
     Ok(())
 }
 
+fn delivery_gate_inputs(request: &BuildRequest, managed_win64_node: bool) -> GateInputs<'_> {
+    GateInputs {
+        enabled_features: Some(&request.enabled_features),
+        host_abi: Some(&request.resolved.contract),
+        native_heap: Some(if managed_win64_node { NativeHeapSelection::Tracing } else { NativeHeapSelection::Unselected }),
+    }
+}
+
 fn host_inventory_for_groups(
     semantic_source_groups: &[PlannedSemanticSourceGroup],
     target: compiler_target::CanonicalTarget,
     build_target: &BuildTargetSpec,
-    enabled_features: Option<&std::collections::BTreeSet<String>>,
-    host_abi: &str,
-    managed_win64_node: bool,
+    gate_inputs: GateInputs<'_>,
 ) -> PlannerResult<super::host::HostInventory> {
     let arch = build_target.target.arch.as_str();
-    let mut features = enabled_features.cloned().unwrap_or_default();
-    features.insert(format!("host_abi:{host_abi}"));
-    collect_host_inventory(semantic_source_groups, target, arch, Some(&features), managed_win64_node)
+    collect_host_inventory(semantic_source_groups, target, arch, gate_inputs)
 }

@@ -4,26 +4,26 @@
 //! 所有；本模块只做 IO、错误映射与语义组组装，不再自行解析 Valkyrie 文件前导 AST。
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::PathBuf,
 };
 
 use compiler_target::CanonicalTarget;
-use language_valkyrie::compiler::syntax::conditions::source_file_conditions_pass;
+use language_valkyrie::compiler::syntax::conditions::{GateInputs, source_file_conditions_pass};
 
 use super::types::{PlannedSemanticSourceGroup, PlannerError, PlannerResult};
 
 /// Source lists in one plan share a target, features and file condition decisions.
-pub(crate) struct SourceFileConditions<'features> {
+pub(crate) struct SourceFileConditions<'inputs> {
     target: CanonicalTarget,
-    enabled_features: &'features BTreeSet<String>,
+    inputs: GateInputs<'inputs>,
     decisions: BTreeMap<PathBuf, bool>,
 }
 
-impl<'features> SourceFileConditions<'features> {
-    pub(crate) fn new(target: CanonicalTarget, enabled_features: &'features BTreeSet<String>) -> Self {
-        Self { target, enabled_features, decisions: BTreeMap::new() }
+impl<'inputs> SourceFileConditions<'inputs> {
+    pub(crate) fn new(target: CanonicalTarget, inputs: GateInputs<'inputs>) -> Self {
+        Self { target, inputs, decisions: BTreeMap::new() }
     }
 
     pub(crate) fn filter_groups(&mut self, groups: Vec<PlannedSemanticSourceGroup>) -> PlannerResult<Vec<PlannedSemanticSourceGroup>> {
@@ -45,7 +45,7 @@ impl<'features> SourceFileConditions<'features> {
             else {
                 let content = fs::read_to_string(&path).map_err(PlannerError::Io)?;
                 let source_id = path.to_string_lossy().replace('\\', "/");
-                let active = source_file_conditions_pass(&content, self.target, Some(self.enabled_features), &source_id)
+                let active = source_file_conditions_pass(&content, self.target, self.inputs, &source_id)
                     .map_err(|message| PlannerError::UnparsableSource { path: path.clone(), message })?;
                 self.decisions.insert(path.clone(), active);
                 active

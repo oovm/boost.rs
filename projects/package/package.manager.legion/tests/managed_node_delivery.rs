@@ -2,7 +2,7 @@
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, io::Write, path::PathBuf, process::Command};
 
 use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
 use data_checksum::sha2::Sha256;
@@ -206,4 +206,88 @@ private micro utf8_from_host_window(input: utf8) -> utf8 {{ return input }}")).u
     }, Some(&checked_delivery));
     assert!(!outside_owner.ok && outside_owner.artifacts.is_empty(), "{outside_owner:?}");
     assert!(outside_owner.error.unwrap().contains("verified guest text boundary binding"));
+}
+
+#[test]
+#[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
+fn native_heap_selection_is_shared_by_source_provider_and_freshness() {
+    use package_manager_legion::legion::workspace::planner::{BuildRequest, WorkspaceResolver};
+
+    let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
+    let runtime_archive = path("NYAR_GC_STATIC_ARCHIVE");
+    let delivery = Win64NodeDelivery::verify(Win64NodeDeliveryRequest {
+        runtime_sha256: Sha256::digest(&fs::read(&runtime_archive).unwrap()).iter().map(|byte| format!("{byte:02x}")).collect(),
+        runtime_archive,
+        linker: path("NYAR_WIN64_LINK"), librarian: path("NYAR_WIN64_LIB"), kernel32: path("NYAR_WIN64_KERNEL32"),
+    }).unwrap();
+    let folder = boost_fs::temp::create_folder().unwrap();
+    let root = folder.path();
+    let app = root.join("app");
+    let adapter = root.join("adapter");
+    fs::write(root.join("legions.von"), r#"{ name: "isolated", members: ["core", "adapter", "app"] }"#).unwrap();
+    for (name, dependencies, source) in [
+        ("core", "{}", r#"namespace core;
+[host_contract] micro value(seed: i64) -> i64
+"#),
+        ("adapter", r#"{ core: "workspace" }"#, r#"namespace adapter;
+[host_provider(core::value)] [gate(native_heap = "unselected")]
+private micro ordinary(seed: i64) -> i64 { return 9_i64 }
+[host_provider(core::value)] [gate(native_heap = "tracing")]
+private micro tracing(seed: i64) -> i64 { return tracing_value(seed) }
+"#),
+        ("app", r#"{ core: "workspace", adapter: "workspace" }"#, r#"namespace application;
+[export] micro probe(seed: i64) -> i64 { return core::value(seed) }
+"#),
+    ] {
+        let project = root.join(name);
+        fs::create_dir_all(project.join("source")).unwrap();
+        fs::write(project.join("legion.von"), format!(r#"{{ name: "{name}", artifact: "library", dependencies: {dependencies}, build: [{{ target: "x86_64-pc-windows-msvc" }}] }}"#)).unwrap();
+        fs::write(project.join("source/main.v"), source).unwrap();
+    }
+    let tracing_file = adapter.join("source/tracing.v");
+    fs::write(&tracing_file, r#"[gate(native_heap = "tracing")]
+namespace adapter;
+private micro tracing_value(seed: i64) -> i64 { return 42_i64 }
+"#).unwrap();
+
+    // Even names shaped like a condition or its value are ordinary features.
+    let workspace = WorkspaceResolver::discover_for_project(&app).unwrap();
+    let request = BuildRequest {
+        project_dir: app.clone(), resolved: resolve_platform_target("node").unwrap(),
+        enabled_features: ["tracing", "native_heap:tracing", "host_abi:node-api"].into_iter().map(str::to_owned).collect(),
+        ..BuildRequest::default()
+    };
+    let plain = workspace.build_plan(&request).unwrap();
+    assert!(plain.project.source_files.iter().all(|path| !path.ends_with("tracing.v")));
+    assert_eq!(plain.project.selected_host_providers.iter().map(|p| p.key.name.as_str()).collect::<Vec<_>>(), ["ordinary"]);
+    let native = workspace.build_plan(&BuildRequest { resolved: resolve_platform_target("x86_64-pc-windows-msvc").unwrap(), ..request }).unwrap();
+    assert!(native.project.source_files.iter().all(|path| !path.ends_with("tracing.v")));
+    assert_eq!(native.project.selected_host_providers.iter().map(|p| p.key.name.as_str()).collect::<Vec<_>>(), ["ordinary"]);
+
+    for (directory, selected, expected) in [("ordinary", None, "9"), ("tracing", Some(&delivery), "42")] {
+        let output = root.join(directory);
+        let built = build_project_with_delivery(&BuildOptions { project_dir: app.clone(), target: Some("node".into()), output_dir: Some(output.clone()) }, selected);
+        assert!(built.ok, "{directory}: {:?}", built.error);
+        let artifact = built.artifacts.iter().find(|file| file.ends_with(".node")).unwrap();
+        let node = Command::new("node").args(["-e", "require('node:assert/strict').equal(BigInt(require(process.argv[1]).probe(0n)), BigInt(process.argv[2]));", artifact, expected]).output().unwrap();
+        assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+        if selected.is_some() {
+            let fresh = delivery.check_artifact_fresh(&output, "node", Some(&app));
+            assert_eq!(fresh.level, "fully-verified", "{fresh:?}");
+            let wrong = check_artifact_fresh(&output, "node", Some(&app));
+            assert!(!wrong.fresh, "{wrong:?}");
+        }
+    }
+
+    fs::OpenOptions::new().append(true).open(tracing_file).unwrap().write_all(br#"
+[host_provider(core::value)]
+private micro competing(seed: i64) -> i64 { return 88_i64 }
+"#).unwrap();
+    let output = root.join("conflicting");
+    let conflict = build_project_with_delivery(&BuildOptions { project_dir: app.clone(), target: Some("node".into()), output_dir: Some(output) }, Some(&delivery));
+    assert!(!conflict.ok && conflict.artifacts.is_empty(), "{conflict:?}");
+    assert!(conflict.error.unwrap().contains("competing"));
+    assert!(workspace.build_plan(&BuildRequest {
+        project_dir: app.clone(), resolved: resolve_platform_target("node").unwrap(), ..BuildRequest::default()
+    }).is_ok());
 }
