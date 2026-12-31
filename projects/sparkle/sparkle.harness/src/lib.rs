@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod cli;
 pub mod debug;
 pub mod driver;
+pub mod evidence;
 pub mod observe;
 pub mod offscreen;
 pub mod offscreen3d;
@@ -30,6 +31,10 @@ pub use cli::{
 };
 pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView, debug_session_from_report};
 pub use driver::{HeadlessDriver, PlanExecution};
+pub use evidence::{
+    EVIDENCE_SCHEMA, EvidenceArtifact, EvidenceBuild, EvidenceError, EvidenceGeometry, EvidenceReport, EvidenceRequirements,
+    EvidenceRun, EvidenceSummary, verify_evidence_file, verify_evidence_json,
+};
 pub use observe::{AuthoritativeSnapshot, Inspectors, Observation, ProbeValue};
 #[cfg(feature = "dx12")]
 pub use offscreen::{Dx12OffscreenRenderer, default_offscreen_renderer};
