@@ -1650,6 +1650,9 @@ impl FunctionLowerer<'_> {
             self.uses_failure_exit = true;
             return Ok(());
         }
+        if let Access::Win64WidePath(call) = operation.access {
+            return self.emit_win64_wide_path(instruction, call, arguments[0], stride, runtime);
+        }
         let writable = matches!(operation.access, Access::Store);
         let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, stride)?;
         if matches!(operation.access, Access::Length) {
@@ -1699,6 +1702,44 @@ impl FunctionLowerer<'_> {
             }
         }
         if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
+        self.uses_failure_exit = true;
+        Ok(())
+    }
+
+    fn emit_win64_wide_path(
+        &mut self, instruction: &ValkyrieMirInstruction, call: super::win64_import::WidePathCall,
+        holder: MirValueId, stride: u32, runtime: NativeRuntimeLink<'_>,
+    ) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        if self.abi != X64CallConv::Win64 || stride != 2 {
+            return Err("Win64 path import requires a two-byte UTF-16 window".into());
+        }
+        let (base, length) = self.acquire_plain_storage_view(runtime, holder, false, stride)?;
+        let index = self.reserve_temps(1);
+        let scan = self.fresh_label();
+        let advance = self.fresh_label();
+        let reject = self.fresh_label();
+        let done = self.fresh_label();
+        self.instructions.extend([
+            Lir::LoadSlot(length), Lir::JumpIfZero(reject),
+            Lir::LoadI64(0), Lir::StoreSlot(index), Lir::Label(scan),
+        ]);
+        self.emit_plain_storage_address(base, index, stride);
+        self.instructions.extend([
+            Lir::LoadMemoryAtRax { width: 2, signed: false }, Lir::JumpIfZero(advance),
+            Lir::LoadSlot(index), Lir::AddRaxImmediate(1), Lir::StoreSlot(index),
+            Lir::LoadSlotToRcx(length), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+            Lir::JumpIfZero(reject), Lir::Jump(scan), Lir::Label(advance),
+            // The first terminator must be the final code unit. An embedded
+            // NUL must not silently target a shorter path.
+            Lir::LoadSlot(index), Lir::AddRaxImmediate(1), Lir::LoadSlotToRcx(length),
+            Lir::Operator(X86_64OperatorCode::I64CompareEqual), Lir::JumpIfZero(reject),
+            Lir::LoadSlotToArg { slot: base, index: 0 },
+            Lir::CallImport { module: "kernel32.dll".into(), field: call.export().into() },
+            Lir::SignExtend32, Lir::Jump(done),
+            Lir::Label(reject), Lir::LoadI64(0), Lir::Label(done),
+        ]);
+        self.push(Lir::StoreSlot(self.require_output_local(instruction)?));
         self.uses_failure_exit = true;
         Ok(())
     }
@@ -5145,6 +5186,46 @@ micro run() -> u32 { return external_id() }
             let error = lower_source_with_runtime(&rejected, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
             assert!(error.contains("import lacks a heap-domain contract"), "unexpected refusal: {error}");
         }
+    }
+
+    #[test]
+    fn managed_win64_wide_path_requires_a_readable_window_and_checks_it_before_calling() {
+        let source = r#"namespace std.primitive;
+[primitive(std::primitive::u16)] structure u16 { }
+[primitive(std::primitive::i32)] structure i32 { }
+namespace app;
+using std.primitive;
+class Window<T> {}
+[runtime("win64-system-window/v0", "delete_file")]
+private micro delete_window(view: Window<u16>) -> i32
+[export(name: "run")]
+micro run(view: Window<u16>) -> i32 { return delete_window(view) }
+"#;
+        let target = X64Platform::windows_x64();
+        let heap = Some(NativeRuntimeLink::InImage);
+        let (functions, _) = lower_source_with_runtime(source, target, heap).expect("bound UTF-16 window");
+        let body = functions.iter().find(|body| body.instructions.iter().any(|op| {
+            matches!(op, X64TextInstruction::CallImport { module, field } if module == "kernel32.dll" && field == "DeleteFileW")
+        })).expect("system call was emitted");
+        let borrow = body.instructions.iter().position(|op| {
+            matches!(op, X64TextInstruction::Call(symbol) if symbol == "nyar_gc_v0_borrow_plain_storage_view")
+        }).expect("runtime resolves the window backing and extent");
+        let load = body.instructions.iter().position(|op| {
+            matches!(op, X64TextInstruction::LoadMemoryAtRax { width: 2, signed: false })
+        }).expect("termination check reads a code unit");
+        let call = body.instructions.iter().position(|op| matches!(op, X64TextInstruction::CallImport { .. })).unwrap();
+        assert!(borrow < load && load < call);
+        for bad in [
+            source.replace("Window<u16>", "Window<i64>"),
+            source.replace("view: Window<u16>) -> i32", "view: Window<u16>) -> i64"),
+            source.replace("delete_window(view) }", "delete_window(Window::<u16> {}) }"),
+            source.replace("delete_file", "unrecognized_role"),
+        ] {
+            let error = lower_source_with_runtime(&bad, target, heap).unwrap_err();
+            assert!(error.contains("invalid fixed storage operation signature")
+                || error.contains("requires the exact entry view"), "unexpected refusal: {error}");
+        }
+        assert!(lower_source_for_platform(source, target).unwrap_err().contains("unresolved runtime export"));
     }
 
     const EXTERNAL_COPY: &str = r#"namespace std.primitive;

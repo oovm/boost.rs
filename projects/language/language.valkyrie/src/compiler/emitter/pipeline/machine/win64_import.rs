@@ -13,3 +13,28 @@ pub(super) fn scalar_query(library: &str, field: &str, parameters: &[SemanticTyp
         && parameters.is_empty()
         && *result == (SemanticType::Integer32 { signed: false })
 }
+
+/// The target owns the system prototype. Guest calls supply a fixed readable
+/// UTF-16 window instead of importing a raw PCWSTR. The address stays inside
+/// the synchronous, non-retaining call.
+pub(super) const WINDOW_ABI: &str = "win64-system-window/v0";
+
+#[derive(Clone, Copy)]
+pub(super) enum WidePathCall {
+    DeleteFile,
+}
+
+impl WidePathCall {
+    pub(super) fn bind(role: &str) -> Option<Self> {
+        match role {
+            "delete_file" => Some(Self::DeleteFile),
+            _ => None,
+        }
+    }
+
+    pub(super) fn export(self) -> &'static str {
+        match self {
+            Self::DeleteFile => "DeleteFileW",
+        }
+    }
+}

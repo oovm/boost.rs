@@ -18,6 +18,7 @@ pub(super) enum Access {
     Store,
     CopyDisjoint,
     CopyFromRawDisjoint,
+    Win64WidePath(super::win64_import::WidePathCall),
 }
 
 impl Access {
@@ -25,7 +26,7 @@ impl Access {
     pub(super) fn borrows(self) -> &'static [(usize, bool)] {
         match self {
             Self::AllocateZeroed(_) | Self::AllocateFilled(_) => &[],
-            Self::Length | Self::Load => &[(0, false)],
+            Self::Length | Self::Load | Self::Win64WidePath(_) => &[(0, false)],
             Self::Store | Self::CopyFromRawDisjoint => &[(0, true)],
             Self::CopyDisjoint => &[(0, true), (2, false)],
         }
@@ -85,7 +86,8 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
     let mut unclassified = BTreeMap::new();
     let size = SemanticType::Integer64 { signed: false };
     for (&instance, import) in ctx.imports() {
-        if !import.links.iter().any(|link| link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)) {
+        if !import.links.iter().any(|link| link.matches_host_platform("runtime")
+            && link.locator_segments().first().is_some_and(|abi| abi == ABI || abi == super::win64_import::WINDOW_ABI)) {
             continue;
         }
         let [link] = import.links.as_slice() else { return Err("a fixed storage operation must have exactly one binding".into()) };
@@ -104,6 +106,11 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
             continue;
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
+            ([abi, role], [], SemanticType::Integer32 { signed: true }) if abi == super::win64_import::WINDOW_ABI
+                && modes.as_slice() == [false]
+                && ctx.lower_type(element)? == (SemanticType::Integer16 { signed: false }) =>
+                Access::Win64WidePath(super::win64_import::WidePathCall::bind(role).ok_or_else(invalid)?),
+            ([abi, _], _, _) if abi != ABI => return Err(invalid()),
             ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size
                 && modes.as_slice() == [false] && matches!(plan, Element::Scalar { .. }) =>
                 Access::AllocateZeroed(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
@@ -153,7 +160,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                         let access = operations[instance].access;
                         let result_ok = match (access, instruction.results.as_slice()) {
                             (Access::Store | Access::CopyDisjoint | Access::CopyFromRawDisjoint, []) => true,
-                            (Access::AllocateZeroed(_) | Access::AllocateFilled(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
+                            (Access::AllocateZeroed(_) | Access::AllocateFilled(_) | Access::Load | Access::Length | Access::Win64WidePath(_), [result]) => input_type(result) == Some(&signature.return_type),
                             _ => false,
                         };
                         if arguments.len() != signature.parameter_types.len()
