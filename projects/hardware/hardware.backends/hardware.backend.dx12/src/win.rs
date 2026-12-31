@@ -1205,17 +1205,17 @@ impl Dx12Backend {
                 list.DrawInstanced(3, 1, 0, 0);
             }
             transition(&list, &rt, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+            let mut src_loc = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(rt.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
             };
-            let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+            let mut dst_loc = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(staging.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
             };
-            list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
+            copy_texture_region(&list, &mut dst_loc, &mut src_loc, None);
             list.Close().map_err(dx_err)?;
             let lists = [Some(list.cast().map_err(dx_err)?)];
             self.queue.ExecuteCommandLists(&lists);
@@ -1406,17 +1406,17 @@ impl Dx12Backend {
                     rt.clone()
                 }
             };
-            let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+            let mut src_loc = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(copy_source)),
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
             };
-            let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+            let mut dst_loc = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(staging.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
             };
-            list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
+            copy_texture_region(&list, &mut dst_loc, &mut src_loc, None);
             list.Close().map_err(dx_err)?;
             let lists = [Some(list.cast().map_err(dx_err)?)];
             self.queue.ExecuteCommandLists(&lists);
@@ -1548,6 +1548,7 @@ impl Dx12Backend {
             target.RenderTargetWriteMask = 0x0f;
 
             let pso: ID3D12PipelineState = self.device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+            release_pso_root_signature(&mut pso_desc);
             Ok((root, pso))
         }
     }
@@ -1583,7 +1584,7 @@ impl Dx12Backend {
             let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).map_err(dx_err)?;
 
             let cs = D3D12_SHADER_BYTECODE { pShaderBytecode: dxbc.as_ptr().cast(), BytecodeLength: dxbc.len() };
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
                 CS: cs,
                 NodeMask: 0,
@@ -1591,6 +1592,7 @@ impl Dx12Backend {
                 Flags: Default::default(),
             };
             let pso = self.device.CreateComputePipelineState(&desc).map_err(dx_err)?;
+            std::mem::ManuallyDrop::drop(&mut desc.pRootSignature);
             Ok((root, pso))
         }
     }
@@ -1753,6 +1755,35 @@ fn transition(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource, befor
         // allocation alive until the process runs out of committed memory.
         let transition = &mut *barriers[0].Anonymous.Transition;
         std::mem::ManuallyDrop::drop(&mut transition.pResource);
+    }
+}
+
+/// Issues one texture-region copy and releases the COM references held inside
+/// the generated `D3D12_TEXTURE_COPY_LOCATION` structs.
+///
+/// Their `pResource` field is a `ManuallyDrop<Option<ID3D12Resource>>`, so a
+/// location built from `resource.clone()` never releases that clone on scope
+/// exit. Every leaked reference kept a readback staging buffer and the colour
+/// target of a finished frame alive for the rest of the process, which is the
+/// per-frame committed-memory growth observed on the offscreen path.
+unsafe fn copy_texture_region(
+    list: &ID3D12GraphicsCommandList,
+    dst: &mut D3D12_TEXTURE_COPY_LOCATION,
+    src: &mut D3D12_TEXTURE_COPY_LOCATION,
+    source_box: Option<*const windows::Win32::Graphics::Direct3D12::D3D12_BOX>,
+) {
+    unsafe {
+        list.CopyTextureRegion(dst, 0, 0, 0, src, source_box);
+        std::mem::ManuallyDrop::drop(&mut dst.pResource);
+        std::mem::ManuallyDrop::drop(&mut src.pResource);
+    }
+}
+
+/// Releases the `pRootSignature` clone stored in a pipeline-state description
+/// once the pipeline object has been created.
+unsafe fn release_pso_root_signature(desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC) {
+    unsafe {
+        std::mem::ManuallyDrop::drop(&mut desc.pRootSignature);
     }
 }
 
@@ -2197,11 +2228,17 @@ impl Dx12Backend {
                     }
                 };
             let color_src = copy_location(&color, None);
-            list.CopyTextureRegion(&copy_location(&color_staging, Some(color_footprint)), 0, 0, 0, &color_src, None);
+            let mut color_dst = copy_location(&color_staging, Some(color_footprint));
+            let mut color_src = color_src;
+            copy_texture_region(&list, &mut color_dst, &mut color_src, None);
             let id_src = copy_location(&id_target, None);
-            list.CopyTextureRegion(&copy_location(&id_staging, Some(id_footprint)), 0, 0, 0, &id_src, None);
+            let mut id_dst = copy_location(&id_staging, Some(id_footprint));
+            let mut id_src = id_src;
+            copy_texture_region(&list, &mut id_dst, &mut id_src, None);
             let depth_src = copy_location(&depth, None);
-            list.CopyTextureRegion(&copy_location(&depth_staging, Some(depth_footprint)), 0, 0, 0, &depth_src, None);
+            let mut depth_dst = copy_location(&depth_staging, Some(depth_footprint));
+            let mut depth_src = depth_src;
+            copy_texture_region(&list, &mut depth_dst, &mut depth_src, None);
             transition(&list, &color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             transition(&list, &id_target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             transition(&list, &depth, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -2428,6 +2465,7 @@ impl Dx12Backend {
                 rt.RenderTargetWriteMask = 0x0f;
             }
             let pso: ID3D12PipelineState = self.device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+            release_pso_root_signature(&mut pso_desc);
             Ok((root, pso))
         }
     }
@@ -2912,6 +2950,7 @@ unsafe fn scene_sky_pso(device: &ID3D12Device) -> Result<(ID3D12RootSignature, I
         pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 0x0f;
         pso_desc.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
         let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+        release_pso_root_signature(&mut pso_desc);
         Ok((root, pso))
     }
 }
@@ -3097,6 +3136,7 @@ unsafe fn scene_pso(device: &ID3D12Device, additive: bool) -> Result<(ID3D12Root
             }
         }
         let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).map_err(dx_err)?;
+        release_pso_root_signature(&mut pso_desc);
         Ok((root, pso))
     }
 }
@@ -3838,7 +3878,9 @@ impl ResidentScene {
                     None => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
                 },
             };
-            list.CopyTextureRegion(&location(&staging, Some(footprint)), 0, 0, 0, &location(&color, None), None);
+            let mut dst_loc = location(&staging, Some(footprint));
+            let mut src_loc = location(&color, None);
+            copy_texture_region(&list, &mut dst_loc, &mut src_loc, None);
             transition(&list, &color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             list.Close().map_err(dx_err)?;
             let lists = [Some(list.cast().map_err(dx_err)?)];
@@ -3902,9 +3944,15 @@ impl ResidentScene {
                     None => windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
                 },
             };
-            list.CopyTextureRegion(&location(&color_staging, Some(color_footprint)), 0, 0, 0, &location(&color, None), None);
-            list.CopyTextureRegion(&location(&id_staging, Some(id_footprint)), 0, 0, 0, &location(&id_target, None), None);
-            list.CopyTextureRegion(&location(&depth_staging, Some(depth_footprint)), 0, 0, 0, &location(&depth, None), None);
+            let mut color_dst = location(&color_staging, Some(color_footprint));
+            let mut color_src = location(&color, None);
+            copy_texture_region(&list, &mut color_dst, &mut color_src, None);
+            let mut id_dst = location(&id_staging, Some(id_footprint));
+            let mut id_src = location(&id_target, None);
+            copy_texture_region(&list, &mut id_dst, &mut id_src, None);
+            let mut depth_dst = location(&depth_staging, Some(depth_footprint));
+            let mut depth_src = location(&depth, None);
+            copy_texture_region(&list, &mut depth_dst, &mut depth_src, None);
             transition(&list, &color, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             transition(&list, &id_target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             transition(&list, &depth, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -3994,7 +4042,9 @@ impl ResidentScene {
             };
             let source_box =
                 windows::Win32::Graphics::Direct3D12::D3D12_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
-            list.CopyTextureRegion(&location(&staging, Some(placed)), 0, 0, 0, &location(&source, None), Some(&source_box));
+            let mut dst_loc = location(&staging, Some(placed));
+            let mut src_loc = location(&source, None);
+            copy_texture_region(&list, &mut dst_loc, &mut src_loc, Some(&source_box));
             transition(&list, &source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             list.Close().map_err(dx_err)?;
             let lists = [Some(list.cast().map_err(dx_err)?)];
