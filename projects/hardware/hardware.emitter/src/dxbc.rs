@@ -319,6 +319,8 @@ pub(crate) enum Opcode {
 pub(crate) const REFACTORING_ALLOWED: u32 = 1;
 /// Instruction control bit: conditional instructions test for non-zero.
 pub(crate) const TEST_NONZERO: u32 = 0x80;
+/// Instruction control bit: constant interpolation (`nointerpolation`) in `dcl_input_ps`.
+pub(crate) const CONSTANT_INTERPOLATION: u32 = 1;
 /// Instruction control bit: linear interpolation in `dcl_input_ps`.
 pub(crate) const LINEAR_INTERPOLATION: u32 = 2;
 
@@ -592,7 +594,7 @@ impl ShaderWriter {
 
     /// `dcl_input_ps v<slot>.<components>` with constant interpolation (`nointerpolation`).
     pub(crate) fn dcl_input_ps_constant(&mut self, slot: u32, components: u8) {
-        self.op(Opcode::DclInputPs, 0, &[Operand::input(slot, Select::Mask(components))]);
+        self.op(Opcode::DclInputPs, CONSTANT_INTERPOLATION, &[Operand::input(slot, Select::Mask(components))]);
     }
 
     /// `dcl_output o<slot>.<components>`.
