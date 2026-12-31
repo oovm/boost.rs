@@ -1389,11 +1389,11 @@ impl FunctionLowerer<'_> {
     }
 
     // The host wrapper keeps the sealed holder rooted throughout the call.
-    // Only the verifier-approved constructor can enter here. The address
+    // Only a verifier-approved grant parameter can enter here. The address
     // never enters guest SSA and cannot escape or become a collection root.
-    fn borrow_input_window(&mut self) -> Result<(), String> {
+    fn borrow_input_window(&mut self, grant: MirValueId) -> Result<(), String> {
         let runtime = self.managed.as_ref().ok_or("a rooted byte window requires a managed frame")?.runtime;
-        let holder = *self.slots.block_param_locals.get(&(self.function.entry, 0)).ok_or("missing rooted byte window parameter")?;
+        let holder = self.value_local(grant)?;
         let base = self.alloc_persistent_slot()?;
         let len = self.alloc_persistent_slot()?;
         let scratch = self.reserve_temps(2);
@@ -4276,10 +4276,8 @@ pub(super) fn lower_function_for_extension(
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;
     lowerer.plan_plain_storage_borrows()?;
-    if text_constructor.is_some_and(|(constructor, _)| constructor == *instance) && window_operations.values().any(|op| {
-        matches!(op, super::byte_window::WindowOperation::Length | super::byte_window::WindowOperation::ReadByte)
-    }) {
-        lowerer.borrow_input_window()?;
+    if let Some(grant) = window_operations.direct_borrow(instance) {
+        lowerer.borrow_input_window(grant)?;
     }
 
     let mut order = vec![function.entry];

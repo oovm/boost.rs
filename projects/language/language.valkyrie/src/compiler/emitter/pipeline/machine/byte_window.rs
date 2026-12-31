@@ -1,8 +1,8 @@
 //! Win64 guest access to a rooted, sealed host input window.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
-use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId};
+use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId, semantic_ids::MirValueId};
 
 use super::super::lane::LaneContext;
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation};
@@ -24,12 +24,25 @@ impl WindowOperation {
     }
 }
 
-pub(super) type VerifiedWindowOperations = BTreeMap<ItemInstanceId, WindowOperation>;
+#[derive(Default)]
+pub(super) struct VerifiedWindowOperations {
+    imports: BTreeMap<ItemInstanceId, WindowOperation>,
+    direct_borrows: BTreeMap<ItemInstanceId, MirValueId>,
+}
+
+impl VerifiedWindowOperations {
+    pub(super) fn get(&self, import: &ItemInstanceId) -> Option<&WindowOperation> { self.imports.get(import) }
+
+    pub(super) fn direct_borrow(&self, function: &ItemInstanceId) -> Option<MirValueId> {
+        self.direct_borrows.get(function).copied()
+    }
+}
 
 /// The constructor's first SSA parameter is the grant. The same nominal type
 /// in another parameter, an ordinary allocation, or a field carries no grant.
-/// Leaf operations read or copy its bytes. The copy creates its own holder,
-/// so the caller cannot attach bytes to an already published object.
+/// A direct guest call may reborrow that exact SSA value into a read-only
+/// entry parameter. Every incoming call to such a helper must carry the
+/// grant, and neither the helper nor its input can escape as a value.
 pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstanceId) -> Result<VerifiedWindowOperations, String> {
     let body = ctx.function(&constructor).ok_or("managed UTF-8 input constructor has no guest body")?;
     let &[(window, window_type)] = body.parameters.as_slice() else {
@@ -42,13 +55,17 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
         return Err("managed UTF-8 input constructor requires a nominal reference slot for its rooted byte window".into());
     }
 
-    let mut operations = VerifiedWindowOperations::new();
+    let mut operations = VerifiedWindowOperations::default();
     for (&instance, import) in ctx.imports() {
         if !import.links.iter().any(|link| link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)) {
             continue;
         }
         let [link] = import.links.as_slice() else { return Err("a read-only byte window import must have exactly one binding".into()) };
         let signature = ctx.linked().imports.get(&import.index).ok_or("missing byte window operation signature")?;
+        let declaration = ctx.linked().item_instances.get(&instance).ok_or("missing byte window operation declaration")?;
+        if declaration.mutable_parameters.first() != Some(&false) {
+            return Err("a read-only byte window operation requires a read-only receiver".into());
+        }
         let size = SemanticType::Integer64 { signed: false };
         let operation = match (link.locator_segments(), signature.parameter_types.as_slice(), &import.return_type) {
             ([_, role], [receiver], result) if role == "length" && *receiver == window_type && *result == size => WindowOperation::Length,
@@ -73,12 +90,56 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
             }
             _ => return Err(format!("invalid rooted byte window operation signature: {link}")),
         };
-        operations.insert(instance, operation);
+        operations.imports.insert(instance, operation);
+    }
+
+    let grant_at = |instance, index: usize| -> Result<MirValueId, String> {
+        let helper = ctx.function(&instance).ok_or("missing guest byte window helper")?;
+        let Some(&(value, ty)) = helper.parameters.get(index) else {
+            return Err("missing byte window helper input parameter".into());
+        };
+        if ty != window_type || helper.blocks[&helper.entry].parameters.get(index) != Some(&(value, ty))
+            || ctx.linked().item_instances[&instance].mutable_parameters.get(index) != Some(&false)
+        {
+            return Err("rooted byte window reborrow requires a read-only entry parameter of the same type".into());
+        }
+        if helper.blocks.values().any(|block| {
+            let mut back_edge = false;
+            block.terminator.visit_successors(|target| back_edge |= target == helper.entry);
+            back_edge
+        }) {
+            return Err("rooted byte window grant entry cannot have a back edge".into());
+        }
+        Ok(value)
+    };
+    let mut grants = BTreeMap::from([(constructor, (0, grant_at(constructor, 0)?))]);
+    let mut pending = VecDeque::from([constructor]);
+    while let Some(caller) = pending.pop_front() {
+        let (_, grant) = grants[&caller];
+        let body = ctx.function(&caller).ok_or("missing guest byte window grant body")?;
+        for instruction in body.blocks.values().flat_map(|block| &block.instructions) {
+            let ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), arguments } = &instruction.operation else { continue };
+            let mut positions = arguments.iter().enumerate().filter_map(|(index, &value)| (value == grant).then_some(index));
+            let Some(index) = positions.next() else { continue };
+            if *callee == constructor || ctx.function(callee).is_none() { continue; }
+            if positions.next().is_some() || ctx.fragment().export_names.contains_key(callee) || ctx.fragment().entry_operation == Some(*callee) {
+                return Err("rooted byte window reborrow requires one grant to a private guest helper".into());
+            }
+            let next = (index, grant_at(*callee, index)?);
+            match grants.entry(*callee) {
+                std::collections::btree_map::Entry::Occupied(entry) if *entry.get() != next => {
+                    return Err("byte window helper has inconsistent grant positions".into());
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+                std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(next); pending.push_back(*callee); }
+            }
+        }
     }
 
     let mut used_operation = false;
     for instance in ctx.reachable() {
         let function = ctx.function(instance).ok_or("missing reachable native guest body")?;
+        let grant = grants.get(instance).map(|&(_, value)| value);
         for block in function.blocks.values() {
             for instruction in &block.instructions {
                 let operation = &instruction.operation;
@@ -87,30 +148,45 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
                     | ValkyrieMirOperation::LoadFunctionRef { instance: callee, .. } if *callee == constructor => {
                         return Err("ordinary guest code cannot call or capture the host byte window constructor".into());
                     }
-                    ValkyrieMirOperation::LoadFunctionRef { instance: callee, .. } if operations.contains_key(callee) => {
+                    ValkyrieMirOperation::LoadFunctionRef { instance: callee, .. } if grants.contains_key(callee) => {
+                        return Err("a rooted byte window helper cannot form an ordinary function value".into());
+                    }
+                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), arguments } if grants.contains_key(callee) => {
+                        let (position, _) = grants[callee];
+                        if grant.is_none() || arguments.get(position).copied() != grant
+                            || arguments.iter().filter(|&&value| Some(value) == grant).count() != 1
+                        {
+                            return Err("byte window helper requires the caller's exact rooted input".into());
+                        }
+                        continue;
+                    }
+                    ValkyrieMirOperation::LoadFunctionRef { instance: callee, .. } if operations.get(callee).is_some() => {
                         return Err("a rooted byte window operation cannot form an ordinary function value".into());
                     }
-                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), arguments } if operations.contains_key(callee) => {
+                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), arguments } if operations.get(callee).is_some() => {
                         let signature = &ctx.linked().imports[&ctx.imports()[callee].index];
-                        if *instance != constructor || arguments.first() != Some(&window) || arguments.iter().skip(1).any(|value| *value == window)
+                        if grant.is_none() || arguments.first().copied() != grant || arguments.iter().skip(1).any(|&value| Some(value) == grant)
                             || arguments.len() != signature.parameter_types.len()
                             || arguments.iter().zip(&signature.parameter_types).any(|(arg, ty)| function.value_types.get(arg) != Some(ty))
                             || instruction.results.len() != 1 || function.value_types.get(&instruction.results[0]) != Some(&signature.return_type)
                         {
                             return Err("byte window operation requires the constructor's rooted input and the exact bound signature".into());
                         }
+                        if matches!(operations.get(callee), Some(WindowOperation::Length | WindowOperation::ReadByte)) {
+                            operations.direct_borrows.insert(*instance, grant.expect("checked byte window grant"));
+                        }
                         used_operation = true;
                         continue;
                     }
                     _ => {}
                 }
-                if *instance == constructor {
+                if let Some(window) = grant {
                     let mut escaped = false;
                     operation.visit_inputs(|value| escaped |= value == window);
                     if escaped { return Err("rooted byte window cannot be stored, converted or passed to an ordinary operation".into()); }
                 }
             }
-            if *instance == constructor {
+            if let Some(window) = grant {
                 let mut escaped = false;
                 block.terminator.visit_inputs(|value| escaped |= value == window);
                 if escaped { return Err("rooted byte window cannot escape through a terminator".into()); }

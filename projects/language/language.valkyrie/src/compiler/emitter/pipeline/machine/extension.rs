@@ -337,7 +337,7 @@ pub(crate) fn build_extension_input(
         return Err(format!("宿主扩展 `{}` 的导出面为空：宿主扩展必须至少公开一个已冻结的导出函数", product.name()));
     }
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
-    let mut text_window_operations = super::byte_window::VerifiedWindowOperations::new();
+    let mut text_window_operations = super::byte_window::VerifiedWindowOperations::default();
     let mut text_constructor = None;
     if managed {
         let first_text_input = methods.iter().find(|method| method.parameters.contains(&HostParameterKind::Utf8));
@@ -375,7 +375,7 @@ pub(crate) fn build_extension_input(
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
     let plain_operations = if managed { super::plain_storage::verify(ctx)? } else { Default::default() };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
-        text_window_operations.contains_key(&id) || plain_operations.contains_key(&id)
+        text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id)
     })?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
@@ -695,6 +695,8 @@ type OwnedWords = FixedBytes<i64>;
 [x86_64_operator("long.add")] private micro add_word(left: i64, right: i64) -> i64
 [runtime("readonly-byte-window/v0", "copy_to_fresh_storage")]
 private micro copy_window(input: Window, start: u64, end: u64) -> OwnedBytes
+[runtime("readonly-byte-window/v0", "length")]
+private micro window_length(input: Window) -> u64
 [runtime("fixed-plain-storage/v0", "length")]
 private micro view_length(view: OwnedBytes) -> u64
 [runtime("fixed-plain-storage/v0", "load")]
@@ -707,8 +709,13 @@ private micro allocate_words(count: u64) -> OwnedWords
 private micro load_word(view: OwnedWords, index: u64) -> i64
 [runtime("fixed-plain-storage/v0", "store")]
 private micro store_word(mut view: OwnedWords, index: u64, value: i64) -> unit
+private micro copy_owned_bytes(start: u64, input: Window, end: u64) -> OwnedBytes {
+    let count: u64 = window_length(input)
+    if less_word(count as i64, end as i64) { return copy_window(input, end, start) }
+    return copy_window(input, start, end)
+}
 private micro convert(input: Window) -> Utf8Text {
-    let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)
+    let storage: OwnedBytes = copy_owned_bytes(1_u64, input, 4_u64)
     return Utf8Text { storage: storage }
 }
 private micro inspect(mut view: OwnedBytes, index: u64, stress: bool) -> i64 {
@@ -764,8 +771,8 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let child = depth - 1;
             bulk_source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
         }
-        // One for the allocating copy and one for the resulting record.
-        let bulk = build(&bulk_source, Some((0, 0, 1, 2))).expect("verified bulk copy to fresh storage");
+        // One for the call to the allocating copy helper and one for the resulting record.
+        let bulk = build(&bulk_source, Some((0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
         for (rejected, reason) in [
             (bulk_source.replace("store_byte(mut view:", "store_byte(view:"), "invalid fixed storage operation signature"),
             (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
@@ -782,7 +789,15 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             assert!(error.contains("constructor's rooted input") || error.contains("invalid rooted byte window operation signature")
             || error.contains("requires the exact entry view"), "{error}");
         }
-        let recursive = bulk_source.replace("let storage: OwnedBytes = copy_window", "let _unused = empty_literal()\n    let storage: OwnedBytes = copy_window");
+        for (rejected, expected) in [
+            (bulk_source.replace("copy_owned_bytes(start: u64, input: Window", "copy_owned_bytes(start: u64, mut input: Window"), "requires a read-only entry parameter"),
+            (bulk_source.replace("window_length(input: Window", "window_length(mut input: Window"), "requires a read-only receiver"),
+            (bulk_source.replace("return 123_i64", "let forged = copy_owned_bytes(0_u64, Window {}, 0_u64)\n    return 123_i64"), "requires the caller's exact rooted input"),
+        ] {
+            let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
+            assert!(error.contains(expected), "expected {expected}: {error}");
+        }
+        let recursive = bulk_source.replace("let storage: OwnedBytes = copy_owned_bytes", "let _unused = empty_literal()\n    let storage: OwnedBytes = copy_owned_bytes");
         let Err(error) = build(&recursive, None) else { panic!("accepted a recursive literal constructor") };
         assert!(error.contains("would invoke the constructor again"), "{error}");
         assert!(error.contains("std::text::convert -> std::text::empty_literal"), "{error}");
