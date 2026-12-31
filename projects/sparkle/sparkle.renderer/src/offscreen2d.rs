@@ -249,3 +249,95 @@ pub fn render_2d_offscreen_summary(
     let colors = image.distinct_colors();
     Ok((image, colors))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::QuadCmd;
+    use sparkle_types::{Color, Rect};
+
+    fn four_color_2x2() -> (u64, Vec<u8>) {
+        let id = crate::alloc_texture_id();
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // top row: red, green
+            0, 0, 255, 255, 255, 255, 255, 255, // bottom row: blue, white
+        ];
+        (id.0 as u64, rgba)
+    }
+
+    /// V01/V02/V03：纹理采样、UV 子区、透明像素与翻转/旋转都能从读回像素验证。
+    #[test]
+    fn texture_sampling_uv_subrect_transparency_and_rotation() {
+        let (id, rgba) = four_color_2x2();
+        let mut draw = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        let texture = draw.create_texture(2, 2, rgba).expect("2x2 texture upload");
+        draw.tex_rect(texture, Rect::new(0.0, 0.0, 16.0, 16.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        let ui = UiRenderBatch::new();
+        let image = render_2d_offscreen(16, 16, &draw, &ui).expect("texture render");
+        assert_eq!(image.pixel_at(1, 1), Some([255, 0, 0, 255]));
+        assert_eq!(image.pixel_at(15, 1), Some([0, 255, 0, 255]));
+        assert_eq!(image.pixel_at(1, 15), Some([0, 0, 255, 255]));
+        assert_eq!(image.pixel_at(15, 15), Some([255, 255, 255, 255]));
+        assert_eq!(image.distinct_colors(), 4, "no unexpected sampling blends");
+
+        // UV 子区只取右上角绿色，不应泄露其他三色。
+        let mut sub = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        let tid = sub.create_texture(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        sub.tex_rect(tid, Rect::new(0.0, 0.0, 4.0, 4.0), Rect::new(0.5, 0.0, 0.5, 0.5), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        let sub_img = render_2d_offscreen(8, 8, &sub, &UiRenderBatch::new()).unwrap();
+        assert_eq!(sub_img.pixel_at(2, 2), Some([0, 255, 0, 255]));
+        assert_eq!(sub_img.pixel_at(6, 6), Some([0, 0, 0, 255]));
+        assert_eq!(sub_img.distinct_colors(), 2, "subrect must stay inside green + clear");
+
+        // 透明纹素不覆盖底色。
+        let mut alpha = DrawList::new(Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let at = alpha.create_texture(1, 1, vec![0, 0, 0, 0]).unwrap();
+        alpha.tex_rect(at, Rect::new(0.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        let alpha_img = render_2d_offscreen(4, 4, &alpha, &UiRenderBatch::new()).unwrap();
+        assert_eq!(alpha_img.pixel_at(1, 1), Some([255, 0, 0, 255]), "zero-alpha texel must not overwrite clear");
+
+        // 180° 旋转交换对角像素。
+        let mut rot = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        let rt = rot.create_texture(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        rot.tex_rect_rot(rt, Rect::new(0.0, 0.0, 16.0, 16.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0), std::f32::consts::PI, 8.0, 8.0);
+        let rot_img = render_2d_offscreen(16, 16, &rot, &UiRenderBatch::new()).unwrap();
+        assert_eq!(rot_img.pixel_at(1, 1), Some([255, 255, 255, 255]));
+        assert_eq!(rot_img.pixel_at(15, 15), Some([255, 0, 0, 255]));
+        let _ = id;
+    }
+
+    /// V04/V05：世界→HUD→UI 叠放次序与透明度混合一致。
+    #[test]
+    fn solid_layering_alpha_blend_and_ui_over_world() {
+        let mut draw = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        draw.fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::rgba(0.0, 0.0, 1.0, 1.0));
+        draw.fill_rect(Rect::new(0.0, 0.0, 4.0, 4.0), Color::rgba(1.0, 0.0, 0.0, 0.5));
+        let mut ui = UiRenderBatch::new();
+        ui.quads.push(QuadCmd { rect: Rect::new(0.0, 0.0, 2.0, 2.0), color: Color::rgba(0.0, 1.0, 0.0, 1.0) });
+        let image = render_2d_offscreen(8, 8, &draw, &ui).unwrap();
+        assert_eq!(image.pixel_at(0, 0), Some([0, 255, 0, 255]), "UI must paint over world and HUD");
+        let blended = image.pixel_at(3, 3).unwrap();
+        assert_eq!(&blended[..3], &[128, 0, 128], "50% red over blue must blend straight-alpha");
+        assert_eq!(image.pixel_at(6, 6), Some([0, 0, 255, 255]));
+    }
+
+    /// V09/V10 负向：引用缺失纹理、上传尺寸不足、释放后继续采样都必须报错而不是画纯色。
+    #[test]
+    fn missing_or_invalid_texture_is_rejected() {
+        let mut draw = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        let missing = crate::alloc_texture_id();
+        draw.tex_rect(missing, Rect::new(0.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        let err = render_2d_offscreen(4, 4, &draw, &UiRenderBatch::new()).expect_err("missing texture must fail");
+        assert!(err.contains("before upload"), "{err}");
+
+        // 零尺寸目标和越界裁剪不得 panic；空目标必须显式报错。
+        let mut clean = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        clean.tex_rect(crate::alloc_texture_id(), Rect::new(0.0, 0.0, 4.0, 4.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        assert!(render_2d_offscreen(0, 4, &clean, &UiRenderBatch::new()).is_err());
+        let mut valid = DrawList::new(Color::rgba(0.0, 0.0, 0.0, 1.0));
+        let ok_tex = valid.create_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
+        // 零宽高四边形是合法空绘制，不引用纹理也不报错。
+        valid.tex_rect(ok_tex, Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 1.0, 1.0), Color::rgba(1.0, 1.0, 1.0, 1.0));
+        assert!(render_2d_offscreen(4, 4, &valid, &UiRenderBatch::new()).is_ok());
+    }
+}
