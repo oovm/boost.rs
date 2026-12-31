@@ -9,7 +9,7 @@ use data_checksum::sha2::Sha256;
 use package_manager_legion::{
     execution::{check_artifact_fresh, check_artifact_fresh_for_delivery},
     legion::{CompileOptions, PlanRequest, api::plan_with_delivery, compile, resolve_platform_target},
-    product::{BuildOptions, Win64NodeDelivery, Win64NodeDeliveryRequest, build_project_with_delivery},
+    product::{BuildOptions, PlanOptions, Win64NodeDelivery, Win64NodeDeliveryRequest, build_project_with_delivery, plan_project_with_delivery},
 };
 
 #[test]
@@ -263,6 +263,14 @@ private micro tracing_value(seed: i64) -> i64 { return 42_i64 }
     let native = workspace.build_plan(&BuildRequest { resolved: resolve_platform_target("x86_64-pc-windows-msvc").unwrap(), ..request }).unwrap();
     assert!(native.project.source_files.iter().all(|path| !path.ends_with("tracing.v")));
     assert_eq!(native.project.selected_host_providers.iter().map(|p| p.key.name.as_str()).collect::<Vec<_>>(), ["ordinary"]);
+
+    let options = PlanOptions { project_dir: app.clone(), target: Some("node".into()) };
+    let ordinary_plan = plan_project_with_delivery(&options, None);
+    let tracing_plan = plan_project_with_delivery(&options, Some(&delivery));
+    assert!(ordinary_plan.ok && tracing_plan.ok, "{ordinary_plan:?}; {tracing_plan:?}");
+    assert_eq!(tracing_plan.source_count, ordinary_plan.source_count + 1);
+    let native = plan_project_with_delivery(&PlanOptions { target: Some("x86_64-pc-windows-msvc".into()), ..options }, Some(&delivery));
+    assert!(!native.ok && native.error.unwrap().contains("requires a Win64 Node-API extension"));
 
     for (directory, selected, expected) in [("ordinary", None, "9"), ("tracing", Some(&delivery), "42")] {
         let output = root.join(directory);

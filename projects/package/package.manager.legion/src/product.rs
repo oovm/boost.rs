@@ -14,7 +14,7 @@ use data_encoding::representation::Hex;
 
 use crate::{
     execution::{Freshness, check_artifact_fresh_for_delivery},
-    legion::{CompileOptions, LegionError, PlanRequest, ResolvedTarget, compile, plan, resolve_platform_target},
+    legion::{CompileOptions, LegionError, PlanRequest, ResolvedTarget, api::plan_with_delivery, compile, resolve_platform_target},
 };
 
 /// 栈大小为产品编译线程预留的深度，避免深递归 lowering 打穿默认线程栈。
@@ -145,11 +145,17 @@ pub struct BuildOutcome {
 /// 解析 workspace 并输出 build plan（不进入编译）。
 #[must_use]
 pub fn plan_project(options: &PlanOptions) -> PlanOutcome {
+    plan_project_with_delivery(options, None)
+}
+
+/// Resolve the same active sources and providers as a build with this delivery.
+#[must_use]
+pub fn plan_project_with_delivery(options: &PlanOptions, delivery: Option<&Win64NodeDelivery>) -> PlanOutcome {
     let resolved = match parse_target(options.target.as_deref()) {
         Ok(resolved) => resolved,
         Err(error) => return PlanOutcome::failed(error),
     };
-    match plan(PlanRequest { project_dir: options.project_dir.clone(), resolved, output_dir: None }) {
+    match plan_with_delivery(PlanRequest { project_dir: options.project_dir.clone(), resolved, output_dir: None }, delivery.map(|delivery| delivery.0.clone())) {
         Ok(build_plan) => {
             let compilable = build_plan.is_compilable();
             PlanOutcome {
@@ -196,7 +202,7 @@ pub fn build_project_with_delivery(options: &BuildOptions, delivery: Option<&Win
         .name("legion-build".into())
         .stack_size(WORKER_STACK_SIZE)
         .spawn(move || {
-            let build_plan = crate::legion::api::plan_with_delivery(PlanRequest { project_dir, resolved, output_dir }, delivery.map(|delivery| delivery.0))
+            let build_plan = plan_with_delivery(PlanRequest { project_dir, resolved, output_dir }, delivery.map(|delivery| delivery.0))
                 .map_err(LegionError::Planner)?;
             compile(&build_plan, CompileOptions::default())
         })
