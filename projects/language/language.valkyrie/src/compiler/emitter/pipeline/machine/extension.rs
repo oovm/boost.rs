@@ -5,7 +5,7 @@
 //! 注解事实；碰撞拒绝、载体闭合与镜像符号在这里完成；编组包装体、编码与容器
 //! 仍由 emitter 的装配服务完成。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 
 use compiler_emitter::{
     Result,
@@ -269,19 +269,33 @@ fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, 
 }
 
 fn verify_literal_constructor_closure(ctx: &LaneContext, constructor: ItemInstanceId) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![constructor];
-    while let Some(instance) = pending.pop() {
-        if !seen.insert(instance) { continue; }
+    let mut parents = BTreeMap::from([(constructor, None)]);
+    let mut pending = VecDeque::from([constructor]);
+    while let Some(instance) = pending.pop_front() {
         let Some(body) = ctx.function(&instance) else { continue };
+        let describe_path = |parents: &BTreeMap<ItemInstanceId, Option<ItemInstanceId>>| {
+            let mut path = Vec::new();
+            let mut next = Some(instance);
+            while let Some(id) = next {
+                path.push(ctx.view(&id).map_or_else(|| format!("{id:?}"), |view| view.symbol.clone()));
+                next = parents[&id];
+            }
+            path.reverse();
+            path.join(" -> ")
+        };
         for instruction in body.blocks.values().flat_map(|block| &block.instructions) {
             match &instruction.operation {
                 ValkyrieMirOperation::LoadConstant { constant: ValkyrieMirConstant::Utf8(_) } => {
-                    return Err("managed UTF-8 constructor depends on a literal that would invoke the constructor again".into());
+                    return Err(format!("managed UTF-8 constructor depends on a literal that would invoke the constructor again: {} at {:?}", describe_path(&parents), instruction.id));
                 }
-                ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => pending.push(*callee),
+                ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => {
+                    if let std::collections::btree_map::Entry::Vacant(parent) = parents.entry(*callee) {
+                        parent.insert(Some(instance));
+                        pending.push_back(*callee);
+                    }
+                }
                 ValkyrieMirOperation::Invoke { .. } => {
-                    return Err("managed UTF-8 constructor used by literals requires a closed direct call graph".into());
+                    return Err(format!("managed UTF-8 constructor used by literals requires a closed direct call graph: {} at {:?}", describe_path(&parents), instruction.id));
                 }
                 _ => {}
             }
@@ -771,6 +785,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
         let recursive = bulk_source.replace("let storage: OwnedBytes = copy_window", "let _unused = empty_literal()\n    let storage: OwnedBytes = copy_window");
         let Err(error) = build(&recursive, None) else { panic!("accepted a recursive literal constructor") };
         assert!(error.contains("would invoke the constructor again"), "{error}");
+        assert!(error.contains("std::text::convert -> std::text::empty_literal"), "{error}");
         let image = assemble_win64_managed_extension_image(&bulk, &archive, link_tools(), &folder.path().join("bulk-link")).expect("build bulk copy image");
         let addon = folder.path().join("bulk.node");
         std::fs::write(&addon, image.executable).unwrap();
