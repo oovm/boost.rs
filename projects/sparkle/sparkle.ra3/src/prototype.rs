@@ -49,6 +49,23 @@ impl PrototypeArmor {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct PrototypeBuildableUnit {
+    pub unit_id: String,
+    pub build_time_seconds: f32,
+    pub cost_ore: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrototypeProduction {
+    pub queue_type: String,
+    pub exit_offset_x: f32,
+    pub exit_offset_y: f32,
+    pub rally_offset_x: f32,
+    pub rally_offset_y: f32,
+    pub units: Vec<PrototypeBuildableUnit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prototype {
     pub id: String,
     pub kind_of: Vec<String>,
@@ -63,6 +80,7 @@ pub struct Prototype {
     pub footprint_offset_z: f32,
     pub weapon: Option<PrototypeWeapon>,
     pub armor: PrototypeArmor,
+    pub production: Option<PrototypeProduction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +166,35 @@ fn parse_armor(value: &Json, context: &str) -> Result<PrototypeArmor, String> {
         armor_template_id: string_field(entries, "armorTemplateId", context)?,
         percent_by_damage_type,
         default_percent: finite_number(entries, "defaultPercent", context)?,
+    })
+}
+
+fn parse_production(value: &Json, context: &str) -> Result<PrototypeProduction, String> {
+    let entries = object(value, context)?;
+    let queue_type = string_field(entries, "queueType", context)?;
+    if queue_type.trim().is_empty() {
+        return Err(format!("{context}.queueType 不能为空"));
+    }
+    let items = array(entries.get("units").ok_or_else(|| format!("{context}.units 缺失"))?, &format!("{context}.units"))?;
+    let mut units = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let item_context = format!("{context}.units[{index}]");
+        let fields = object(item, &item_context)?;
+        let unit_id = string_field(fields, "unitId", &item_context)?;
+        let build_time_seconds = finite_number(fields, "buildTimeSeconds", &item_context)?;
+        let cost_ore = parse_u32(fields, "costOre", &item_context)?;
+        if build_time_seconds <= 0.0 {
+            return Err(format!("{item_context}.buildTimeSeconds 必须为正"));
+        }
+        units.push(PrototypeBuildableUnit { unit_id, build_time_seconds, cost_ore });
+    }
+    Ok(PrototypeProduction {
+        queue_type,
+        exit_offset_x: finite_number(entries, "exitOffsetX", context)?,
+        exit_offset_y: finite_number(entries, "exitOffsetY", context)?,
+        rally_offset_x: finite_number(entries, "rallyOffsetX", context)?,
+        rally_offset_y: finite_number(entries, "rallyOffsetY", context)?,
+        units,
     })
 }
 
@@ -239,6 +286,10 @@ impl PrototypeCatalog {
                         fields.get("armor").ok_or_else(|| format!("{context}.armor 缺失"))?,
                         &format!("{context}.armor"),
                     )?,
+                    production: match fields.get("production") {
+                        Some(Json::Null) | None => None,
+                        Some(value) => Some(parse_production(value, &format!("{context}.production"))?),
+                    },
                 },
             );
         }

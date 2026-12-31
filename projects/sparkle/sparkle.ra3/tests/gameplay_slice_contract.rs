@@ -292,6 +292,108 @@ fn slice_combat_uses_prototype_weapon_armor_clip_reload_and_reports_terminal_vic
 }
 
 #[test]
+fn auto_acquire_is_opt_in_and_selects_nearest_hostile_by_scene_index() {
+    let scene_json = scene(
+        &[
+            object("TestTank", "Allied01", "teamAllied01", "tank-1", 8, 15.0, 35.0),
+            object("TestTank", "Allied01", "teamAllied01", "tank-2", 8, 25.0, 35.0),
+            object("TestTank", "Empire01", "teamEmpire01", "enemy-1", 8, 35.0, 35.0),
+        ],
+        None,
+    );
+    // 默认（无 autoAcquire）必须保持纯手动输入脚本行为：无订单则不开火。
+    let idle_spec = spec("Allied01", 10, "", "");
+    let idle_report = run_gameplay_slice(&scene_json, TEST_CATALOG, &idle_spec).expect("idle slice");
+    assert!(idle_report.contains(r#""outcome":"ongoing""#), "{idle_report}");
+    assert!(!idle_report.contains(r#""attackerSceneIndex":"#), "autoAcquire default must not fire: {idle_report}");
+
+    let auto_spec = r#"{"schema":"ra3.gameplay-slice-spec/v1","playerOwner":"Allied01","stepHz":60,"steps":10,"inputs":[],"checkpoints":[],"autoAcquire":true}"#;
+    let report = run_gameplay_slice(&scene_json, TEST_CATALOG, auto_spec).expect("auto slice");
+    assert!(report.contains(r#""outcome":"player_victory""#), "{report}");
+    let events_text = &report[report.find(r#""events":["#).expect("events")..];
+    assert_eq!(events_text.matches(r#""attackerSceneIndex":"#).count(), 1, "{events_text}");
+    // 场景索引 0 的玩家单位先击杀敌人；后续单位不再对已死亡目标开火，敌人也无法还击。
+    assert!(events_text.contains(r#""attackerSceneIndex":0,"targetSceneIndex":2"#), "{events_text}");
+    assert!(events_text.contains(r#""killed":true"#), "{events_text}");
+    assert!(report.contains(r#""aliveHostileUnits":0"#), "{report}");
+    assert!(report.contains(r#""alivePlayerUnits":2"#), "{report}");
+    assert!(report.contains(r#""label":"step-1-terminal""#), "{report}");
+
+    // 敌方目标选择射程内最近敌对单位，而不是只按场景索引最小者。
+    let nearest_scene = scene(
+        &[
+            object("TestTank", "Allied01", "teamAllied01", "tank-1", 8, 15.0, 35.0),
+            object("TestTank", "Allied01", "teamAllied01", "tank-2", 8, 35.0, 35.0),
+            object("TestTank", "Empire01", "teamEmpire01", "enemy-1", 120, 45.0, 35.0),
+        ],
+        None,
+    );
+    let one_step = r#"{"schema":"ra3.gameplay-slice-spec/v1","playerOwner":"Allied01","stepHz":60,"steps":1,"inputs":[],"checkpoints":[],"autoAcquire":true}"#;
+    let report = run_gameplay_slice(&nearest_scene, TEST_CATALOG, one_step).expect("nearest slice");
+    let events_text = &report[report.find(r#""events":["#).expect("events")..];
+    assert!(events_text.contains(r#""attackerSceneIndex":2,"targetSceneIndex":1"#), "{events_text}");
+    assert!(report.contains(r#""alivePlayerUnits":1"#), "{report}");
+    assert!(report.contains(r#""outcome":"ongoing""#), "{report}");
+
+    // 单个低生命玩家单位对满生命敌人：敌人可还击并击杀，报告必须给出 player_defeat。
+    let losing_scene = scene(
+        &[
+            object("TestTank", "Allied01", "teamAllied01", "tank-1", 8, 15.0, 35.0),
+            object("TestTank", "Empire01", "teamEmpire01", "enemy-1", 120, 25.0, 35.0),
+        ],
+        None,
+    );
+    let report = run_gameplay_slice(&losing_scene, TEST_CATALOG, one_step).expect("defeat slice");
+    assert!(report.contains(r#""outcome":"player_defeat""#), "{report}");
+    assert!(report.contains(r#""attackerSceneIndex":1,"targetSceneIndex":0"#), "{report}");
+    assert!(report.contains(r#""label":"step-1-terminal""#), "{report}");
+
+    let bad_bool = auto_spec.replace(r#""autoAcquire":true"#, r#""autoAcquire":"yes""#);
+    assert!(run_gameplay_slice(&scene_json, TEST_CATALOG, &bad_bool).is_err());
+}
+
+#[test]
+fn production_order_spends_ore_completes_after_build_time_and_spawns_unit_entity() {
+    let catalog_text = TEST_CATALOG.replacen(
+        r#""weapon": null,"#,
+        r#""weapon": null,"production":{"queueType":"INFANTRY","exitOffsetX":15,"exitOffsetY":0,"rallyOffsetX":20,"rallyOffsetY":0,"units":[{"unitId":"TestTank","buildTimeSeconds":0.5,"costOre":100}]},"#,
+        1,
+    );
+    let scene_json = scene(
+        &[
+            object("TestTank", "Allied01", "teamAllied01", "tank-1", 120, 15.0, 35.0),
+            object("PowerPlant", "Allied01", "teamAllied01", "plant-1", 1000, 35.0, 35.0),
+            object("TestTank", "Allied01", "teamAllied01", "tank-2", 120, 15.0, 55.0),
+            object("TestTank", "Empire01", "teamEmpire01", "enemy-1", 120, 65.0, 55.0),
+        ],
+        None,
+    );
+    let spec_json = r#"{"schema":"ra3.gameplay-slice-spec/v1","playerOwner":"Allied01","stepHz":60,"steps":60,"inputs":[{"step":2,"kind":"produce","structure":1,"unit":"TestTank"}],"checkpoints":[],"startingOre":250}"#;
+    let report = run_gameplay_slice(&scene_json, &catalog_text, spec_json).expect("production slice");
+    assert!(report.contains(r#""kind":"started""#), "{report}");
+    assert!(report.contains(r#""step":2,"structureSceneIndex":1,"owner":"Allied01","unitType":"TestTank","kind":"started","oreAfter":150"#), "{report}");
+    assert!(report.contains(r#""kind":"completed""#), "{report}");
+    assert!(report.contains(r#""spawnedSceneIndex":4"#), "{report}");
+    assert!(report.contains(r#""ore":{"Allied01":150}"#), "{report}");
+    assert!(report.contains(r#""alivePlayerUnits":3"#), "{report}");
+    assert!(report.contains(r#""outcome":"ongoing""#), "{report}");
+
+    let busy = r#"{"schema":"ra3.gameplay-slice-spec/v1","playerOwner":"Allied01","stepHz":60,"steps":4,"inputs":[{"step":2,"kind":"produce","structure":1,"unit":"TestTank"},{"step":3,"kind":"produce","structure":1,"unit":"TestTank"}],"checkpoints":[],"startingOre":150}"#;
+    let busy_report = run_gameplay_slice(&scene_json, &catalog_text, busy).expect("busy rejection");
+    assert!(busy_report.contains(r#""kind":"rejected_queue_busy""#), "{busy_report}");
+    assert!(busy_report.contains(r#""ore":{"Allied01":50}"#), "{busy_report}");
+
+    let poor = r#"{"schema":"ra3.gameplay-slice-spec/v1","playerOwner":"Allied01","stepHz":60,"steps":4,"inputs":[{"step":2,"kind":"produce","structure":1,"unit":"TestTank"}],"checkpoints":[],"startingOre":50}"#;
+    let poor_report = run_gameplay_slice(&scene_json, &catalog_text, poor).expect("ore rejection");
+    assert!(poor_report.contains(r#""kind":"rejected_insufficient_ore""#), "{poor_report}");
+    assert!(poor_report.contains(r#""spawnedSceneIndex":null"#), "{poor_report}");
+
+    // 缺生产字段（旧目录但显式下生产命令）必须显式失败，不能静默忽略。
+    let no_production = run_gameplay_slice(&scene_json, TEST_CATALOG, spec_json).unwrap_err();
+    assert!(no_production.contains("production.structure_not_producer:PowerPlant"), "{no_production}");
+}
+
+#[test]
 fn gameplay_world_z_is_terrain_height_plus_prototype_footprint_offset() {
     let catalog_text = TEST_CATALOG.replacen(r#""footprintOffsetZ": 0,"#, r#""footprintOffsetZ": 3,"#, 1);
     let catalog = PrototypeCatalog::from_json(&catalog_text).expect("catalog with offset");

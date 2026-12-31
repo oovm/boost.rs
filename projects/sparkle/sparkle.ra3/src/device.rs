@@ -574,6 +574,7 @@ fn selfcheck_liveness_catalog(scene: &Ra3Scene) -> PrototypeCatalog {
             collision_radius: 10.0,
             footprint_offset_z: 0.0,
             weapon: None,
+            production: None,
             armor: PrototypeArmor {
                 armor_template_id: "selfcheck-liveness".to_string(),
                 percent_by_damage_type: BTreeMap::new(),

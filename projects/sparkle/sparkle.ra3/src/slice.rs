@@ -6,10 +6,10 @@ use std::fmt::Write as _;
 
 use sparkle_runtime::{InputEventKind, RuntimeStatus};
 
-use crate::logic::{GameEntity, Ra3GameRules, UnitOrder};
+use crate::logic::{GameEntity, ProductionState, Ra3GameRules, UnitOrder};
 use crate::prototype::PrototypeCatalog;
 use crate::scene::{Json, Parser, Ra3Scene, array, bool_field, number_field, object, string_field};
-use crate::{Ra3EntityMap, Ra3State, build_runtime_with_rules, state_of};
+use crate::{AutoAcquireRule, Ra3EntityMap, Ra3State, build_runtime_with_rules, issue_production_order, state_of};
 
 pub const SLICE_SPEC_SCHEMA: &str = "ra3.gameplay-slice-spec/v1";
 pub const SLICE_REPORT_SCHEMA: &str = "ra3.gameplay-slice-report/v1";
@@ -39,14 +39,16 @@ enum ParsedInput {
     PointerMove { x: f32, y: f32 },
     PointerButton { button: u8, pressed: bool },
     Key { code: u32, pressed: bool },
+    Produce { structure: u64, unit: String },
 }
 
 impl ParsedInput {
-    fn to_runtime(&self) -> InputEventKind {
+    fn to_runtime(&self) -> Option<InputEventKind> {
         match self {
-            Self::PointerMove { x, y } => InputEventKind::PointerMove { x: *x, y: *y },
-            Self::PointerButton { button, pressed } => InputEventKind::PointerButton { button: *button, pressed: *pressed },
-            Self::Key { code, pressed } => InputEventKind::Key { code: *code, pressed: *pressed },
+            Self::PointerMove { x, y } => Some(InputEventKind::PointerMove { x: *x, y: *y }),
+            Self::PointerButton { button, pressed } => Some(InputEventKind::PointerButton { button: *button, pressed: *pressed }),
+            Self::Key { code, pressed } => Some(InputEventKind::Key { code: *code, pressed: *pressed }),
+            Self::Produce { .. } => None,
         }
     }
 
@@ -60,6 +62,9 @@ impl ParsedInput {
             }
             Self::Key { code, pressed } => {
                 let _ = write!(out, "{{\"kind\":\"key\",\"code\":{code},\"pressed\":{pressed}}}");
+            }
+            Self::Produce { structure, unit } => {
+                let _ = write!(out, "{{\"kind\":\"produce\",\"structure\":{structure},\"unit\":{}}}", escape_json(unit));
             }
         }
     }
@@ -78,6 +83,8 @@ struct SliceSpec {
     steps: u64,
     inputs: Vec<SpecInput>,
     checkpoints: Vec<u64>,
+    auto_acquire: bool,
+    starting_ore: i64,
 }
 
 fn parse_u64(value: f64, context: &str) -> Result<u64, String> {
@@ -142,6 +149,14 @@ fn parse_spec(text: &str) -> Result<SliceSpec, String> {
                 }
                 ParsedInput::Key { code: code as u32, pressed: bool_field(fields, "pressed", &context)? }
             }
+            "produce" => {
+                let structure = parse_u64(number_field(fields, "structure", &context)?, &format!("{context}.structure"))?;
+                let unit = string_field(fields, "unit", &context)?;
+                if unit.trim().is_empty() {
+                    return Err(format!("{context}.unit 不能为空"));
+                }
+                ParsedInput::Produce { structure, unit }
+            }
             other => return Err(format!("{context}.kind 不支持：{other}")),
         };
         inputs.push(SpecInput { step, input });
@@ -157,7 +172,18 @@ fn parse_spec(text: &str) -> Result<SliceSpec, String> {
     }
     checkpoints.sort_unstable();
     checkpoints.dedup();
-    Ok(SliceSpec { player_owner, step_hz: step_hz as u32, steps, inputs, checkpoints })
+    let auto_acquire = match entries.get("autoAcquire") {
+        None => false,
+        Some(_) => bool_field(entries, "autoAcquire", "sliceSpec")?,
+    };
+    let starting_ore = match entries.get("startingOre") {
+        None | Some(Json::Null) => 0,
+        Some(_) => {
+            let value = parse_u64(number_field(entries, "startingOre", "sliceSpec")?, "sliceSpec.startingOre")?;
+            i64::try_from(value).map_err(|_| "sliceSpec.startingOre 超出 i64 范围".to_string())?
+        }
+    };
+    Ok(SliceSpec { player_owner, step_hz: step_hz as u32, steps, inputs, checkpoints, auto_acquire, starting_ore })
 }
 
 fn escape_json(text: &str) -> String {
@@ -316,19 +342,47 @@ pub fn run_gameplay_slice(scene_json: &str, catalog_json: &str, spec_json: &str)
     rules.player_owner = spec.player_owner.clone();
     let mut runtime = build_runtime_with_rules(&scene, &catalog, spec.step_hz, 1, rules)
         .map_err(|error| format!("slice.build_failed:{error}"))?;
-    let mut scheduled_sequences = Vec::new();
-    for input in &spec.inputs {
-        let sequence = runtime
-            .push_input_at_step(input.step, input.input.to_runtime())
-            .map_err(|error| format!("slice.input_schedule_failed:{}:{error}", input.step))?;
-        scheduled_sequences.push(sequence);
+    if spec.auto_acquire {
+        if let Some(rule) = runtime.world_mut().resources.get_mut::<AutoAcquireRule>() {
+            rule.enabled = true;
+        }
     }
+    if let Some(state) = runtime.world_mut().resources.get_mut::<ProductionState>() {
+        state.ore.insert(spec.player_owner.clone(), spec.starting_ore);
+    }
+    let mut scheduled_sequences: Vec<Option<u64>> = Vec::with_capacity(spec.inputs.len());
+    let mut scheduled_production = Vec::new();
+    for (index, input) in spec.inputs.iter().enumerate() {
+        match &input.input {
+            ParsedInput::Produce { structure, unit } => {
+                let structure = usize::try_from(*structure)
+                    .map_err(|_| format!("sliceSpec.inputs[{index}].structure 超出 usize"))?;
+                scheduled_production.push((input.step, index, structure, unit.clone()));
+                scheduled_sequences.push(None);
+            }
+            runtime_input => {
+                let sequence = runtime
+                    .push_input_at_step(input.step, runtime_input.to_runtime().expect("non-produce input"))
+                    .map_err(|error| format!("slice.input_schedule_failed:{}:{error}", input.step))?;
+                scheduled_sequences.push(Some(sequence));
+            }
+        }
+    }
+    scheduled_production.sort_by_key(|(step, index, _, _)| (*step, *index));
 
     let start_snapshot = snapshot_json(runtime.world(), "start");
     let mut checkpoints: Vec<String> = Vec::new();
     let mut resolved_outcome: Option<(String, u64)> = None;
     let mut executed_steps = 0u64;
+    let mut next_production = 0usize;
     for _ in 0..spec.steps {
+        let upcoming_step = state_of(runtime.world()).step + 1;
+        while next_production < scheduled_production.len() && scheduled_production[next_production].0 == upcoming_step {
+            let (_, _, structure, unit) = &scheduled_production[next_production];
+            issue_production_order(runtime.world_mut(), &catalog, *structure, unit)
+                .map_err(|error| format!("slice.production_order_failed:{upcoming_step}:{error}"))?;
+            next_production += 1;
+        }
         let dt = runtime.step_nanos_ceil();
         runtime.frame(dt).map_err(|error| format!("slice.frame_failed:{error}"))?;
         let state = state_of(runtime.world());
@@ -388,13 +442,51 @@ pub fn run_gameplay_slice(scene_json: &str, catalog_json: &str, spec_json: &str)
         if index > 0 {
             out.push(',');
         }
-        let _ = write!(out, "{{\"step\":{},\"sequence\":{},\"input\":", input.step, scheduled_sequences[index]);
+        let _ = write!(out, "{{\"step\":{},\"sequence\":", input.step);
+        match scheduled_sequences[index] {
+            Some(sequence) => {
+                let _ = write!(out, "{sequence},");
+            }
+            None => out.push_str("null,"),
+        }
+        out.push_str("\"input\":");
         input.input.write_json(&mut out);
         out.push('}');
     }
     out.push_str("],\"events\":");
     out.push_str(&events_json(&log));
-    out.push('}');
+    let production = runtime.world().resources.get::<ProductionState>().cloned().unwrap_or_default();
+    out.push_str(",\"productionEvents\":[");
+    for (index, event) in production.events.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"step\":{},\"structureSceneIndex\":{},\"owner\":{},\"unitType\":{},\"kind\":{},\"oreAfter\":{},\"spawnedSceneIndex\":",
+            event.step,
+            event.structure_scene_index,
+            escape_json(&event.owner),
+            escape_json(&event.unit_type),
+            escape_json(&event.kind),
+            event.ore_after,
+        );
+        match event.spawned_scene_index {
+            Some(value) => {
+                let _ = write!(out, "{value}");
+            }
+            None => out.push_str("null"),
+        }
+        out.push('}');
+    }
+    out.push_str("],\"ore\":{");
+    for (index, (owner, ore)) in production.ore.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{}:{ore}", escape_json(owner));
+    }
+    out.push_str("}}");
     Ok(out)
 }
 

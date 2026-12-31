@@ -29,8 +29,9 @@ pub use terrain::{ELEVATION_ENCODING, MAX_GOAL_ADJUST_RADIUS, MovePathError, Pla
 
 pub mod logic;
 pub use logic::{
-    GameEntity, MOVE_ARRIVAL_EPSILON, MovePathSummary, Ra3EntityMap, Ra3GameRules, UnitOrder, apply_damage,
-    default_player_owner, is_commandable_owner, spawn_gameplay_entities,
+    AutoAcquireRule, GameEntity, MOVE_ARRIVAL_EPSILON, MovePathSummary, ProductionEvent, ProductionQueue,
+    ProductionState, Ra3EntityMap, Ra3GameRules, UnitOrder, apply_damage, default_player_owner,
+    is_commandable_owner, spawn_gameplay_entities,
 };
 pub use slice::{CombatEvent, CombatLog, SLICE_REPORT_SCHEMA, SLICE_SPEC_SCHEMA, run_gameplay_slice};
 
@@ -841,6 +842,315 @@ fn resolve_unit_collisions(world: &mut World, scene: &Ra3Scene, catalog: &Protot
     }
 }
 
+fn auto_acquire_targets(world: &mut World) {
+    #[derive(Clone)]
+    struct Snapshot {
+        entity: Entity,
+        scene_index: usize,
+        owner: String,
+        team: String,
+        world_x: f32,
+        world_y: f32,
+        attack_range: Option<f32>,
+        eligible_attacker: bool,
+        eligible_target: bool,
+    }
+    let mut snapshots = Vec::new();
+    world.for_each::<GameEntity>(|entity, component| {
+        let attack_range = component.weapon.as_ref().map(|weapon| weapon.attack_range);
+        let active = component.alive
+            && component.enabled
+            && component.powered
+            && !component.sleeping
+            && is_commandable_owner(&component.owner);
+        snapshots.push(Snapshot {
+            entity,
+            scene_index: component.scene_index,
+            owner: component.owner.clone(),
+            team: component.team.clone(),
+            world_x: component.world_x,
+            world_y: component.world_y,
+            attack_range,
+            eligible_attacker: active
+                && component.mobile
+                && component.can_attack
+                && attack_range.is_some()
+                && matches!(component.order, UnitOrder::Idle),
+            eligible_target: active && component.mobile,
+        });
+    });
+    snapshots.sort_by_key(|snapshot| snapshot.scene_index);
+    let mut assignments = Vec::new();
+    for actor in snapshots.iter().filter(|snapshot| snapshot.eligible_attacker) {
+        let Some(attack_range) = actor.attack_range else {
+            continue;
+        };
+        let mut best: Option<(f32, usize, Entity)> = None;
+        for target in snapshots.iter().filter(|snapshot| {
+            snapshot.eligible_target
+                && snapshot.owner != actor.owner
+                && snapshot.team != actor.team
+                && snapshot.entity != actor.entity
+        }) {
+            let dx = target.world_x - actor.world_x;
+            let dy = target.world_y - actor.world_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            if !distance.is_finite() || distance > attack_range + 1e-4 {
+                continue;
+            }
+            if best.is_none_or(|(best_distance, best_index, _)| {
+                distance < best_distance - 1e-6 || ((distance - best_distance).abs() <= 1e-6 && target.scene_index < best_index)
+            }) {
+                best = Some((distance, target.scene_index, target.entity));
+            }
+        }
+        if let Some((_, _, target_entity)) = best {
+            assignments.push((actor.entity, target_entity));
+        }
+    }
+    for (attacker, target) in assignments {
+        if let Some(component) = world.get_mut::<GameEntity>(attacker) {
+            component.order = UnitOrder::Attack { target };
+            component.attack_target = Some(target);
+        }
+    }
+}
+
+pub fn issue_production_order(world: &mut World, catalog: &PrototypeCatalog, structure_scene_index: usize, unit_id: &str) -> Result<(), String> {
+    let structure_entity = world
+        .resources
+        .get::<Ra3EntityMap>()
+        .and_then(|map| map.entities.get(structure_scene_index).copied())
+        .ok_or_else(|| format!("production.unknown_structure_scene_index:{structure_scene_index}"))?;
+    let step = state_of(world).step + 1;
+    let structure = world
+        .get::<GameEntity>(structure_entity)
+        .cloned()
+        .ok_or_else(|| format!("production.missing_structure_entity:{structure_scene_index}"))?;
+    let prototype = catalog.require(&structure.type_name)?;
+    let Some(production) = &prototype.production else {
+        return Err(format!("production.structure_not_producer:{}", structure.type_name));
+    };
+    let Some(buildable) = production.units.iter().find(|item| item.unit_id == unit_id) else {
+        let ore_after = world.resources.get::<ProductionState>().and_then(|state| state.ore.get(&structure.owner).copied()).unwrap_or(0);
+        if let Some(state) = world.resources.get_mut::<ProductionState>() {
+            state.events.push(ProductionEvent {
+                step,
+                structure_scene_index,
+                owner: structure.owner.clone(),
+                unit_type: unit_id.to_string(),
+                kind: "rejected_unit_not_buildable".to_string(),
+                ore_after,
+                spawned_scene_index: None,
+            });
+        }
+        return Ok(());
+    };
+    if catalog.get(unit_id).is_none() {
+        return Err(format!("production.missing_unit_prototype:{unit_id}"));
+    }
+    let queue_busy = world.resources.get::<ProductionState>().is_some_and(|state| state.queues.contains_key(&structure_scene_index));
+    if !structure.alive || !structure.enabled || !structure.powered {
+        let ore_after = world.resources.get::<ProductionState>().and_then(|state| state.ore.get(&structure.owner).copied()).unwrap_or(0);
+        if let Some(state) = world.resources.get_mut::<ProductionState>() {
+            state.events.push(ProductionEvent {
+                step,
+                structure_scene_index,
+                owner: structure.owner.clone(),
+                unit_type: unit_id.to_string(),
+                kind: "rejected_structure_inactive".to_string(),
+                ore_after,
+                spawned_scene_index: None,
+            });
+        }
+        return Ok(());
+    }
+    let rejection: Option<(&str, i64)>;
+    {
+        let Some(state) = world.resources.get_mut::<ProductionState>() else {
+            return Err("production.state_missing".to_string());
+        };
+        let ore = state.ore.entry(structure.owner.clone()).or_insert(0);
+        if queue_busy {
+            rejection = Some(("rejected_queue_busy", *ore));
+        }
+        else if *ore < i64::from(buildable.cost_ore) {
+            rejection = Some(("rejected_insufficient_ore", *ore));
+        }
+        else {
+            *ore -= i64::from(buildable.cost_ore);
+            let ore_after = *ore;
+            state.queues.insert(
+                structure_scene_index,
+                ProductionQueue {
+                    owner: structure.owner.clone(),
+                    unit_type: unit_id.to_string(),
+                    total_seconds: buildable.build_time_seconds,
+                    remaining_seconds: buildable.build_time_seconds,
+                    cost_ore: buildable.cost_ore,
+                },
+            );
+            state.events.push(ProductionEvent {
+                step,
+                structure_scene_index,
+                owner: structure.owner.clone(),
+                unit_type: unit_id.to_string(),
+                kind: "started".to_string(),
+                ore_after,
+                spawned_scene_index: None,
+            });
+            return Ok(());
+        }
+    }
+    if let Some((kind, ore_after)) = rejection {
+        if let Some(state) = world.resources.get_mut::<ProductionState>() {
+            state.events.push(ProductionEvent {
+                step,
+                structure_scene_index,
+                owner: structure.owner.clone(),
+                unit_type: unit_id.to_string(),
+                kind: kind.to_string(),
+                ore_after,
+                spawned_scene_index: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn production_spawn_point(scene: &Ra3Scene, bx: f32, by: f32, angle: f32, ox: f32, oy: f32) -> (f32, f32) {
+    let (sin, cos) = angle.sin_cos();
+    let x = bx + ox * cos - oy * sin;
+    let y = by + ox * sin + oy * cos;
+    let Some(terrain) = scene.terrain.as_ref() else {
+        return (x, y);
+    };
+    let border = scene.map.border_width as f32;
+    let cell = scene.map.cell_world_size;
+    if let Some((cx, cy)) = terrain.world_to_cell(border, cell, x, y) {
+        if !terrain.is_blocked_cell(cx, cy) {
+            return (x, y);
+        }
+    }
+    // 出口点不可通行或被边界占用时，按格距离由近到远选择可通过格中心，结果确定可复现。
+    if let Some((cx, cy)) = terrain.world_to_cell(border, cell, x, y) {
+        let cx = cx as i32;
+        let cy = cy as i32;
+        let mut best: Option<(u32, i32, i32)> = None;
+        for radius in 1..=6i32 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs().max(dy.abs()) != radius {
+                        continue;
+                    }
+                    let nx = cx + dx;
+                    let ny = cy + dy;
+                    if nx < 0 || ny < 0 || nx as u32 >= terrain.width || ny as u32 >= terrain.height {
+                        continue;
+                    }
+                    if terrain.is_blocked_cell(nx as u32, ny as u32) {
+                        continue;
+                    }
+                    let distance = dx * dx + dy * dy;
+                    let candidate = (distance as u32, ny, nx);
+                    if best.is_none_or(|current| candidate < current) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        if let Some((_, ny, nx)) = best {
+            return terrain.cell_center_world(border, cell, nx as u32, ny as u32);
+        }
+    }
+    (x, y)
+}
+
+fn tick_production(world: &mut World, scene: &Ra3Scene, catalog: &PrototypeCatalog, dt: f32, step: u64) {
+    let mut completed: Vec<(usize, String, String)> = Vec::new();
+    if let Some(state) = world.resources.get_mut::<ProductionState>() {
+        for (&structure_scene_index, queue) in state.queues.iter_mut() {
+            queue.remaining_seconds -= dt;
+            if queue.remaining_seconds <= 1e-6 {
+                queue.remaining_seconds = 0.0;
+                completed.push((structure_scene_index, queue.owner.clone(), queue.unit_type.clone()));
+            }
+        }
+    }
+    completed.sort_by_key(|(structure_scene_index, _, _)| *structure_scene_index);
+    for (structure_scene_index, owner, unit_type) in completed {
+        let structure_entity = world
+            .resources
+            .get::<Ra3EntityMap>()
+            .and_then(|map| map.entities.get(structure_scene_index).copied());
+        let Some(structure) = structure_entity.and_then(|entity| world.get::<GameEntity>(entity)).cloned() else {
+            continue;
+        };
+        if !structure.alive || !structure.enabled {
+            if let Some(state) = world.resources.get_mut::<ProductionState>() {
+                state.queues.remove(&structure.scene_index);
+                state.events.push(ProductionEvent {
+                    step,
+                    structure_scene_index: structure.scene_index,
+                    owner,
+                    unit_type,
+                    kind: "cancelled_structure_lost".to_string(),
+                    ore_after: state.ore.get(&structure.owner).copied().unwrap_or(0),
+                    spawned_scene_index: None,
+                });
+            }
+            continue;
+        }
+        let Ok(unit_prototype) = catalog.require(&unit_type) else {
+            continue;
+        };
+        let exit = catalog
+            .require(&structure.type_name)
+            .ok()
+            .and_then(|prototype| prototype.production.as_ref())
+            .map(|production| (production.exit_offset_x, production.exit_offset_y))
+            .unwrap_or((0.0, 0.0));
+        let (spawn_x, spawn_y) = production_spawn_point(scene, structure.world_x, structure.world_y, structure.angle, exit.0, exit.1);
+        let terrain_z = scene
+            .terrain
+            .as_ref()
+            .and_then(|terrain| terrain.world_z(scene.map.border_width as f32, scene.map.cell_world_size, spawn_x, spawn_y))
+            .unwrap_or(0.0);
+        let spawned_scene_index = world.resources.get::<Ra3EntityMap>().map(|map| map.entities.len()).unwrap_or(0);
+        let component = GameEntity::from_production(
+            spawned_scene_index,
+            unit_prototype,
+            structure.owner.clone(),
+            structure.team.clone(),
+            format!("produced:{}:{spawned_scene_index}", structure.scene_index),
+            spawn_x,
+            spawn_y,
+            terrain_z + unit_prototype.footprint_offset_z,
+            structure.angle,
+        );
+        let spawned_entity = world.spawn(component);
+        if let Some(map) = world.resources.get_mut::<Ra3EntityMap>() {
+            map.entities.push(spawned_entity);
+        }
+        if let Some(state) = world.resources.get_mut::<ProductionState>() {
+            state.queues.remove(&structure.scene_index);
+            let ore_after = state.ore.get(&structure.owner).copied().unwrap_or(0);
+            state.events.push(ProductionEvent {
+                step,
+                structure_scene_index: structure.scene_index,
+                owner: structure.owner.clone(),
+                unit_type,
+                kind: "completed".to_string(),
+                ore_after,
+                spawned_scene_index: Some(spawned_scene_index),
+            });
+        }
+    }
+}
+
 fn resolve_combat(world: &mut World, scene: &Ra3Scene, catalog: &PrototypeCatalog, rules: &Ra3GameRules, step: u64) {
     let mut attackers: Vec<(Entity, Entity, Option<PrototypeWeapon>)> = Vec::new();
     world.for_each::<GameEntity>(|entity, component| {
@@ -1071,11 +1381,16 @@ pub fn ra3_system(world: &mut World) {
     }
     let request_exit = snapshot.pressed.contains(&KEY_ESCAPE);
     let dt = 1.0 / rules.step_hz.max(1) as f32;
+    let auto_acquire_enabled = world.resources.get::<AutoAcquireRule>().is_some_and(|rule| rule.enabled);
+    if auto_acquire_enabled {
+        auto_acquire_targets(world);
+    }
     world.for_each_mut::<GameEntity>(|_entity, component| {
         component.tick(dt);
     });
     apply_chase_movement(world, &scene, &catalog, dt);
     resolve_unit_collisions(world, &scene, &catalog);
+    tick_production(world, &scene, &catalog, dt, step);
     world.for_each_mut::<GameEntity>(|_entity, component| {
         sync_world_z(&scene, component);
     });
@@ -1248,6 +1563,8 @@ pub fn build_runtime_with_rules(
     runtime.world_mut().resources.insert(scene.clone());
     runtime.world_mut().resources.insert(catalog.clone());
     runtime.world_mut().resources.insert(rules);
+    runtime.world_mut().resources.insert(AutoAcquireRule::default());
+    runtime.world_mut().resources.insert(ProductionState::default());
     runtime.world_mut().resources.insert(entity_map);
     runtime.world_mut().resources.insert(state);
     runtime.world_mut().resources.insert(CombatLog::default());

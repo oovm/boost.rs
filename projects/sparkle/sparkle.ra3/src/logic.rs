@@ -3,6 +3,8 @@
 //! 运行时不按类型名词干分类、不提供默认移动速度，也不以地图初始生命充当原型最大生命；
 //! 缺原型或字段非法时由构建入口显式失败。
 
+use std::collections::BTreeMap;
+
 use sparkle_ecs::{Entity, World};
 
 use crate::prototype::{Prototype, PrototypeWeapon};
@@ -121,6 +123,46 @@ pub struct Ra3GameRules {
     pub step_hz: u32,
 }
 
+/// 生产队列与资源状态；由运行时的固定步长系统推进，所有数值来自原型目录与脚本场景输入。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProductionState {
+    /// 各所有者当前矿石余额。
+    pub ore: BTreeMap<String, i64>,
+    /// 每个生产建筑当前活动队列（键为建筑场景索引；同一建筑一次只生产一个单位）。
+    pub queues: BTreeMap<usize, ProductionQueue>,
+    /// 生产事件日志（开始、拒绝、完成）。
+    pub events: Vec<ProductionEvent>,
+}
+
+/// 一个建筑当前正在生产的单位。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductionQueue {
+    pub owner: String,
+    pub unit_type: String,
+    pub total_seconds: f32,
+    pub remaining_seconds: f32,
+    pub cost_ore: u32,
+}
+
+/// 一条可审计的生产事件。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductionEvent {
+    pub step: u64,
+    pub structure_scene_index: usize,
+    pub owner: String,
+    pub unit_type: String,
+    pub kind: String,
+    pub ore_after: i64,
+    pub spawned_scene_index: Option<usize>,
+}
+
+/// 自动索敌开关（由玩法纵切脚本显式开启；默认关闭以保持纯手动输入脚本可回放）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AutoAcquireRule {
+    /// 是否让空闲武装单位自动选择射程内最近敌对机动单位。
+    pub enabled: bool,
+}
+
 impl Default for Ra3GameRules {
     fn default() -> Self {
         Self { player_owner: String::new(), step_hz: 60 }
@@ -140,6 +182,52 @@ pub fn is_commandable_owner(owner: &str) -> bool {
 }
 
 impl GameEntity {
+    /// 由生产完成从原型目录创建新实体；初始生命、武器和碰撞半径全部取原型数据。
+    pub fn from_production(
+        scene_index: usize,
+        prototype: &Prototype,
+        owner: String,
+        team: String,
+        unique_id: String,
+        world_x: f32,
+        world_y: f32,
+        world_z: f32,
+        angle: f32,
+    ) -> Self {
+        let clip_remaining = prototype.weapon.as_ref().map_or(0, |weapon| weapon.clip_size);
+        Self {
+            scene_index,
+            type_name: prototype.id.clone(),
+            prototype_id: prototype.id.clone(),
+            owner,
+            team,
+            unique_id,
+            mobile: prototype.mobile,
+            can_attack: prototype.can_attack,
+            health: prototype.max_health,
+            max_health: prototype.max_health,
+            alive: prototype.max_health > 0,
+            enabled: true,
+            powered: true,
+            targetable: true,
+            sleeping: false,
+            indestructible: false,
+            world_x,
+            world_y,
+            world_z,
+            angle,
+            collision_radius: prototype.collision_radius,
+            footprint_offset_z: prototype.footprint_offset_z,
+            speed_world_per_sec: prototype.speed_world_per_sec,
+            weapon: prototype.weapon.clone(),
+            order: UnitOrder::Idle,
+            last_move: None,
+            attack_target: None,
+            weapon_timer: 0.0,
+            clip_remaining,
+        }
+    }
+
     /// 用真实地图对象属性与明确原型数据创建初始实体；缺原型或初始生命超上限时失败。
     pub fn from_scene_object(scene_index: usize, object: &SceneObject, prototype: &Prototype) -> Result<Self, String> {
         if object.type_name != prototype.id {
