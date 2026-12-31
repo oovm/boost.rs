@@ -16,6 +16,7 @@ pub(super) enum Access {
     Load,
     Store,
     CopyDisjoint,
+    CopyFromRawDisjoint,
 }
 
 impl Access {
@@ -24,7 +25,7 @@ impl Access {
         match self {
             Self::AllocateZeroed(_) => &[],
             Self::Length | Self::Load => &[(0, false)],
-            Self::Store => &[(0, true)],
+            Self::Store | Self::CopyFromRawDisjoint => &[(0, true)],
             Self::CopyDisjoint => &[(0, true), (2, false)],
         }
     }
@@ -74,6 +75,7 @@ pub(super) fn element(ctx: &LaneContext<'_>, view: TypeId) -> Option<TypeId> {
 /// address and length never enter guest SSA and cannot be saved or returned.
 pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
+    let mut unclassified = BTreeMap::new();
     let size = SemanticType::Integer64 { signed: false };
     for (&instance, import) in ctx.imports() {
         if !import.links.iter().any(|link| link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)) {
@@ -86,13 +88,17 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let (receiver, rest) = signature.parameter_types.split_first().ok_or_else(invalid)?;
         let allocate = matches!(link.locator_segments(), [_, role] if role == "allocate_zeroed");
         let view = if allocate { signature.return_type } else { *receiver };
-        let element = element(ctx, view).ok_or_else(invalid)?;
+        let element = element(ctx, view).ok_or_else(|| format!("{}, {view:?} has no closed storage element", invalid()))?;
         let (width, signed) = match ctx.lower_type(element)? {
             SemanticType::Integer8 { signed } => (1, signed),
             SemanticType::Integer16 { signed } => (2, signed),
             SemanticType::Integer32 { signed } => (4, signed),
             SemanticType::Integer64 { signed } => (8, signed),
-            _ => return Err(invalid()),
+            carrier => {
+                let entry = unclassified.entry(element).or_insert_with(|| (carrier, 0usize));
+                entry.1 += 1;
+                continue;
+            }
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
             ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size =>
@@ -104,9 +110,20 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
             ([_, role], [_, source, _, _], SemanticType::Unit) if role == "copy_disjoint" && source == receiver
                 && [1, 3, 4].into_iter().all(|index| import.parameter_types.get(index) == Some(&size))
                 && modes.as_slice() == [true, false, false, false, false] => Access::CopyDisjoint,
+            ([_, role], [_, source, _], SemanticType::Unit) if role == "copy_from_raw_disjoint"
+                && [1, 3].into_iter().all(|index| import.parameter_types.get(index) == Some(&size))
+                && matches!(ctx.linked().types.get(source).map(|record| &record.kind),
+                    Some(CanonicalTypeKind::RawPointer { mutable: false, pointee }) if *pointee == element)
+                && modes.as_slice() == [true, false, false, false] => Access::CopyFromRawDisjoint,
             _ => return Err(invalid()),
         };
         operations.insert(instance, Operation { access, width, signed });
+    }
+    if !unclassified.is_empty() {
+        let report = unclassified.into_iter().map(|(ty, (carrier, operations))|
+            format!("{ty:?} ({carrier}): {operations} fixed storage operation(s)")
+        ).collect::<Vec<_>>().join("; ");
+        return Err(format!("fixed storage has no reference-free element binding for: {report}"));
     }
     if operations.is_empty() { return Ok(operations); }
     for instance in ctx.reachable() {
@@ -128,7 +145,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                         let input_type = |value: &MirValueId| function.value_types.get(value);
                         let access = operations[instance].access;
                         let result_ok = match (access, instruction.results.as_slice()) {
-                            (Access::Store | Access::CopyDisjoint, []) => true,
+                            (Access::Store | Access::CopyDisjoint | Access::CopyFromRawDisjoint, []) => true,
                             (Access::AllocateZeroed(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
                             _ => false,
                         };

@@ -1592,6 +1592,28 @@ impl FunctionLowerer<'_> {
             self.uses_failure_exit = true;
             return Ok(());
         }
+        if matches!(operation.access, Access::CopyFromRawDisjoint) {
+            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, operation.width)?;
+            let destination_start = self.value_local(arguments[1])?;
+            let from = self.value_local(arguments[2])?;
+            let count = self.value_local(arguments[3])?;
+            self.emit_plain_copy_range_check(destination.1, destination_start, count);
+            let done = self.fresh_label();
+            self.instructions.extend([
+                Lir::LoadSlot(count), Lir::JumpIfZero(done), Lir::LoadSlot(from), Lir::JumpIfZero(self.failure_label),
+            ]);
+            // The raw source is an already-authorized read pointer outside the
+            // tracked object graph. Its initialization and extent are the caller's
+            // obligation. The machine checks destination bounds, address overflow
+            // and disjointness without exposing the destination's borrowed base.
+            let to = self.reserve_temps(1);
+            self.emit_plain_storage_address(destination.0, destination_start, operation.width);
+            self.push(Lir::StoreSlot(to));
+            self.emit_plain_disjoint_bytes(to, from, count, operation.width)?;
+            self.push(Lir::Label(done));
+            self.uses_failure_exit = true;
+            return Ok(());
+        }
         let writable = matches!(operation.access, Access::Store);
         let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, operation.width)?;
         if matches!(operation.access, Access::Length) {
@@ -1609,7 +1631,7 @@ impl FunctionLowerer<'_> {
                     self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
                     self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
                 }
-                Access::AllocateZeroed(_) | Access::Length | Access::CopyDisjoint => unreachable!(),
+                Access::AllocateZeroed(_) | Access::Length | Access::CopyDisjoint | Access::CopyFromRawDisjoint => unreachable!(),
             }
         }
         if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
@@ -1721,51 +1743,70 @@ impl FunctionLowerer<'_> {
         self.instructions.extend([Lir::LoadSlotToRcx(base), Lir::Operator(X86_64OperatorCode::I64Add)]);
     }
 
+    fn emit_plain_copy_range_check(&mut self, length: u16, start: u16, count: u16) {
+        use X64TextInstruction as Lir;
+        let valid = self.fresh_label();
+        let fits = self.fresh_label();
+        self.instructions.extend([
+            Lir::LoadSlot(length), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+            Lir::JumpIfZero(valid), Lir::Jump(self.failure_label), Lir::Label(valid),
+            Lir::LoadSlot(length), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64Subtract),
+            Lir::LoadSlotToRcx(count), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+            Lir::JumpIfZero(fits), Lir::Jump(self.failure_label), Lir::Label(fits),
+        ]);
+    }
+
     fn emit_plain_disjoint_copy(
         &mut self, destination: (u16, u16), source: (u16, u16), destination_start: u16, source_start: u16, count: u16, width: u8,
     ) -> Result<(), String> {
         use X64TextInstruction as Lir;
-        let scratch = self.reserve_temps(5);
-        let remaining = self.temp_slot(scratch, 0)?;
-        let to = self.temp_slot(scratch, 1)?;
-        let from = self.temp_slot(scratch, 2)?;
-        let bytes = self.temp_slot(scratch, 3)?;
-        let end = self.temp_slot(scratch, 4)?;
-        for (len, start) in [(destination.1, destination_start), (source.1, source_start)] {
-            let valid = self.fresh_label();
-            self.instructions.extend([
-                Lir::LoadSlot(len), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
-                Lir::JumpIfZero(valid), Lir::Jump(self.failure_label), Lir::Label(valid),
-                Lir::LoadSlot(len), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64Subtract), Lir::StoreSlot(remaining),
-            ]);
-            let fits = self.fresh_label();
-            self.instructions.extend([
-                Lir::LoadSlot(remaining), Lir::LoadSlotToRcx(count), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
-                Lir::JumpIfZero(fits), Lir::Jump(self.failure_label), Lir::Label(fits),
-            ]);
-        }
+        let scratch = self.reserve_temps(2);
+        let to = self.temp_slot(scratch, 0)?;
+        let from = self.temp_slot(scratch, 1)?;
+        self.emit_plain_copy_range_check(destination.1, destination_start, count);
+        self.emit_plain_copy_range_check(source.1, source_start, count);
         let done = self.fresh_label();
-        let copy = self.fresh_label();
         self.instructions.extend([Lir::LoadSlot(count), Lir::JumpIfZero(done)]);
-        // The borrowed lengths bound all the following byte arithmetic within
-        // the two live allocations. Test addresses, since distinct view
-        // objects may still alias the same backing.
         self.emit_plain_storage_address(destination.0, destination_start, width);
         self.push(Lir::StoreSlot(to));
         self.emit_plain_storage_address(source.0, source_start, width);
         self.push(Lir::StoreSlot(from));
+        self.emit_plain_disjoint_bytes(to, from, count, width)?;
+        self.push(Lir::Label(done));
+        Ok(())
+    }
+
+    // Destination capacity and the layout width prove that count * width
+    // fits. Check both ends before looking for a disjoint interval, including
+    // when the source pointer came from outside the heap.
+    fn emit_plain_disjoint_bytes(&mut self, to: u16, from: u16, count: u16, width: u8) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        // Slots 0 and 1 may already contain the two addresses.
+        let temp = self.reserve_temps(5);
+        let bytes = self.temp_slot(temp, 2)?;
+        let to_end = self.temp_slot(temp, 3)?;
+        let from_end = self.temp_slot(temp, 4)?;
         self.push(Lir::LoadSlot(count));
         if width != 1 { self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8)); }
         self.push(Lir::StoreSlot(bytes));
-        for (start, other) in [(to, from), (from, to)] {
+        for (start, end) in [(to, to_end), (from, from_end)] {
+            let fits = self.fresh_label();
             self.instructions.extend([
                 Lir::LoadSlot(start), Lir::LoadSlotToRcx(bytes), Lir::Operator(X86_64OperatorCode::I64Add), Lir::StoreSlot(end),
-                Lir::LoadSlot(other), Lir::LoadSlotToRcx(end), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(copy),
+                Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                Lir::JumpIfZero(fits), Lir::Jump(self.failure_label), Lir::Label(fits),
+            ]);
+        }
+        let copy = self.fresh_label();
+        for (other, end) in [(from, to_end), (to, from_end)] {
+            self.instructions.extend([
+                Lir::LoadSlot(other), Lir::LoadSlotToRcx(end), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                Lir::JumpIfZero(copy),
             ]);
         }
         self.instructions.extend([
             Lir::Jump(self.failure_label), Lir::Label(copy), Lir::LoadSlot(to), Lir::LoadSlotToRcx(from),
-            Lir::LoadSlotToRdx(bytes), Lir::CopyBytes, Lir::Label(done),
+            Lir::LoadSlotToRdx(bytes), Lir::CopyBytes,
         ]);
         Ok(())
     }
@@ -4653,9 +4694,13 @@ unite Reading {
         let entry_name = names.get(&entry).cloned().ok_or_else(|| "入口实例不在可达闭包内".to_string())?;
         let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
-        let mut functions = super::super::runtime::link(&ctx, &mut names)?;
+        let plain = if runtime.is_some() { super::super::plain_storage::verify(&ctx)? } else { Default::default() };
+        let mut functions = super::super::runtime::link_with_guest_operations(&ctx, &mut names, |id| plain.contains_key(&id))?;
         for instance in &reachable {
-            functions.push(lower_function_with_runtime(&ctx, instance, &reachable, &names, platform, &layouts, runtime)?);
+            functions.push(lower_function_for_extension(
+                &ctx, instance, &reachable, &names, platform, &layouts, runtime,
+                &Default::default(), &plain, &Default::default(), None,
+            )?);
         }
         Ok((functions, entry_name))
     }
@@ -4768,6 +4813,50 @@ micro run() -> u32 { return external_id() }
         lower_source_for_platform(unknown_effects, platform).expect("ordinary scalar C call");
         let error = lower_source_with_runtime(unknown_effects, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
         assert!(error.contains("import lacks a heap-domain contract"), "unexpected refusal: {error}");
+    }
+
+    const EXTERNAL_COPY: &str = r#"namespace std.primitive;
+[primitive(std::primitive::u64)] structure u64 {}
+namespace app;
+using std.primitive;
+class Slots<T> {}
+[runtime("fixed-plain-storage/v0", "allocate_zeroed")]
+private micro reserve(count: u64) -> Slots<i64>
+[runtime("fixed-plain-storage/v0", "copy_from_raw_disjoint")]
+private micro copy_raw(mut destination: Slots<i64>, offset: u64, source: ◇i64, count: u64) -> unit
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load(owner: Slots<i64>, index: u64) -> i64
+private micro append(mut owner: Slots<i64>, offset: u64, source: ◇i64, count: u64) {
+    copy_raw(owner, offset, source, count)
+}
+private micro at(owner: Slots<i64>, index: u64) -> i64 { return load(owner, index) }
+[export(name: "run")]
+micro run(source: ◇i64, offset: u64, count: u64) -> i64 {
+    let mut owner: Slots<i64> = reserve(4_u64)
+    append(owner, offset, source, count)
+    return at(owner, 2_u64)
+}
+"#;
+
+    #[test]
+    fn managed_win64_bulk_copy_keeps_raw_source_and_storage_grants_separate() {
+        let target = X64Platform::windows_x64();
+        let heap = Some(NativeRuntimeLink::InImage);
+        let (functions, _) = lower_source_with_runtime(EXTERNAL_COPY, target, heap).expect("read-only raw source");
+        let copy_body = functions.iter().find(|body| body.instructions.contains(&X64TextInstruction::CopyBytes)).expect("checked bulk copy");
+        assert_eq!(copy_body.instructions.iter().filter(|op| **op == X64TextInstruction::CopyBytes).count(), 1);
+        assert_eq!(copy_body.instructions.iter().filter(|op| matches!(op, X64TextInstruction::Call(name) if name == "nyar_gc_v0_borrow_plain_storage_view")).count(), 1);
+        assert!(copy_body.instructions.iter().all(|op| !matches!(op, X64TextInstruction::Call(name) if name == "nyar_gc_v0_storage_read" || name == "nyar_gc_v0_storage_write")));
+
+        for (invalid, reason) in [
+            (EXTERNAL_COPY.replace("source: ◇i64", "source: ◇u64"), "invalid fixed storage operation signature"),
+            (EXTERNAL_COPY.replace("source: ◇i64", "source: ◆i64"), "invalid fixed storage operation signature"),
+            (EXTERNAL_COPY.replace("append(mut owner:", "append(owner:"), "fixed storage write requires a mutable entry view"),
+            (EXTERNAL_COPY.replace("copy_raw(owner,", "copy_raw(Slots::<i64> {},"), "requires the exact entry view"),
+        ] {
+            let failure = lower_source_with_runtime(&invalid, target, heap).unwrap_err();
+            assert!(failure.contains(reason), "{failure}");
+        }
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -4945,6 +5034,32 @@ micro run(seed: i64, use_cell: bool, check_absent: bool, expected: i64, stress: 
             assert_eq!(failed_entry.failed, 1, "failed frame entry did not reach the host");
             let heap = create();
             let mut invoke = Invocation { heap, failed: 0 };
+            let (external_copy, copy_entry) = lower_source_with_runtime(
+                EXTERNAL_COPY, platform, Some(NativeRuntimeLink::Import(runtime_name)),
+            ).expect("compile bounded native copy from caller-owned memory");
+            let copy_program = encode_x64_program(&external_copy, X64CallConv::Win64).unwrap();
+            let copy_dll = folder.path().join("external_copy.dll");
+            fs::write(&copy_dll, compile_shared_container(platform, &copy_program).unwrap()).unwrap();
+            let copy_module = Module::open(&copy_dll);
+            let copy_symbol = std::ffi::CString::new(copy_entry).unwrap();
+            let copy: unsafe extern "system" fn(*mut Invocation, *const i64, u64, u64) -> i64 =
+                std::mem::transmute(copy_module.address(&copy_symbol));
+            let input = [987i64, -333, 5];
+            // Run on the same heap after each rejected copy, including address
+            // wraparound, which must be rejected before the source is read.
+            for (pointer, offset, count) in [
+                (input.as_ptr(), 2, 3), (ptr::null(), 0, 1),
+                (std::ptr::without_provenance(usize::MAX - 7), 0, 2),
+            ] {
+                let _ = copy(&mut invoke, pointer, offset, count);
+                assert_eq!(invoke.failed, 1);
+                assert_eq!(pop(heap), 3, "a rejected foreign copy leaked a frame");
+                invoke.failed = 0;
+                assert_eq!(copy(&mut invoke, input.as_ptr(), 1, 3), -333);
+                assert_eq!(invoke.failed, 0);
+            }
+            assert_eq!(copy(&mut invoke, ptr::null(), 4, 0), 0);
+            assert_eq!(invoke.failed, 0);
             let mut progress = Stats::default();
             let mut swept = 0;
             for _ in 0..256 {
