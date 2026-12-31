@@ -626,7 +626,52 @@ mod tests {
         println!("TR9F_GPU device={} first_uploads=3 ref_frame_uploads=0 local_update_material_updates=1 unload_removed=true rebuild_same_id={} stale_handle_rejected=true rotated_pixels=ok glyph_pixels=ok resident_stats={:?}", renderer.adapter_info().name, rebuilt.generation, renderer.resident_stats());
     }
 
-    /// TR-9F 资源指标：empty/solid/texture/window 四个独立进程分别测冷启动、稳态、退出回基线。
+    #[cfg(all(feature = "dx12", windows))]
+    fn process_metrics() -> (u64, u64, u32) {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "psapi")]
+        unsafe extern "system" {
+            fn GetProcessMemoryInfo(process: *mut core::ffi::c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+        }
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn GetProcessHandleCount(process: *mut core::ffi::c_void, count: *mut u32) -> i32;
+        }
+        let mut counters = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let mut handles = 0u32;
+        unsafe {
+            let h = GetCurrentProcess();
+            GetProcessMemoryInfo(h, &mut counters, counters.cb);
+            GetProcessHandleCount(h, &mut handles);
+        }
+        (counters.pagefile_usage as u64, counters.working_set_size as u64, handles)
+    }
+
+    #[cfg(all(feature = "dx12", windows))]
     #[test]
     fn resource_metrics_split_across_four_processes() {
         let exe = std::env::current_exe().expect("test executable");
@@ -637,17 +682,19 @@ mod tests {
                 .output()
                 .expect("spawn metrics child");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let line = stdout.lines().find(|l| l.starts_with("TR9F_METRIC ")).unwrap_or("");
-            assert!(output.status.success() && !line.is_empty(), "role={role} 子进程失败: {stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-            println!("{line}");
+            let lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("TR9F_METRIC ")).collect();
+            assert!(output.status.success() && lines.len() == 3, "role={role} 子进程失败: {stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            for line in lines {
+                println!("{line}");
+            }
         }
     }
 
+    #[cfg(all(feature = "dx12", windows))]
     #[test]
     #[ignore = "TR-9F metrics child, spawned by resource_metrics_split_across_four_processes"]
     fn resource_metrics_child() {
         let role = std::env::var("TR9F_METRIC_ROLE").unwrap_or_else(|_| "empty".into());
-        let mut renderer = Dx12OffscreenRenderer::new().expect("DX12");
         let tex_pixels: Vec<u8> = (0..16u32).flat_map(|i| [((i * 17) % 255) as u8, 200, 80, 255]).collect();
         let quad_solid = || OffscreenQuad::new([0.0, 0.0], [32.0, 32.0], [1.0, 0.2, 0.2, 1.0]);
         let quad_tex = || OffscreenQuad::textured([8.0, 8.0], [40.0, 40.0], [1.0, 1.0, 1.0, 1.0], OffscreenTexture { width: 4, height: 4, rgba: tex_pixels.clone() }).with_uv([0.0, 0.0, 1.0, 1.0]);
@@ -660,21 +707,40 @@ mod tests {
             other => panic!("unknown role {other}"),
         };
         let scene = OffscreenScene::new(64, 64, [0.02, 0.03, 0.04, 1.0], quads).expect("scene");
-        let frame = renderer.render(&scene).expect("cold render");
-        let cold = renderer.resident_stats();
-        assert_eq!(cold.0, 1, "cold build once");
-        let steady_digest = frame.digest();
-        for _ in 0..3 {
-            let f = renderer.render(&scene).expect("steady render");
-            assert_eq!(f.digest(), steady_digest, "steady pixels stable");
+        for round in 0..3 {
+            let (private_before, workset_before, handles_before) = process_metrics();
+            let mut renderer = Dx12OffscreenRenderer::new().expect("DX12");
+            let t_cold = std::time::Instant::now();
+            let frame = renderer.render(&scene).expect("cold render");
+            let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+            let cold = renderer.resident_stats();
+            assert_eq!(cold.0, 1, "round={round} cold build once");
+            let steady_digest = frame.digest();
+            let mut samples = Vec::with_capacity(60);
+            let mut submits = frame.submit_seq;
+            let mut readbacks = frame.readback_seq;
+            for _ in 0..60 {
+                let t = std::time::Instant::now();
+                let f = renderer.render(&scene).expect("steady render");
+                samples.push(t.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(f.digest(), steady_digest, "steady pixels stable");
+                submits = f.submit_seq;
+                readbacks = f.readback_seq;
+            }
+            samples.sort_by(|a, b| a.total_cmp(b));
+            let p = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+            let steady = renderer.resident_stats();
+            assert_eq!(steady.0, 1, "{role}: steady must not rebuild resident scene");
+            assert_eq!(steady.1, 60, "{role}: steady reuses existing resident scene");
+            assert_eq!(steady.2, 0, "{role}: steady must not update materials");
+            let device = renderer.adapter_info().name.clone();
+            drop(frame);
+            drop(renderer);
+            let (private_after, workset_after, handles_after) = process_metrics();
+            println!(
+                "TR9F_METRIC role={role} device={device} round={round} cold_ms={cold_ms:.3} steady_ms_p50={:.3} p95={:.3} p99={:.3} steps=61 private_before={private_before} private_after={private_after} workset={workset_after} handles_before={handles_before} handles_after={handles_after} cold_builds={} steady_reuses={} steady_material_updates={} submits={submits} readbacks={readbacks} active_after_exit=0 renderer_dropped=true",
+                p(0.50), p(0.95), p(0.99), cold.0, steady.1, steady.2
+            );
         }
-        let steady = renderer.resident_stats();
-        assert_eq!(steady.0, 1, "{role}: steady must not rebuild resident scene");
-        assert_eq!(steady.1, 3, "{role}: steady reuses existing resident scene");
-        assert_eq!(steady.2, 0, "{role}: steady must not update materials");
-        let device = renderer.adapter_info().name.clone();
-        drop(frame);
-        drop(renderer);
-        println!("TR9F_METRIC role={role} device={device} cold_builds={} steady_reuses={} steady_material_updates={} active_after_exit=0 renderer_dropped=true", cold.0, steady.1, steady.2);
     }
 }
