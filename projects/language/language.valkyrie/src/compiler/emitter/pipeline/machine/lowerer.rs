@@ -292,6 +292,7 @@ struct FunctionLowerer<'a> {
     plain_operations: &'a super::plain_storage::VerifiedOperations,
     plain_borrows: BTreeMap<(MirValueId, bool), (u16, u16, u16)>,
     input_window: Option<(u16, u16)>,
+    text_constructor: Option<(ItemInstanceId, LayoutId)>,
 }
 
 struct ManagedFrame<'a> {
@@ -319,11 +320,14 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
     }
 }
 
-fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType) -> Result<bool, String> {
+fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
     let encoding = match carrier {
         SemanticType::Utf8 => CanonicalPrimitiveType::Utf8,
         _ => return managed_reference(ctx, carrier),
     };
+    if let Some(layout) = text_layout {
+        return verify_managed_utf8_carrier(ctx, ty, layout).map(|()| true);
+    }
     if ctx.linked().text_encoding_types.get(&ty) == Some(&encoding) && ctx.layout_for_type(ty)
         .and_then(|id| ctx.aggregate_layouts().layout(id)).is_some_and(|layout| layout.storage == StorageKind::Reference)
     {
@@ -332,16 +336,28 @@ fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, ca
     managed_reference(ctx, carrier)
 }
 
+fn verify_managed_utf8_carrier(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, layout: LayoutId) -> Result<(), String> {
+    use crate::compiler::valkyrie_mir::linked::CanonicalTypeKind;
+    if matches!(ctx.linked().types.get(&ty).map(|record| &record.kind), Some(CanonicalTypeKind::Primitive(CanonicalPrimitiveType::Utf8)))
+        || (ctx.linked().text_encoding_types.get(&ty) == Some(&CanonicalPrimitiveType::Utf8) && ctx.layout_for_type(ty) == Some(layout))
+    {
+        Ok(())
+    } else {
+        Err(format!("UTF-8 value {ty:?} does not use the selected constructor layout {layout:?}"))
+    }
+}
+
 impl<'a> ManagedFrame<'a> {
     fn plan(
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
         runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
         window_operations: &super::byte_window::VerifiedWindowOperations,
         plain_operations: &super::plain_storage::VerifiedOperations,
+        text_layout: Option<LayoutId>,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| {
-            managed_value_reference(ctx, function.value_types[&value], ty).map(|reference| (value, reference)).map_err(|error| {
+            managed_value_reference(ctx, function.value_types[&value], ty, text_layout).map(|reference| (value, reference)).map_err(|error| {
                 format!("{error}: function={} value={value:?}", view.symbol)
             })
         })
@@ -349,6 +365,7 @@ impl<'a> ManagedFrame<'a> {
         let mut projected = BTreeMap::new();
         let mut sum_payloads = BTreeMap::new();
         let mut points = BTreeSet::new();
+        let mut literals = BTreeSet::new();
         for block in function.blocks.values() {
             for instruction in &block.instructions {
                 let output = instruction.results.first();
@@ -372,6 +389,11 @@ impl<'a> ManagedFrame<'a> {
                     Op::Cast { source, .. } if references[source] || output.is_some_and(|value| references[value]) => {
                         return Err("managed Win64 cannot cast an object carrier".into());
                     }
+                    Op::LoadConstant { constant: ValkyrieMirConstant::Utf8(_) } if let Some(layout) = text_layout => {
+                        let ty = function.value_types[output.ok_or("missing managed UTF-8 literal result")?];
+                        verify_managed_utf8_carrier(ctx, ty, layout)?;
+                        literals.insert(instruction.id);
+                    }
                     Op::LoadConstant { .. } if output.is_some_and(|value| references[value]) => {
                         return Err("managed Win64 does not have a managed constant representation for this value".into());
                     }
@@ -384,7 +406,7 @@ impl<'a> ManagedFrame<'a> {
                     }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
                     | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
-                    _ => false,
+                    _ => literals.contains(&instruction.id),
                 };
                 if can_collect { points.insert(instruction.id); }
             }
@@ -410,7 +432,7 @@ impl<'a> ManagedFrame<'a> {
                         roots.insert(slots.value_locals[value]);
                     }
                 }
-                root_capacity = root_capacity.max(roots.len());
+                root_capacity = root_capacity.max(roots.len() + usize::from(literals.contains(&instruction.id)));
                 safepoints.insert(instruction.id, roots.into_iter().collect());
             },
         );
@@ -555,7 +577,7 @@ impl FunctionLowerer<'_> {
     }
 
     fn managed_operand_reference(&self, value: MirValueId) -> Result<bool, String> {
-        managed_value_reference(self.ctx, self.function.value_types[&value], &self.view.value_types[&value])
+        managed_value_reference(self.ctx, self.function.value_types[&value], &self.view.value_types[&value], self.text_constructor.map(|(_, layout)| layout))
     }
 
     fn traced_fields(&self, layout: LayoutId, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
@@ -563,7 +585,7 @@ impl FunctionLowerer<'_> {
         for (slot, (offset, width, ty)) in layout_fields.iter().enumerate() {
             let trace = match ty {
                 SemanticType::Utf8 => match self.ctx.field_type_for_layout_slot(layout, slot as u32) {
-                    Some(id) => managed_value_reference(self.ctx, id, ty),
+                    Some(id) => managed_value_reference(self.ctx, id, ty, self.text_constructor.map(|(_, layout)| layout)),
                     None => Err("managed UTF-8 field has no frozen declaration identity".into()),
                 },
                 _ => managed_reference(self.ctx, ty),
@@ -662,6 +684,11 @@ impl FunctionLowerer<'_> {
         match &instruction.operation {
             ValkyrieMirOperation::LoadConstant { constant } => {
                 let local = self.require_output_local(instruction)?;
+                if let ValkyrieMirConstant::Utf8(value) = constant
+                    && let Some((constructor, _)) = self.text_constructor
+                {
+                    return self.emit_managed_text_literal(instruction, constructor, value, local);
+                }
                 // 浮点常量按结果槽的冻结宽度落位：`f64` 常量进 `f32` 槽时按目标精度
                 // 舍入，避免把 64 位位模式原样塞进 32 位语义的槽。
                 if let ValkyrieMirConstant::Float64(bits) = constant {
@@ -1433,6 +1460,54 @@ impl FunctionLowerer<'_> {
                 self.uses_failure_exit = true;
             }
         }
+        self.push(Lir::StoreSlot(output));
+        Ok(())
+    }
+
+    fn emit_managed_text_literal(
+        &mut self, instruction: &ValkyrieMirInstruction, constructor: ItemInstanceId, value: &str, output: u16,
+    ) -> Result<(), String> {
+        use compiler_emitter::emitter_backend_machine::{Win64GuardedAllocation, Win64TraceRegion, allocate_windowed_win64, replace_root_snapshot};
+        use X64TextInstruction as Lir;
+        let frame = self.managed.as_ref().ok_or("UTF-8 literal requires the selected heap")?;
+        let runtime = frame.runtime;
+        let mut roots = frame.safepoints.get(&instruction.id).ok_or("missing UTF-8 literal safepoint")?.clone();
+        let symbol = self.names.get(&constructor).ok_or("missing UTF-8 constructor symbol")?.clone();
+        let base = self.reserve_temps(3);
+        let length = self.temp_slot(base, 0)?;
+        let window = self.temp_slot(base, 1)?;
+        let zero = self.temp_slot(base, 2)?;
+        let scratch = self.temp_slot(base, 3)?;
+        self.instructions.extend([Lir::LoadStringLen(value.into()), Lir::StoreSlot(length)]);
+        let ready = self.fresh_label();
+        let shape = Win64GuardedAllocation {
+            alignment: 1,
+            prefix: Win64TraceRegion { bytes: 0, references: &[], conditional: &[] },
+            tail: Some((Win64TraceRegion { bytes: 1, references: &[], conditional: &[] }, length)),
+        };
+        let (allocate, end) = allocate_windowed_win64(runtime, self.heap_slot(), shape, scratch, ready, self.failure_label)?;
+        self.reserve_temps(usize::from(end - base).max(roots.len() + 6));
+        self.instructions.extend(allocate);
+        self.instructions.extend([
+            Lir::StoreSlot(window), Lir::LoadStringPtr(value.into()), Lir::StoreSlot(zero),
+            Lir::LoadSlotToRcx(zero), Lir::LoadSlotToRdx(length), Lir::LoadSlot(window), Lir::CopyBytes,
+            Lir::LoadI64(0), Lir::StoreSlot(zero),
+        ]);
+        // The allocation is initialized and sealed before any guest code sees it.
+        self.emit_integer_call_slots("seal literal window", &[self.heap_slot(), window, zero, length])?;
+        let sealed = self.fresh_label();
+        self.instructions.extend([
+            runtime.call("nyar_gc_v0_seal_byte_window"), Lir::ZeroExtend32,
+            Lir::JumpIfZero(sealed), Lir::Jump(self.failure_label), Lir::Label(sealed),
+        ]);
+        // A constructor safepoint may run even after its last use of the window.
+        roots.push(window);
+        self.instructions.extend(replace_root_snapshot(runtime, self.heap_slot(), &roots, scratch)?);
+        let rooted = self.fresh_label();
+        self.instructions.extend([Lir::JumpIfZero(rooted), Lir::Jump(self.failure_label), Lir::Label(rooted)]);
+        self.emit_guest_call_slots(&symbol, vec![(window, None)])?;
+        self.push(Lir::Call(symbol));
+        self.check_managed_call();
         self.push(Lir::StoreSlot(output));
         Ok(())
     }
@@ -4139,13 +4214,13 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &Default::default(), &Default::default(), false)
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &Default::default(), &Default::default(), None)
 }
 
 pub(super) fn lower_function_for_extension(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_operations: &super::byte_window::VerifiedWindowOperations,
-    plain_operations: &super::plain_storage::VerifiedOperations, is_text_constructor: bool,
+    plain_operations: &super::plain_storage::VerifiedOperations, text_constructor: Option<(ItemInstanceId, LayoutId)>,
 ) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
@@ -4172,7 +4247,8 @@ pub(super) fn lower_function_for_extension(
         entry_failure
     };
     let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
-    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations)).transpose()?;
+    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations,
+        text_constructor.map(|(_, layout)| layout))).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,
@@ -4195,11 +4271,12 @@ pub(super) fn lower_function_for_extension(
         plain_operations,
         plain_borrows: BTreeMap::new(),
         input_window: None,
+        text_constructor,
     };
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;
     lowerer.plan_plain_storage_borrows()?;
-    if is_text_constructor && window_operations.values().any(|op| {
+    if text_constructor.is_some_and(|(constructor, _)| constructor == *instance) && window_operations.values().any(|op| {
         matches!(op, super::byte_window::WindowOperation::Length | super::byte_window::WindowOperation::ReadByte)
     }) {
         lowerer.borrow_input_window()?;

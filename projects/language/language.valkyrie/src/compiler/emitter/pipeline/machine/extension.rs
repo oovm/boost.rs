@@ -5,7 +5,7 @@
 //! 注解事实；碰撞拒绝、载体闭合与镜像符号在这里完成；编组包装体、编码与容器
 //! 仍由 emitter 的装配服务完成。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use compiler_emitter::{
     Result,
@@ -18,6 +18,7 @@ use compiler_target::{HostExportNameFact, HostExportNaming, ResolvedTarget};
 use compiler_types::{ItemInstanceId, StorageKind};
 use crate::compiler::valkyrie_mir::linked::CanonicalPrimitiveType;
 use crate::compiler::valkyrie_mir::types::SemanticType;
+use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirConstant, ValkyrieMirOperation};
 
 use super::super::lane::LaneContext;
 use super::lowerer;
@@ -240,7 +241,7 @@ pub(crate) fn frozen_python_module_name(target: &X64ProductTarget, host: HostMod
     })
 }
 
-fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, exports: &[ProjectedHostExport]) -> Result<super::byte_window::VerifiedWindowOperations> {
+fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, exports: &[ProjectedHostExport]) -> Result<(compiler_types::LayoutId, super::byte_window::VerifiedWindowOperations)> {
     let function = ctx.function(&instance).ok_or("managed UTF-8 input constructor has no guest body")?;
     let bindings = &ctx.linked().text_encoding_types;
     // A folded encoding is not a physical representation. Resolve the result
@@ -264,7 +265,29 @@ fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, 
             }
         }
     }
-    super::byte_window::verify_copy_input(ctx, instance)
+    Ok((result_layout, super::byte_window::verify_copy_input(ctx, instance)?))
+}
+
+fn verify_literal_constructor_closure(ctx: &LaneContext, constructor: ItemInstanceId) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![constructor];
+    while let Some(instance) = pending.pop() {
+        if !seen.insert(instance) { continue; }
+        let Some(body) = ctx.function(&instance) else { continue };
+        for instruction in body.blocks.values().flat_map(|block| &block.instructions) {
+            match &instruction.operation {
+                ValkyrieMirOperation::LoadConstant { constant: ValkyrieMirConstant::Utf8(_) } => {
+                    return Err("managed UTF-8 constructor depends on a literal that would invoke the constructor again".into());
+                }
+                ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. } => pending.push(*callee),
+                ValkyrieMirOperation::Invoke { .. } => {
+                    return Err("managed UTF-8 constructor used by literals requires a closed direct call graph".into());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 冻结导出面 → 目标私有宿主扩展输入（不编组宿主包装体、不编码、不写容器）。
@@ -301,15 +324,26 @@ pub(crate) fn build_extension_input(
     }
     let methods: Vec<HostMethod> = exports.iter().map(|export| export.method.clone()).collect();
     let mut text_window_operations = super::byte_window::VerifiedWindowOperations::new();
+    let mut text_constructor = None;
     if managed {
         let first_text_input = methods.iter().find(|method| method.parameters.contains(&HostParameterKind::Utf8));
+        let has_text_literals = reachable.iter().any(|instance| ctx.function(instance).is_some_and(|body| {
+            body.blocks.values().any(|block| block.instructions.iter().any(|instruction| matches!(&instruction.operation,
+                ValkyrieMirOperation::LoadConstant { constant: ValkyrieMirConstant::Utf8(_) })))
+        }));
         if let Some(method) = methods.iter().find(|method| method.returns == HostValueKind::Utf8) {
             return Err(format!("managed Node-API export '{}' has no verified UTF-8 return ABI", method.name));
         }
         match (first_text_input, utf8_input_constructor) {
             (Some(method), None) => return Err(format!("managed Node-API export '{}' needs a verified guest text boundary binding", method.name)),
-            (None, Some(_)) => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs".into()),
-            (Some(_), Some(instance)) => text_window_operations = verify_managed_text_constructor(ctx, instance, &exports)?,
+            (None, None) if has_text_literals => return Err("managed UTF-8 literals need a verified guest text constructor binding".into()),
+            (None, Some(_)) if !has_text_literals => return Err("managed UTF-8 input constructor selected for a delivery with no text inputs or literals".into()),
+            (_, Some(instance)) => {
+                let (layout, operations) = verify_managed_text_constructor(ctx, instance, &exports)?;
+                if has_text_literals { verify_literal_constructor_closure(ctx, instance)?; }
+                text_window_operations = operations;
+                text_constructor = Some((instance, layout));
+            }
             (None, None) => {}
         }
         for method in &methods {
@@ -332,7 +366,7 @@ pub(crate) fn build_extension_input(
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, utf8_input_constructor == Some(*instance) && managed)?);
+            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, text_constructor)?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -428,9 +462,10 @@ pub(crate) fn build_extension_input(
         text_carrier,
         int64_array,
     );
-    match (managed, utf8_input_constructor) {
-        (true, Some(instance)) => input.with_managed_text_input(names.get(&instance).ok_or("managed text constructor has no local symbol")?.clone()),
-        (true, None) => input.with_managed_runtime(),
+    match (managed, text_constructor) {
+        (true, Some((instance, _))) if exports.iter().any(|export| export.method.parameters.contains(&HostParameterKind::Utf8)) =>
+            input.with_managed_text_input(names.get(&instance).ok_or("managed text constructor has no local symbol")?.clone()),
+        (true, _) => input.with_managed_runtime(),
         (false, _) => Ok(input),
     }
 }
@@ -549,12 +584,12 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 let product = X64ProductTarget::from_resolved(&target).map_err(|error| error.to_string())?;
                 let X64ProductTarget::Extension { platform, .. } = product else { unreachable!() };
                 let exports = frozen_host_methods(&ctx, &product, target.contract.export_naming().unwrap(), ctx.reachable())?;
-                let reads = verify_managed_text_constructor(&ctx, instances[0], &exports)?;
+                let (layout, reads) = verify_managed_text_constructor(&ctx, instances[0], &exports)?;
                 let names = extension_symbol_names(&ctx, ctx.reachable(), &exports)?;
                 let plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
                 let layouts = resolve_physical_layouts(&plan, LayoutPolicy::X64).unwrap();
                 let body = lowerer::lower_function_for_extension(&ctx, &instances[0], ctx.reachable(), &names,
-                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &Default::default(), true)?;
+                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &Default::default(), Some((instances[0], layout)))?;
                 let count_call = |symbol: &str| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
                 assert_eq!(count_call("nyar_gc_v0_borrow_byte_window"), borrows);
                 assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
@@ -570,7 +605,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 if !plain.is_empty() {
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect"))).unwrap();
                     let inspect = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
-                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, false)?;
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_read_window_byte"] {
                         assert!(!inspect.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
                     }
@@ -578,7 +613,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 1 })).count(), 1);
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect_words"))).unwrap();
                     let words = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
-                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, false)?;
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write"] {
                         assert!(!words.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
                     }
@@ -675,6 +710,20 @@ private micro inspect(mut view: OwnedBytes, index: u64, stress: bool) -> i64 {
 private micro fixed_length(view: OwnedBytes) -> i64 { return view_length(view) as i64 }
 [export] micro copied_length(input: Utf8Text) -> i64 { return fixed_length(input.storage) }
 [export] micro just_constructed(input: Utf8Text) -> i64 { return 123_i64 }
+[export] micro empty_literal() -> i64 {
+    let text: Utf8Text = ""
+    return fixed_length(text.storage)
+}
+[export] micro literal_bytes(index: i64, stress: bool) -> i64 {
+    let text: Utf8Text = "!中"
+    return inspect(text.storage, index as u64, stress)
+}
+[export] micro literal_with_live_input(input: Utf8Text, index: i64) -> i64 {
+    let text: Utf8Text = "!中"
+    let from_literal: i64 = inspect(text.storage, index as u64, true)
+    let from_input: i64 = inspect(input.storage, index as u64, false)
+    return add_word(from_literal, from_input)
+}
 private micro inspect_words(mut view: OwnedWords, value: i64, count: i64, stress: bool) -> i64 {
     let before: i64 = load_word(view, 0_u64)
     let mut index: i64 = 0_i64
@@ -719,6 +768,9 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             assert!(error.contains("constructor's rooted input") || error.contains("invalid rooted byte window operation signature")
             || error.contains("requires the exact entry view"), "{error}");
         }
+        let recursive = bulk_source.replace("let storage: OwnedBytes = copy_window", "let _unused = empty_literal()\n    let storage: OwnedBytes = copy_window");
+        let Err(error) = build(&recursive, None) else { panic!("accepted a recursive literal constructor") };
+        assert!(error.contains("would invoke the constructor again"), "{error}");
         let image = assemble_win64_managed_extension_image(&bulk, &archive, link_tools(), &folder.path().join("bulk-link")).expect("build bulk copy image");
         let addon = folder.path().join("bulk.node");
         std::fs::write(&addon, image.executable).unwrap();
@@ -727,6 +779,9 @@ const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
 assert.equal(addon.justConstructed('\0中'), 123n);
 assert.equal(addon.copiedLength('\0中'), 3n);
+assert.throws(() => addon.emptyLiteral(), /native runtime .* failed/);
+const expectedCombined = BigInt(Buffer.from('🌱')[1]) + BigInt(Buffer.from('中')[0]);
+assert.equal(addon.literalWithLiveInput('🌱', 0n), expectedCombined);
 assert.throws(() => addon.words(17n, 0n, false), /native runtime .* failed/);
 assert.throws(() => addon.words(17n, -1n, false), /native runtime .* failed/);
 for (const value of [-6000000000n, 3000000000n]) {
@@ -740,10 +795,14 @@ for (let turn = 0; turn < 256; turn++) {
     for (let index = 0; index < 3; index++) {
         const expected = BigInt(Buffer.from('中')[index]);
         assert.equal(addon.accept('\0中', BigInt(index), false), expected, 'without collection');
-        if (turn === 0) assert.equal(addon.accept('\0中', BigInt(index), true), expected, 'with collection');
+        assert.equal(addon.literalBytes(BigInt(index), false), expected, 'a distinct value for each literal evaluation');
+        if (turn === 0) {
+            assert.equal(addon.accept('\0中', BigInt(index), true), expected, 'with collection');
+            assert.equal(addon.literalBytes(BigInt(index), true), expected, 'literal data live across collection');
+        }
     }
 }
-console.log('Managed source storage: independent bulk copy, checked direct reads and writes, live across collection');
+console.log('Managed source storage: shared constructor for host input and literals, independent copies, checked direct reads and writes, live across collection');
 "#]).arg(addon).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         eprint!("{}", String::from_utf8_lossy(&output.stdout));

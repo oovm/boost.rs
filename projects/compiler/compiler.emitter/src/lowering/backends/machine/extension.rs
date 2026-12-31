@@ -278,7 +278,7 @@ pub fn assemble_win64_managed_extension_object(input: &X64ExtensionProgramInput)
 
 const RUNTIME_SYMBOLS: &[&str] = &[
     "nyar_gc_v0_create", "nyar_gc_v0_destroy", "nyar_gc_v0_push_frame", "nyar_gc_v0_pop_frame",
-    "nyar_gc_v0_safepoint", "nyar_gc_v0_allocate", "nyar_gc_v0_allocate_guarded", "nyar_gc_v0_set_initialized",
+    "nyar_gc_v0_replace_roots", "nyar_gc_v0_safepoint", "nyar_gc_v0_allocate", "nyar_gc_v0_allocate_guarded", "nyar_gc_v0_set_initialized",
     "nyar_gc_v0_allocate_windowed", "nyar_gc_v0_set_trace_window", "nyar_gc_v0_clear_trace_window", "nyar_gc_v0_retain_trace_window",
     "nyar_gc_v0_seal_byte_window", "nyar_gc_v0_retain_byte_window", "nyar_gc_v0_byte_window_len", "nyar_gc_v0_read_window_byte",
     "nyar_gc_v0_borrow_byte_window",
