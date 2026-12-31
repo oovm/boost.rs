@@ -484,6 +484,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retained_subview_survives_truncate_refill_and_growth() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let offsets = [0];
+        let reference = GuardedRegionV0 {
+            fixed: RegionV0 { reference_offsets: offsets.as_ptr(), reference_count: offsets.len(), ..plain },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        unsafe {
+            let fresh = || {
+                let mut address = ptr::null_mut();
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, &mut address), Status::Ok);
+                address
+            };
+            let append = |owner, index, value: usize| {
+                nyar_gc_v0_storage_write(heap.0, owner, index, (&raw const value).cast(), word, 1)
+            };
+            let read = |holder, index| {
+                let mut out = 0usize;
+                let status = nyar_gc_v0_storage_read(heap.0, holder, index, (&raw mut out).cast(), word);
+                (status, out)
+            };
+            let sweep = |count| {
+                let mut swept = usize::MAX;
+                assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                assert_eq!(swept, count);
+            };
+
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 2), Status::Ok);
+            let (owner, parent, view) = (fresh(), fresh(), fresh());
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, owner), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, owner, word, &reference, 3), Status::Ok);
+            let old = [fresh(), fresh(), fresh()];
+            for (i, value) in old.into_iter().enumerate() {
+                assert_eq!(append(owner, i, value.addr()), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, parent, owner, 1, 3, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, view, parent, 1, 2, 1), Status::InvalidArgument);
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, view, parent, 1, 2, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 1, view), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, owner, 0), Status::Ok);
+            sweep(3); // Parent holder and the two slots invisible to the child.
+            assert_eq!(read(view, 0), (Status::Ok, old[2].addr()));
+            assert_eq!(read(view, 1).0, Status::InvalidArgument);
+
+            let new = [fresh(), fresh(), fresh()];
+            assert_eq!(append(owner, 1, new[1].addr()), Status::InvalidArgument);
+            assert_eq!(append(owner, 0, 1), Status::UnknownReference);
+            assert_eq!(read(owner, 0).0, Status::InvalidArgument);
+            for (i, value) in new[..2].iter().enumerate() {
+                assert_eq!(append(owner, i, value.addr()), Status::Ok);
+                assert_eq!(read(view, 0), (Status::Ok, old[2].addr()));
+            }
+            assert_eq!(append(owner, 2, new[2].addr()), Status::Ok);
+            assert_eq!(read(view, 0), (Status::Ok, new[2].addr()));
+            sweep(1); // Replacement removed the last visible edge to old[2].
+
+            let grown = fresh();
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, grown, word, &reference, 8), Status::Ok);
+            for (i, value) in new.into_iter().enumerate() {
+                assert_eq!(append(grown, i, value.addr()), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, grown), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, grown, 0), Status::Ok);
+            sweep(3); // The old owner and the two invisible payloads die.
+            assert_eq!(read(view, 0), (Status::Ok, new[2].addr()));
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 1, ptr::null()), Status::Ok);
+            sweep(3); // Child, its backing, and the last visible payload.
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+            sweep(2); // Grown holder and its backing.
+        }
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn packed_tags_keep_only_the_active_payload() {
