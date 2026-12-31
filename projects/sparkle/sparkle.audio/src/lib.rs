@@ -270,6 +270,16 @@ impl PcmStream {
             looping,
         }
     }
+
+    /// 声道数（至少 1；无效输入按 1 处理）。
+    pub fn channels(&self) -> u16 {
+        self.channels.get()
+    }
+
+    /// 采样率 Hz（至少 1；无效输入按 1 处理）。
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate.get()
+    }
 }
 
 impl Iterator for PcmStream {
