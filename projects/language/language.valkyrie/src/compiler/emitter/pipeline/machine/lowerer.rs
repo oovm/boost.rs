@@ -2412,7 +2412,7 @@ impl FunctionLowerer<'_> {
         };
         let is_unsigned_word = |ty: &SemanticType| matches!(ty, SemanticType::Integer16 { signed: false });
         let is_word_array = |ty: &SemanticType| matches!(ty, SemanticType::Array(element) if is_unsigned_word(element));
-        let is_word_pointer = |ty: &SemanticType, writable| {
+        let is_word_pointer = |ty: &SemanticType, writable: bool| {
             matches!(ty, SemanticType::RawPointer { pointee, mutable } if is_unsigned_word(pointee) && (!writable || *mutable))
         };
         match mnemonic {
