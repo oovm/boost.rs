@@ -39,17 +39,25 @@ pub struct OffscreenQuad {
     pub color: [f32; 4],
     /// 可选纹理；存在时 GPU 采样纹理并乘以 `color`，否则为纯色四边形。
     pub texture: Option<OffscreenTexture>,
+    /// 归一化 UV 子区 `[u0, v0, u1, v1]`（左上原点，缺省整幅 `0..=1`）。
+    pub uv: [f32; 4],
 }
 
 impl OffscreenQuad {
     /// 构造一个纯色四边形。
     pub const fn new(min: [f32; 2], max: [f32; 2], color: [f32; 4]) -> Self {
-        Self { min, max, color, texture: None }
+        Self { min, max, color, texture: None, uv: [0.0, 0.0, 1.0, 1.0] }
     }
 
     /// 构造一个带纹理的四边形（全幅 UV `0..=1`）。
     pub const fn textured(min: [f32; 2], max: [f32; 2], color: [f32; 4], texture: OffscreenTexture) -> Self {
-        Self { min, max, color, texture: Some(texture) }
+        Self { min, max, color, texture: Some(texture), uv: [0.0, 0.0, 1.0, 1.0] }
+    }
+
+    /// 指定纹理子区 UV（归一化，右上角无关；左上为 `(u0, v0)`，右下为 `(u1, v1)`）。
+    pub const fn with_uv(mut self, uv: [f32; 4]) -> Self {
+        self.uv = uv;
+        self
     }
 }
 
@@ -91,6 +99,9 @@ impl OffscreenScene {
             }
             if quad.max[0] <= quad.min[0] || quad.max[1] <= quad.min[1] {
                 return Err(OffscreenError::InvalidScene("quad must have positive width and height".to_string()));
+            }
+            if !quad.uv.iter().all(|v| v.is_finite()) {
+                return Err(OffscreenError::InvalidScene("quad uv must be finite".to_string()));
             }
             if let Some(texture) = &quad.texture {
                 if texture.width == 0 || texture.height == 0 {
@@ -270,19 +281,10 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         self.submits += 1;
         let submit_seq = self.submits;
 
-        // The scene description is expressed directly in the backend's resident
-        // scene vocabulary: one shared unit quad geometry, one material per
-        // quad colour, and one instance per draw-list quad.
-        let geometries = vec![SceneGeometry {
-            id: 1,
-            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
-            // 上传纹理原点在左上，DX12 采样 v 向上；翻转 v 让四边形顶边采样纹理首行。
-            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-            colors: Vec::new(),
-            lightmap_uvs: Vec::new(),
-            indices: vec![0, 1, 2, 3, 4, 5],
-        }];
+        // One unit-quad geometry per draw-list quad so each command carries its
+        // own normalized UV sub-rectangle; materials carry tint + optional texture.
         let count = scene.quads.len();
+        let mut geometries = Vec::with_capacity(count);
         let mut materials = Vec::with_capacity(count);
         let mut instances = Vec::with_capacity(count);
         let mut visible = Vec::with_capacity(count);
@@ -291,6 +293,17 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         for (index, quad) in scene.quads.iter().enumerate() {
             let material = index as u64 + 1;
             let object = index as u32 + 1;
+            let geometry = index as u64 + 1;
+            let [u0, v0, u1, v1] = quad.uv;
+            geometries.push(SceneGeometry {
+                id: geometry,
+                positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+                // 上传纹理原点在左上，DX12 采样 v 向上；顶边取 v0，底边取 v1。
+                uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]],
+                colors: Vec::new(),
+                lightmap_uvs: Vec::new(),
+                indices: vec![0, 1, 2, 3, 4, 5],
+            });
             let sx = (quad.max[0] - quad.min[0]) / w;
             let sy = (quad.max[1] - quad.min[1]) / h;
             let tx = (quad.min[0] + quad.max[0]) / w - 1.0;
@@ -305,7 +318,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             materials.push(SceneMaterial { id: material, rgba: quad.color, texture, lightmap: None, alpha_cutoff: None, blend: hardware_backend_dx12::SceneBlendMode::Alpha });
             instances.push(ResidentInstance {
                 object,
-                geometry: 1,
+                geometry,
                 material,
                 transform: [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, z, 1.0]],
             });
