@@ -1,0 +1,119 @@
+//! Direct access to fixed, reference-free storage views in a selected heap.
+
+use std::collections::BTreeMap;
+
+use compiler_types::{ItemInstanceId, StorageKind, TypeId, semantic_ids::MirValueId};
+
+use super::super::lane::LaneContext;
+use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
+
+const ABI: &str = "fixed-plain-storage/v0";
+
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Length,
+    Load,
+    Store,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Operation {
+    pub(super) access: Access,
+    pub(super) width: u8,
+    pub(super) signed: bool,
+}
+
+pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
+
+/// A view's single closed type argument identifies its element. The runtime
+/// additionally checks the actual fixed view, extent and write grant when it
+/// issues the borrow; a matching width alone is never a type proof.
+pub(super) fn element(ctx: &LaneContext<'_>, view: TypeId) -> Option<TypeId> {
+    let selected = ctx.linked().closed_host_representations.get(&view).copied().unwrap_or(view);
+    let element = match &ctx.linked().types.get(&view)?.kind {
+        CanonicalTypeKind::Nominal { arguments, .. } => {
+            let [element] = arguments.as_slice() else { return None };
+            *element
+        }
+        CanonicalTypeKind::Array { element, length: None } if selected != view => *element,
+        _ => return None,
+    };
+    if !ctx.linked().nominal_instances.values().any(|item| item.ty == selected && item.semantics == NominalValueSemantics::Reference)
+        || ctx.aggregate_layouts().layout(ctx.layout_for_type(view)?)?.storage != StorageKind::Reference
+    {
+        return None;
+    }
+    Some(element)
+}
+
+/// Verify types and uses before lowering. Keeping the exact entry SSA holder
+/// in each access is what makes the cached address live across safepoints:
+/// ordinary SSA liveness will publish the holder until its last access. The
+/// address and length never enter guest SSA and cannot be saved or returned.
+pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
+    let mut operations = VerifiedOperations::new();
+    let size = SemanticType::Integer64 { signed: false };
+    for (&instance, import) in ctx.imports() {
+        if !import.links.iter().any(|link| link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)) {
+            continue;
+        }
+        let [link] = import.links.as_slice() else { return Err("a fixed storage operation must have exactly one binding".into()) };
+        let invalid = || format!("invalid fixed storage operation signature: {link}");
+        let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
+        let (receiver, rest) = signature.parameter_types.split_first().ok_or_else(invalid)?;
+        let element = element(ctx, *receiver).ok_or_else(invalid)?;
+        let (width, signed) = match ctx.lower_type(element)? {
+            SemanticType::Integer8 { signed } => (1, signed),
+            SemanticType::Integer16 { signed } => (2, signed),
+            SemanticType::Integer32 { signed } => (4, signed),
+            SemanticType::Integer64 { signed } => (8, signed),
+            _ => return Err(invalid()),
+        };
+        let access = match (link.locator_segments(), rest, &import.return_type) {
+            ([_, role], [], ty) if role == "length" && *ty == size => Access::Length,
+            ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
+            ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element => Access::Store,
+            _ => return Err(invalid()),
+        };
+        operations.insert(instance, Operation { access, width, signed });
+    }
+    if operations.is_empty() { return Ok(operations); }
+    for instance in ctx.reachable() {
+        let Some(function) = ctx.function(instance) else { continue };
+        let entry = &function.blocks[&function.entry];
+        let has_entry_back_edge = function.blocks.values().any(|block| {
+            let mut reenters = false;
+            block.terminator.visit_successors(|target| reenters |= target == function.entry);
+            reenters
+        });
+        for block in function.blocks.values() {
+            for instruction in &block.instructions {
+                match &instruction.operation {
+                    ValkyrieMirOperation::LoadFunctionRef { instance, .. } if operations.contains_key(instance) => {
+                        return Err("a fixed storage operation cannot form an ordinary function value".into());
+                    }
+                    ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } if operations.contains_key(instance) => {
+                        let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
+                        let input_type = |value: &MirValueId| function.value_types.get(value);
+                        let result_ok = match (operations[instance].access, instruction.results.as_slice()) {
+                            (Access::Store, []) => true,
+                            (Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
+                            _ => false,
+                        };
+                        if has_entry_back_edge || arguments.len() != signature.parameter_types.len()
+                            || !entry.parameters.contains(&(arguments[0], signature.parameter_types[0]))
+                            || !function.parameters.contains(&(arguments[0], signature.parameter_types[0]))
+                            || arguments.iter().zip(&signature.parameter_types).any(|(arg, ty)| input_type(arg) != Some(ty))
+                            || !result_ok
+                        {
+                            return Err(format!("fixed storage access requires the exact entry view and bound signature: operation={instance:?}, function={}",
+                                ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(operations)
+}

@@ -325,11 +325,14 @@ pub(crate) fn build_extension_input(
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
-    let mut functions = super::runtime::link_except_window_operations(ctx, &mut names, &text_window_operations)?;
+    let plain_operations = if managed { super::plain_storage::verify(ctx)? } else { Default::default() };
+    let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
+        text_window_operations.contains_key(&id) || plain_operations.contains_key(&id)
+    })?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, utf8_input_constructor == Some(*instance) && managed)?);
+            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, utf8_input_constructor == Some(*instance) && managed)?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -551,7 +554,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 let plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
                 let layouts = resolve_physical_layouts(&plan, LayoutPolicy::X64).unwrap();
                 let body = lowerer::lower_function_for_extension(&ctx, &instances[0], ctx.reachable(), &names,
-                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, true)?;
+                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &Default::default(), true)?;
                 let count_call = |symbol: &str| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
                 assert_eq!(count_call("nyar_gc_v0_borrow_byte_window"), borrows);
                 assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
@@ -563,6 +566,17 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert!(position("nyar_gc_v0_safepoint") < position("nyar_gc_v0_copy_byte_window_to_storage"));
                 }
                 assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), scalar_loads);
+                let plain = super::super::plain_storage::verify(&ctx)?;
+                if !plain.is_empty() {
+                    let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect"))).unwrap();
+                    let inspect = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, false)?;
+                    for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_read_window_byte"] {
+                        assert!(!inspect.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
+                    }
+                    assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), 2);
+                    assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 1 })).count(), 1);
+                }
             }
             build_extension_input(&ctx, &target, true, Some(instances[0]))
         };
@@ -616,23 +630,52 @@ using std.primitive;
 [primitive(std::text::utf8)] class Utf8Text { storage: OwnedBytes }
 type utf8 = Utf8Text;
 class Window {}
-class OwnedBytes {}
+class FixedBytes<T> {}
+type OwnedBytes = FixedBytes<u8>;
+[x86_64_operator("long.compare_equal")] private micro equal_word(left: i64, right: i64) -> bool
 [runtime("readonly-byte-window/v0", "copy_to_fresh_storage")]
 private micro copy_window(input: Window, start: u64, end: u64) -> OwnedBytes
+[runtime("fixed-plain-storage/v0", "length")]
+private micro view_length(view: OwnedBytes) -> u64
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_byte(view: OwnedBytes, index: u64) -> u8
+[runtime("fixed-plain-storage/v0", "store")]
+private micro store_byte(view: OwnedBytes, index: u64, value: u8) -> unit
 private micro convert(input: Window) -> Utf8Text {
     let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)
     return Utf8Text { storage: storage }
 }
-[export] micro accept(input: Utf8Text) -> i64 { return 83_i64 }
+private micro inspect(view: OwnedBytes, index: u64, stress: bool) -> i64 {
+    let count: u64 = view_length(view)
+    let first: u8 = load_byte(view, index)
+    if stress { churn_15(41_i64) }
+    store_byte(view, index, 99_u8)
+    let last: u8 = load_byte(view, index)
+    if equal_word(last as i64, 99_i64) && equal_word(count as i64, 3_i64) { return first as i64 }
+    return 987_i64
+}
+[export] micro accept(input: Utf8Text, index: i64, stress: bool) -> i64 { return inspect(input.storage, index as u64, stress) }
+private micro fixed_length(view: OwnedBytes) -> i64 { return view_length(view) as i64 }
+[export] micro copied_length(input: Utf8Text) -> i64 { return fixed_length(input.storage) }
+[export] micro just_constructed(input: Utf8Text) -> i64 { return 123_i64 }
+private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) }
 "#;
+        let mut bulk_source = String::from(bulk_source);
+        bulk_source.push_str("private micro churn_0(marker: i64) { let unused = make_garbage(marker) }\n");
+        for depth in 1..=15 {
+            let child = depth - 1;
+            bulk_source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
+        }
         // One for the allocating copy and one for the resulting record.
-        let bulk = build(bulk_source, Some((0, 0, 1, 2))).expect("verified bulk copy to fresh storage");
+        let bulk = build(&bulk_source, Some((0, 0, 1, 2))).expect("verified bulk copy to fresh storage");
         for rejected in [
             bulk_source.replace("copy_window(input,", "copy_window(Window {},"),
-            bulk_source.replace("class OwnedBytes {}", "class OwnedBytes { value: i64 }"),
+            bulk_source.replace("class FixedBytes<T> {}", "class FixedBytes<T> { value: i64 }"),
+            bulk_source.replace("load_byte(view, index)", "load_byte(FixedBytes::<u8> {}, index)"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
-            assert!(error.contains("constructor's rooted input") || error.contains("invalid rooted byte window operation signature"), "{error}");
+            assert!(error.contains("constructor's rooted input") || error.contains("invalid rooted byte window operation signature")
+            || error.contains("requires the exact entry view"), "{error}");
         }
         let image = assemble_win64_managed_extension_image(&bulk, &archive, link_tools(), &folder.path().join("bulk-link")).expect("build bulk copy image");
         let addon = folder.path().join("bulk.node");
@@ -640,12 +683,19 @@ private micro convert(input: Window) -> Utf8Text {
         let output = std::process::Command::new("node.exe").args(["-e", r#"
 const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
+assert.equal(addon.justConstructed('\0中'), 123n);
+assert.equal(addon.copiedLength('\0中'), 3n);
 for (let turn = 0; turn < 256; turn++) {
-    assert.throws(() => addon.accept(''), /native runtime .* failed/);
-    assert.throws(() => addon.accept('abc'), /native runtime .* failed/);
-    assert.equal(addon.accept('\0中'), 83n);
+    assert.throws(() => addon.accept('', 0n, false), /native runtime .* failed/);
+    assert.throws(() => addon.accept('abc', 0n, false), /native runtime .* failed/);
+    assert.throws(() => addon.accept('\0中', 3n, false), /native runtime .* failed/);
+    for (let index = 0; index < 3; index++) {
+        const expected = BigInt(Buffer.from('中')[index]);
+        assert.equal(addon.accept('\0中', BigInt(index), false), expected, 'without collection');
+        if (turn === 0) assert.equal(addon.accept('\0中', BigInt(index), true), expected, 'with collection');
+    }
 }
-console.log('Managed source bulk copy: one copy call, no scalar reads, 256 successes after 512 checked failures');
+console.log('Managed source storage: independent bulk copy, checked direct reads and writes, live across collection');
 "#]).arg(addon).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         eprint!("{}", String::from_utf8_lossy(&output.stdout));

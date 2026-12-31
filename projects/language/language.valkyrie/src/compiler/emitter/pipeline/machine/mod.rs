@@ -14,6 +14,7 @@ pub(crate) mod library;
 pub(crate) mod lowerer;
 mod byte_window;
 mod legacy_array;
+mod plain_storage;
 mod runtime;
 /// x86-64 语言 × 目标适配器：链接分类、槽载体判定与 operator 冻结裁决。
 pub(crate) mod operator;

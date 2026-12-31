@@ -289,6 +289,8 @@ struct FunctionLowerer<'a> {
     persistent_used: u16,
     managed: Option<ManagedFrame<'a>>,
     window_operations: &'a super::byte_window::VerifiedWindowOperations,
+    plain_operations: &'a super::plain_storage::VerifiedOperations,
+    plain_borrows: BTreeMap<(MirValueId, bool), (u16, u16, u16)>,
     input_window: Option<(u16, u16)>,
 }
 
@@ -1228,6 +1230,9 @@ impl FunctionLowerer<'_> {
             if let Some(&operation) = self.window_operations.get(&instance) {
                 return self.emit_window_operation(instruction, operation, arguments);
             }
+            if let Some(&operation) = self.plain_operations.get(&instance) {
+                return self.emit_plain_storage_operation(instruction, operation, arguments);
+            }
             // The runtime linker admits only the stable-reference identity leaf
             // here: it reads two borrowed bases, does not retain them or collect,
             // and uses the physical ABI without a hidden invocation argument.
@@ -1427,6 +1432,86 @@ impl FunctionLowerer<'_> {
             }
         }
         self.push(Lir::StoreSlot(output));
+        Ok(())
+    }
+
+    fn plan_plain_storage_borrows(&mut self) -> Result<(), String> {
+        use super::plain_storage::Access;
+        if self.plain_operations.is_empty() { return Ok(()); }
+        let mut views = BTreeSet::new();
+        for block in self.function.blocks.values() {
+            for instruction in &block.instructions {
+                if let ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } = &instruction.operation
+                    && let Some(operation) = self.plain_operations.get(instance)
+                {
+                    views.insert((arguments[0], matches!(operation.access, Access::Store)));
+                }
+            }
+        }
+        for view in views {
+            let slots = (self.alloc_persistent_slot()?, self.alloc_persistent_slot()?, self.alloc_persistent_slot()?);
+            self.push(X64TextInstruction::LoadI64(0));
+            self.push(X64TextInstruction::StoreSlot(slots.2));
+            self.plain_borrows.insert(view, slots);
+        }
+        Ok(())
+    }
+
+    fn emit_plain_storage_operation(
+        &mut self, instruction: &ValkyrieMirInstruction, operation: super::plain_storage::Operation, arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        use super::plain_storage::Access;
+        use X64TextInstruction as Lir;
+        let holder = arguments[0];
+        let writable = matches!(operation.access, Access::Store);
+        let &(base, len, acquired) = self.plain_borrows.get(&(holder, writable)).ok_or("missing fixed storage borrow slots")?;
+        let runtime = self.managed.as_ref().ok_or("fixed storage view requires the selected tracing heap")?.runtime;
+        let holder_slot = self.value_local(holder)?;
+        let borrow = self.fresh_label();
+        let finish = self.fresh_label();
+        let use_view = self.fresh_label();
+        // Acquire lazily: a view in a skipped branch must not be checked or
+        // fail early. A fixed view cannot resize, revoke its grant, or move.
+        self.instructions.extend([
+            Lir::LoadSlot(acquired), Lir::JumpIfZero(borrow), Lir::Jump(use_view), Lir::Label(borrow),
+            Lir::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
+            Lir::LoadSlotToArg { slot: holder_slot, index: 1 },
+        ]);
+        let scratch = self.reserve_temps(1);
+        self.instructions.extend([
+            Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 2 },
+            Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 3 },
+            Lir::StoreSlotAddressToStackArg { slot: base, index: 0 }, Lir::StoreSlotAddressToStackArg { slot: len, index: 1 },
+            runtime.call("nyar_gc_v0_borrow_plain_storage_view"), Lir::ZeroExtend32, Lir::JumpIfZero(finish), Lir::Jump(self.failure_label),
+            Lir::Label(finish), Lir::LoadI64(1), Lir::StoreSlot(acquired), Lir::Label(use_view),
+        ]);
+        if matches!(operation.access, Access::Length) {
+            self.push(Lir::LoadSlot(len));
+        } else {
+            let index = self.value_local(arguments[1])?;
+            self.instructions.extend([
+                Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
+                Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(self.failure_label),
+                Lir::LoadSlot(index),
+            ]);
+            if operation.width != 1 {
+                self.instructions.extend([
+                    Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch),
+                    Lir::LoadSlot(index), Lir::LoadSlotToRcx(scratch), Lir::Operator(X86_64OperatorCode::I64Multiply),
+                ]);
+            }
+            self.instructions.extend([Lir::LoadSlotToRcx(base), Lir::Operator(X86_64OperatorCode::I64Add)]);
+            match operation.access {
+                Access::Load => self.push(Lir::LoadMemoryAtRax { width: operation.width, signed: operation.signed }),
+                Access::Store => {
+                    self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
+                    self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
+                }
+                Access::Length => unreachable!(),
+            }
+        }
+        if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
+        self.uses_failure_exit = true;
         Ok(())
     }
 
@@ -4031,13 +4116,13 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &super::byte_window::VerifiedWindowOperations::new(), false)
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &Default::default(), &Default::default(), false)
 }
 
 pub(super) fn lower_function_for_extension(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_operations: &super::byte_window::VerifiedWindowOperations,
-    is_text_constructor: bool,
+    plain_operations: &super::plain_storage::VerifiedOperations, is_text_constructor: bool,
 ) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
@@ -4084,10 +4169,13 @@ pub(super) fn lower_function_for_extension(
         persistent_used: 0,
         managed,
         window_operations,
+        plain_operations,
+        plain_borrows: BTreeMap::new(),
         input_window: None,
     };
     lowerer.store_entry_parameters()?;
     lowerer.enter_managed_frame()?;
+    lowerer.plan_plain_storage_borrows()?;
     if is_text_constructor && window_operations.values().any(|op| {
         matches!(op, super::byte_window::WindowOperation::Length | super::byte_window::WindowOperation::ReadByte)
     }) {
