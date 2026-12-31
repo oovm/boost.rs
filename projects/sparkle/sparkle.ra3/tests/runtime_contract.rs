@@ -5,8 +5,8 @@ use sparkle_harness::{
     run_offscreen_scenario, run_scenario,
 };
 use sparkle_ra3::{
-    GameEntity, MovePathError, RA3_KEY_RIGHT, RA3_KEY_STOP, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, TerrainGrid, UnitOrder, apply_damage,
-    build_runtime, register_probes, state_of,
+    GameEntity, MovePathError, PrototypeCatalog, RA3_KEY_RIGHT, RA3_KEY_STOP, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, TerrainGrid, UnitOrder,
+    apply_damage, build_runtime, register_probes, state_of,
 };
 use sparkle_runtime::{Advance, InputEventKind, KEY_ENTER, KEY_ESCAPE, Phase, Runtime, RuntimeStatus};
 
@@ -36,6 +36,10 @@ fn scene() -> Ra3Scene {
     Ra3Scene::from_json(SCENE_JSON).expect("valid scene")
 }
 
+fn catalog() -> PrototypeCatalog {
+    PrototypeCatalog::from_json(include_str!("fixtures/test-catalog.json")).expect("valid test catalog")
+}
+
 const V5_TERRAIN_LINE: &str = r#"  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0, "elevationEncoding": "u16le-hex-rows", "elevationHex": "0100020003000400050006000700080009000a000b000c000d000e000f001000", "elevationVerticalScale": 0.0390625, "elevationWorldHeightOffset": 256, "minElevation": 1, "maxElevation": 16},
 "#;
 const V4_TERRAIN_LINE: &str = r#"  "terrain": {"encoding": "hex-rows-lsb", "width": 4, "height": 4, "rowStride": 1, "impassability": "00000000", "trueCount": 0},
@@ -63,7 +67,7 @@ fn inputs() -> Vec<(u64, InputEventKind)> {
 }
 
 fn simulation(case: &str) -> Ra3AdapterScenario {
-    Ra3AdapterScenario::simulation(case, scene(), 8).with_inputs(inputs())
+    Ra3AdapterScenario::simulation(case, scene(), 8).with_catalog(catalog()).with_inputs(inputs())
 }
 
 #[test]
@@ -192,6 +196,7 @@ fn held_direction_moves_cursor_by_exactly_one_logical_pixel_per_step() {
     inputs.push((5, InputEventKind::PointerMove { x: 3.0, y: 2.0 }));
     use sparkle_harness::{Expectation, ProbeValue, Tolerance};
     let case = Ra3AdapterScenario::simulation("cursor-held", parsed, 5)
+        .with_catalog(catalog())
         .with_inputs(inputs)
         .with_expectations(vec![
             Expectation::FieldAtStep { step: 1, field: "cursor_x".to_string(), expected: ProbeValue::Float(1.0), tolerance: Tolerance::exact() },
@@ -259,7 +264,7 @@ fn debug_breakpoint_pauses_before_step_then_single_step_advances_one_step() {
 #[test]
 fn exit_is_committed_only_through_command_commit_phase() {
     let parsed = scene();
-    let mut runtime: Runtime = build_runtime(&parsed, 60, 8).expect("runtime");
+    let mut runtime: Runtime = build_runtime(&parsed, &catalog(), 60, 8).expect("runtime");
     assert!(matches!(runtime.status(), RuntimeStatus::Running));
     runtime.push_input_at_step(1, InputEventKind::Key { code: KEY_ESCAPE, pressed: true }).expect("schedule escape");
     let frame = runtime.begin_frame(16_666_667).expect("begin frame");
@@ -296,7 +301,7 @@ fn dx12_offscreen_reads_back_marker_frame_without_window() {
         }
         Err(error) => panic!("unexpected renderer init error: {error}"),
     };
-    let case = Ra3AdapterScenario::offscreen("offscreen-contract", scene(), 1);
+    let case = Ra3AdapterScenario::offscreen("offscreen-contract", scene(), 1).with_catalog(catalog());
     let dir = std::env::temp_dir().join(format!("sparkle-ra3-offscreen-{}", std::process::id()));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).expect("clean temp dir");
@@ -312,7 +317,10 @@ fn dx12_offscreen_reads_back_marker_frame_without_window() {
 }
 
 fn run_driver_case(parsed: Ra3Scene, player_owner: &str, steps: u64, inputs: Vec<(u64, InputEventKind)>) -> sparkle_ra3::Ra3State {
-    let case = Ra3AdapterScenario::simulation("gameplay-contract", parsed, steps).with_inputs(inputs).with_player_owner(player_owner);
+    let case = Ra3AdapterScenario::simulation("gameplay-contract", parsed, steps)
+        .with_catalog(catalog())
+        .with_inputs(inputs)
+        .with_player_owner(player_owner);
     let spec = case.spec().clone();
     let runtime = case.build().expect("runtime");
     let mut driver = HeadlessDriver::new(runtime);
@@ -346,12 +354,14 @@ fn real_terrain_pathfinding_detours_around_wall_and_never_enters_blocked_cells()
     assert!(planned.cells.iter().any(|&(_, y)| y == 4), "路径必须经过缺口行 y=4");
 
     let base = scene();
-    let mut entity = GameEntity::from_scene_object(0, &base.objects[0]);
+    let fixture_catalog = catalog();
+    let mut entity = GameEntity::from_scene_object(0, &base.objects[0], fixture_catalog.get("TestTank").expect("TestTank prototype"))
+        .expect("entity");
     entity.world_x = 5.0;
     entity.world_y = 15.0;
     entity.order = UnitOrder::Move { waypoints: planned.waypoints.clone(), next: 0 };
     for _ in 0..2000 {
-        entity.tick(0.5);
+        entity.tick(1.0 / 60.0);
         if entity.order == UnitOrder::Idle {
             break;
         }
@@ -498,7 +508,7 @@ fn owned_selection_move_order_turns_heading_and_arrives_without_leaving_map() {
     assert!((state.selected_world_y - 20.0).abs() < 1e-4, "y={}", state.selected_world_y);
     assert!(state.selected_angle.abs() < 1e-4, "angle={}", state.selected_angle);
 
-    let runtime = build_runtime(&scene(), 60, 8).expect("runtime");
+    let runtime = build_runtime(&scene(), &catalog(), 60, 8).expect("runtime");
     let entity = runtime.world().resources.get::<Ra3EntityMap>().expect("entity map").entities[0];
     let component = runtime.world().get::<sparkle_ra3::GameEntity>(entity).expect("tank component");
     assert_eq!(component.order, UnitOrder::Idle);
@@ -523,7 +533,7 @@ fn stop_command_cancels_move_and_keeps_current_position() {
     );
     assert_eq!(state.selected_order, "idle");
     assert_eq!(state.last_command, "stop_accepted");
-    assert!((state.selected_world_x - 11.0).abs() < 1e-4, "x={}", state.selected_world_x);
+    assert!((state.selected_world_x - 12.0).abs() < 1e-4, "x={}", state.selected_world_x);
     assert!((state.selected_world_y - 20.0).abs() < 1e-4, "y={}", state.selected_world_y);
 }
 
@@ -578,6 +588,7 @@ fn drag_box_selects_two_owned_units_group_move_assigns_distinct_goal_cells_and_f
     second.gameplay.unique_id = "TestTank 2".to_string();
     custom.objects = vec![tank.clone(), second];
     let case = Ra3AdapterScenario::simulation("group-move", custom.clone(), 120)
+        .with_catalog(catalog())
         .with_player_owner("Allied01")
         .with_inputs(vec![
             pointer_move(1, 0.4, 0.2),
@@ -626,7 +637,7 @@ fn drag_box_selects_two_owned_units_group_move_assigns_distinct_goal_cells_and_f
 #[test]
 fn damage_uses_real_health_and_indestructible_flag_and_death_clears_order() {
     let parsed = scene();
-    let mut runtime = build_runtime(&parsed, 60, 8).expect("runtime");
+    let mut runtime = build_runtime(&parsed, &catalog(), 60, 8).expect("runtime");
     let entity = runtime.world().resources.get::<Ra3EntityMap>().expect("entity map").entities[0];
     {
         let world = runtime.world_mut();
@@ -653,7 +664,7 @@ fn damage_uses_real_health_and_indestructible_flag_and_death_clears_order() {
     assert_eq!(tank.order, UnitOrder::Idle);
     assert_eq!(apply_damage(world, 0, 10), Some(0));
 
-    let mut protected_runtime = build_runtime(&parsed, 60, 8).expect("runtime");
+    let mut protected_runtime = build_runtime(&parsed, &catalog(), 60, 8).expect("runtime");
     let protected_entity = protected_runtime.world().resources.get::<Ra3EntityMap>().expect("entity map").entities[0];
     {
         let world = protected_runtime.world_mut();

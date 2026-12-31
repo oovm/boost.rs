@@ -12,7 +12,10 @@ use sparkle_renderer::scene3d::{Dx12Scene3dRenderer, Scene3dRenderer};
 use sparkle_runtime::{InputEventKind, KEY_ENTER};
 
 use crate::view::{VisualBlock, VisualCamera, VisualDrawOrder, VisualViewport, build_visual_scene, pick_visual};
-use crate::{Ra3AdapterScenario, Ra3Scene};
+use crate::{
+    FootprintShape, Prototype, PrototypeArmor, PrototypeCatalog, Ra3AdapterScenario, Ra3Scene,
+};
+use std::collections::BTreeMap;
 
 /// 产品绑定与 Sparkle 原生宿主共享的 ABI 标识。
 pub const NATIVE_ABI: &str = "ra3.sparkle-native-abi/1";
@@ -545,6 +548,42 @@ impl SparkleDeviceHost {
     }
 }
 
+/// 设备自检只验证“运行自有场景、渲染、读回与关闭重开”，不进入玩法规则；这里为自检场景中的类型构造
+/// 仅用于选择/渲染的存活性原型。正式玩法运行必须传入产品从官方 XML 生成的完整原型目录。
+fn selfcheck_liveness_catalog(scene: &Ra3Scene) -> PrototypeCatalog {
+    let mut prototypes = BTreeMap::new();
+    for object in &scene.objects {
+        prototypes.entry(object.type_name.clone()).or_insert_with(|| Prototype {
+            id: object.type_name.clone(),
+            kind_of: vec!["SELECTABLE".to_string()],
+            mobile: true,
+            selectable: true,
+            can_attack: false,
+            max_health: object.gameplay.initial_health.max(1),
+            speed_world_per_sec: 10.0,
+            locomotor_id: None,
+            shapes: vec![FootprintShape {
+                shape_type: "BOX".to_string(),
+                major_radius: 10.0,
+                minor_radius: 10.0,
+                height: 20.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                offset_z: 0.0,
+            }],
+            collision_radius: 10.0,
+            footprint_offset_z: 0.0,
+            weapon: None,
+            armor: PrototypeArmor {
+                armor_template_id: "selfcheck-liveness".to_string(),
+                percent_by_damage_type: BTreeMap::new(),
+                default_percent: 100.0,
+            },
+        });
+    }
+    PrototypeCatalog { prototypes }
+}
+
 /// 执行安装态自有场景自检：运行自有 RA3 场景、打开真实 DX12 设备读回受控色块、
 /// 验证重复创建拒绝和关闭重开；可选注入渲染设备创建失败并验证回收后重开成功。
 pub fn run_installed_self_check(scene_json: &str, fault: HostFault) -> InstalledSelfCheck {
@@ -585,6 +624,7 @@ pub fn run_installed_self_check(scene_json: &str, fault: HostFault) -> Installed
     };
     let (image_x, image_y) = scene.world_to_image(first.world_x, first.world_y);
     let scenario = Ra3AdapterScenario::simulation("installed-selfcheck", scene.clone(), 3)
+        .with_catalog(selfcheck_liveness_catalog(&scene))
         .with_inputs(vec![
             (1, InputEventKind::PointerMove { x: image_x, y: image_y }),
             (2, InputEventKind::Key { code: KEY_ENTER, pressed: true }),

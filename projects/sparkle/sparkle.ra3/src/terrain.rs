@@ -307,7 +307,15 @@ impl TerrainGrid {
         ((cell_x as f32 + 0.5 - border_width) * cell_world_size, (cell_y as f32 + 0.5 - border_width) * cell_world_size)
     }
 
-    fn passable_neighbors(&self, cell: (u32, u32)) -> impl Iterator<Item = ((u32, u32), f32)> + '_ {
+    fn blocked<F: Fn(u32, u32) -> bool>(&self, cell: (u32, u32), blocked: &F) -> bool {
+        self.is_blocked_cell(cell.0, cell.1) || blocked(cell.0, cell.1)
+    }
+
+    fn passable_neighbors<'a, F: Fn(u32, u32) -> bool>(
+        &'a self,
+        cell: (u32, u32),
+        blocked: &'a F,
+    ) -> impl Iterator<Item = ((u32, u32), f32)> + 'a {
         DIRECTIONS.into_iter().filter_map(move |(dx, dy, cost)| {
             let nx = i64::from(cell.0) + i64::from(dx);
             let ny = i64::from(cell.1) + i64::from(dy);
@@ -315,15 +323,15 @@ impl TerrainGrid {
                 return None;
             }
             let next = (nx as u32, ny as u32);
-            if self.is_blocked_cell(next.0, next.1) {
+            if self.blocked(next, blocked) {
                 return None;
             }
             if dx != 0 && dy != 0 {
-                let side_x = (i64::from(cell.0) + i64::from(dx)) as i32;
-                let side_y = cell.1 as i32;
-                let other_x = cell.0 as i32;
-                let other_y = (i64::from(cell.1) + i64::from(dy)) as i32;
-                if self.is_blocked(side_x, side_y) || self.is_blocked(other_x, other_y) {
+                let side_x = (i64::from(cell.0) + i64::from(dx)) as u32;
+                let side_y = cell.1;
+                let other_x = cell.0;
+                let other_y = (i64::from(cell.1) + i64::from(dy)) as u32;
+                if self.blocked((side_x, side_y), blocked) || self.blocked((other_x, other_y), blocked) {
                     return None;
                 }
             }
@@ -337,11 +345,16 @@ impl TerrainGrid {
         dx.max(dy) + (SQRT_2 - 1.0) * dx.min(dy)
     }
 
-    fn find_path_cells(&self, start: (u32, u32), goal: (u32, u32)) -> Option<Vec<(u32, u32)>> {
+    fn find_path_cells<F: Fn(u32, u32) -> bool>(
+        &self,
+        start: (u32, u32),
+        goal: (u32, u32),
+        blocked: &F,
+    ) -> Option<Vec<(u32, u32)>> {
         if start == goal {
             return Some(vec![start]);
         }
-        if self.is_blocked_cell(goal.0, goal.1) {
+        if self.blocked(goal, blocked) {
             return None;
         }
         let area = (self.width as usize).checked_mul(self.height as usize)?;
@@ -378,7 +391,7 @@ impl TerrainGrid {
                 return Some(cells);
             }
             let current_g = g_score[node_index];
-            for (next, step) in self.passable_neighbors(current) {
+            for (next, step) in self.passable_neighbors(current, blocked) {
                 let next_index = self.index_of(next);
                 if closed[next_index] {
                     continue;
@@ -394,7 +407,7 @@ impl TerrainGrid {
         None
     }
 
-    fn reachable_from(&self, start: (u32, u32)) -> Vec<bool> {
+    fn reachable_from<F: Fn(u32, u32) -> bool>(&self, start: (u32, u32), blocked: &F) -> Vec<bool> {
         let area = self.width as usize * self.height as usize;
         let mut visited = vec![false; area];
         let start_index = self.index_of(start);
@@ -402,7 +415,7 @@ impl TerrainGrid {
         let mut queue = VecDeque::new();
         queue.push_back(start);
         while let Some(cell) = queue.pop_front() {
-            for (next, _) in self.passable_neighbors(cell) {
+            for (next, _) in self.passable_neighbors(cell, blocked) {
                 let index = self.index_of(next);
                 if !visited[index] {
                     visited[index] = true;
@@ -413,7 +426,7 @@ impl TerrainGrid {
         visited
     }
 
-    fn build_planned(
+    fn build_planned<F: Fn(u32, u32) -> bool>(
         &self,
         border_width: f32,
         cell_world_size: f32,
@@ -421,6 +434,7 @@ impl TerrainGrid {
         requested_target: (f32, f32),
         cells: Vec<(u32, u32)>,
         adjusted_goal: bool,
+        blocked: &F,
     ) -> PlannedPath {
         let goal_cell = *cells.last().expect("path contains at least the start cell");
         let destination = if adjusted_goal {
@@ -445,7 +459,7 @@ impl TerrainGrid {
             previous = waypoint;
         }
         let blocked_entered_cells =
-            cells.iter().skip(1).filter(|cell| self.is_blocked_cell(cell.0, cell.1)).count() as u32;
+            cells.iter().skip(1).filter(|cell| self.blocked(**cell, blocked)).count() as u32;
         PlannedPath {
             waypoints,
             cells,
@@ -465,6 +479,18 @@ impl TerrainGrid {
         start_world: (f32, f32),
         target_world: (f32, f32),
     ) -> Result<PlannedPath, MovePathError> {
+        self.plan_path_with_blocked(border_width, cell_world_size, start_world, target_world, |_, _| false)
+    }
+
+    /// 与 `plan_path` 相同，但额外把动态阻挡格（建筑占地、静止单位所在格）视为不可通行。
+    pub fn plan_path_with_blocked<F: Fn(u32, u32) -> bool>(
+        &self,
+        border_width: f32,
+        cell_world_size: f32,
+        start_world: (f32, f32),
+        target_world: (f32, f32),
+        blocked: F,
+    ) -> Result<PlannedPath, MovePathError> {
         let (start_gx, start_gy) = self
             .world_to_grid_f(border_width, cell_world_size, start_world.0, start_world.1)
             .ok_or(MovePathError::InvalidTarget)?;
@@ -473,11 +499,11 @@ impl TerrainGrid {
             .ok_or(MovePathError::InvalidTarget)?;
         let start_cell = (start_gx.floor() as u32, start_gy.floor() as u32);
         let target_cell = (target_gx.floor() as u32, target_gy.floor() as u32);
-        if !self.is_blocked_cell(target_cell.0, target_cell.1) {
-            let cells = self.find_path_cells(start_cell, target_cell).ok_or(MovePathError::Unreachable)?;
-            return Ok(self.build_planned(border_width, cell_world_size, start_world, target_world, cells, false));
+        if !self.blocked(target_cell, &blocked) {
+            let cells = self.find_path_cells(start_cell, target_cell, &blocked).ok_or(MovePathError::Unreachable)?;
+            return Ok(self.build_planned(border_width, cell_world_size, start_world, target_world, cells, false, &blocked));
         }
-        let reachable = self.reachable_from(start_cell);
+        let reachable = self.reachable_from(start_cell, &blocked);
         let mut best: Option<((u32, u32), f32)> = None;
         let min_x = target_cell.0.saturating_sub(MAX_GOAL_ADJUST_RADIUS);
         let max_x = target_cell.0.saturating_add(MAX_GOAL_ADJUST_RADIUS).min(self.width - 1);
@@ -485,7 +511,7 @@ impl TerrainGrid {
         let max_y = target_cell.1.saturating_add(MAX_GOAL_ADJUST_RADIUS).min(self.height - 1);
         for cell_y in min_y..=max_y {
             for cell_x in min_x..=max_x {
-                if self.is_blocked_cell(cell_x, cell_y) || !reachable[self.index_of((cell_x, cell_y))] {
+                if self.blocked((cell_x, cell_y), &blocked) || !reachable[self.index_of((cell_x, cell_y))] {
                     continue;
                 }
                 let dx = cell_x as f32 + 0.5 - target_gx;
@@ -504,7 +530,7 @@ impl TerrainGrid {
             }
         }
         let goal = best.map(|(cell, _)| cell).ok_or(MovePathError::Unreachable)?;
-        let cells = self.find_path_cells(start_cell, goal).ok_or(MovePathError::Unreachable)?;
-        Ok(self.build_planned(border_width, cell_world_size, start_world, target_world, cells, true))
+        let cells = self.find_path_cells(start_cell, goal, &blocked).ok_or(MovePathError::Unreachable)?;
+        Ok(self.build_planned(border_width, cell_world_size, start_world, target_world, cells, true, &blocked))
     }
 }

@@ -132,7 +132,7 @@ pub struct Ra3Scene {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Number(f64),
@@ -141,17 +141,17 @@ enum Json {
     Object(BTreeMap<String, Json>),
 }
 
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
     bytes: &'a [u8],
     index: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(crate) fn new(text: &'a str) -> Self {
         Self { bytes: text.as_bytes(), index: 0 }
     }
 
-    fn parse(mut self) -> Result<Json, String> {
+    pub(crate) fn parse(mut self) -> Result<Json, String> {
         self.skip_space();
         let value = self.value()?;
         self.skip_space();
@@ -365,28 +365,28 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn object<'a>(value: &'a Json, context: &str) -> Result<&'a BTreeMap<String, Json>, String> {
+pub(crate) fn object<'a>(value: &'a Json, context: &str) -> Result<&'a BTreeMap<String, Json>, String> {
     match value {
         Json::Object(entries) => Ok(entries),
         _ => Err(format!("{context} 必须是对象")),
     }
 }
 
-fn array<'a>(value: &'a Json, context: &str) -> Result<&'a [Json], String> {
+pub(crate) fn array<'a>(value: &'a Json, context: &str) -> Result<&'a [Json], String> {
     match value {
         Json::Array(items) => Ok(items),
         _ => Err(format!("{context} 必须是数组")),
     }
 }
 
-fn string_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
+pub(crate) fn string_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
     match entries.get(field) {
         Some(Json::String(text)) => Ok(text.clone()),
         _ => Err(format!("{context}.{field} 必须是非空字符串")),
     }
 }
 
-fn number_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<f64, String> {
+pub(crate) fn number_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<f64, String> {
     match entries.get(field) {
         Some(Json::Number(value)) if value.is_finite() => Ok(*value),
         _ => Err(format!("{context}.{field} 必须是有限数字")),
@@ -402,14 +402,14 @@ fn unsigned_integer(value: f64, context: &str) -> Result<u32, String> {
     }
 }
 
-fn string_value(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
+pub(crate) fn string_value(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<String, String> {
     match entries.get(field) {
         Some(Json::String(text)) => Ok(text.clone()),
         _ => Err(format!("{context}.{field} 必须是字符串")),
     }
 }
 
-fn bool_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<bool, String> {
+pub(crate) fn bool_field(entries: &BTreeMap<String, Json>, field: &str, context: &str) -> Result<bool, String> {
     match entries.get(field) {
         Some(Json::Bool(value)) => Ok(*value),
         _ => Err(format!("{context}.{field} 必须是布尔值")),

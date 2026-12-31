@@ -6,7 +6,7 @@ use sparkle_harness::{
 };
 use sparkle_input::Input;
 use sparkle_ra3::{
-    PointerRoute, Ra3AdapterScenario, UiPanel, VisualBlock, VisualCamera, VisualDrawOrder, VisualPick, VisualViewport,
+    PointerRoute, PrototypeCatalog, Ra3AdapterScenario, UiPanel, VisualBlock, VisualCamera, VisualDrawOrder, VisualPick, VisualViewport,
     build_runtime, build_visual_scene, pick_visual, state_of,
 };
 use sparkle_renderer::{DrawList, UiRenderBatch};
@@ -470,7 +470,8 @@ fn ra3_runtime_ui_panel_blocks_selection_and_move_under_dpi_zoom() {
       ]
     }"#;
     let scene = sparkle_ra3::Ra3Scene::from_json(scene_json).expect("scene");
-    let mut runtime = build_runtime(&scene, 60, 8).expect("runtime");
+    let catalog = PrototypeCatalog::from_json(include_str!("fixtures/test-catalog.json")).expect("catalog");
+    let mut runtime = build_runtime(&scene, &catalog, 60, 8).expect("runtime");
     let panel = UiPanel::new(220.0, 120.0, 80.0, 60.0, PANEL).expect("panel");
     let mut viewport = VisualViewport::new(600, 600, 1.5, 4.0, 4.0).expect("viewport");
     viewport.set_zoom(50.0).expect("zoom");
@@ -555,7 +556,7 @@ fn ra3_runtime_ui_panel_blocks_selection_and_move_under_dpi_zoom() {
     );
 
     // 同一场景也通过公开 Scenario 入口保持可构建，证明默认视口不破坏旧场景。
-    let default_case = Ra3AdapterScenario::simulation("p1b-default-viewport", scene, 1);
+    let default_case = Ra3AdapterScenario::simulation("p1b-default-viewport", scene, 1).with_catalog(catalog);
     let mut default_runtime = default_case.build().expect("default runtime");
     default_runtime.frame(16_666_667).expect("default viewport frame");
     assert_eq!(state_of(default_runtime.world()).step, 1);

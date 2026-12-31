@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use sparkle_harness::{Expectation, HeadlessDriver, OffscreenFrame, ProbeValue, Scenario, Tolerance, run_offscreen_scenario, run_scenario};
 use sparkle_ra3::{
-    DEFAULT_MOVE_SPEED_WORLD_PER_TICK, GPU_PROXY_SCHEMA, GameEntity, PlannedPath, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, SceneObject,
-    build_gpu_proxy_scene, default_player_owner, is_commandable_owner, is_mobile_type_name, register_probes, state_of, world_z_range,
+    GPU_PROXY_SCHEMA, GameEntity, PlannedPath, PrototypeCatalog, Ra3AdapterScenario, Ra3EntityMap, Ra3Scene, SceneObject,
+    build_gpu_proxy_scene, default_player_owner, is_commandable_owner, register_probes, state_of, world_z_range,
 };
 use sparkle_runtime::{InputEventKind, KEY_ENTER, KEY_ESCAPE};
 
@@ -29,6 +29,7 @@ fn main() {
     let player_owner = value_after(&args, "--player-owner");
     let steps: u64 = value_after(&args, "--steps").and_then(|raw| raw.parse().ok()).unwrap_or(3);
     let out = value_after(&args, "--out").map(PathBuf::from);
+    let catalog_path = value_after(&args, "--catalog").map(PathBuf::from);
     let text = match std::fs::read_to_string(&scene_path) {
         Ok(text) => text,
         Err(error) => {
@@ -43,10 +44,42 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let load_catalog = || -> Result<PrototypeCatalog, String> {
+        let path = catalog_path.as_ref().ok_or_else(|| "prototype.catalog_required".to_string())?;
+        let text = std::fs::read_to_string(path).map_err(|error| format!("无法读取原型目录 {}：{error}", path.display()))?;
+        PrototypeCatalog::from_json(&text)
+    };
     match case.as_str() {
-        "sim" => run_simulation(&scene, steps, player_owner.as_deref()),
-        "gameplay" => run_gameplay(&scene, steps, player_owner.as_deref()),
-        "offscreen" => run_offscreen(&scene, steps.max(1), out),
+        "sim" => {
+            let catalog = match load_catalog() {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            };
+            run_simulation(&scene, &catalog, steps, player_owner.as_deref());
+        }
+        "gameplay" => {
+            let catalog = match load_catalog() {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            };
+            run_gameplay(&scene, &catalog, steps, player_owner.as_deref());
+        }
+        "offscreen" => {
+            let catalog = match load_catalog() {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            };
+            run_offscreen(&scene, &catalog, steps.max(1), out);
+        }
         "gpu-depth" => run_gpu_depth(&scene, out),
         other => {
             eprintln!("未知用例 `{other}`，只支持 sim、gameplay、offscreen 或 gpu-depth");
@@ -55,7 +88,7 @@ fn main() {
     }
 }
 
-fn run_simulation(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
+fn run_simulation(scene: &Ra3Scene, catalog: &PrototypeCatalog, steps: u64, player_owner: Option<&str>) {
     let player_owner = player_owner.map(str::to_string).unwrap_or_else(|| default_player_owner(scene));
     if !is_commandable_owner(&player_owner) {
         println!("{{\"schema\":\"ra3.sparkle-adapter-run/v1\",\"mode\":\"sim\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
@@ -78,6 +111,7 @@ fn run_simulation(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
         (3, InputEventKind::Key { code: KEY_ESCAPE, pressed: true }),
     ];
     let scenario = Ra3AdapterScenario::simulation("real-scene-sim", scene.clone(), steps)
+        .with_catalog(catalog.clone())
         .with_inputs(inputs)
         .with_player_owner(&player_owner)
         .with_expectations(vec![
@@ -177,7 +211,7 @@ fn choose_gameplay_target(scene: &Ra3Scene, unit: &SceneObject) -> Option<((f32,
     best_any.map(|(_, target, planned)| (target, planned))
 }
 
-fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
+fn run_gameplay(scene: &Ra3Scene, catalog: &PrototypeCatalog, steps: u64, player_owner: Option<&str>) {
     let player_owner = player_owner.map(str::to_string).unwrap_or_else(|| default_player_owner(scene));
     if !is_commandable_owner(&player_owner) {
         println!("{{\"schema\":\"ra3.gameplay-run/v3\",\"ok\":false,\"reason\":\"no_commandable_owner\"}}");
@@ -193,7 +227,7 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
                 && object.gameplay.enabled
                 && object.gameplay.powered
                 && !object.gameplay.sleeping
-                && is_mobile_type_name(&object.type_name)
+                && catalog.get(&object.type_name).is_some_and(|prototype| prototype.mobile)
         })
         .take(2)
         .collect();
@@ -203,6 +237,8 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     }
     let (first_index, unit) = mobile_units[0];
     let (second_index, second) = mobile_units[1];
+    let unit_prototype = catalog.get(&unit.type_name).expect("mobile prototype exists");
+    let move_speed = unit_prototype.speed_world_per_sec;
     let Some(((target_world_x, target_world_y), first_planned)) = choose_gameplay_target(scene, unit)
     else {
         println!("{{\"schema\":\"ra3.gameplay-run/v3\",\"ok\":false,\"reason\":\"no_reachable_terrain_target\"}}");
@@ -219,7 +255,7 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
         .map(|planned| planned.path_length)
         .unwrap_or(first_planned.path_length);
     let max_path_length = first_planned.path_length.max(second_path_length);
-    let travel_steps = ((max_path_length / DEFAULT_MOVE_SPEED_WORLD_PER_TICK).ceil() as u64).max(1);
+    let travel_steps = ((max_path_length / move_speed * 60.0).ceil() as u64).max(1);
     let steps = steps.max(16 + travel_steps + 64);
     let (image_x, image_y) = scene.world_to_image(unit.world_x, unit.world_y);
     let (second_image_x, second_image_y) = scene.world_to_image(second.world_x, second.world_y);
@@ -237,8 +273,10 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
         (6, InputEventKind::PointerButton { button: 2, pressed: true }),
         (7, InputEventKind::PointerButton { button: 2, pressed: false }),
     ];
-    let scenario =
-        Ra3AdapterScenario::simulation("real-scene-gameplay", scene.clone(), steps).with_inputs(inputs).with_player_owner(&player_owner);
+    let scenario = Ra3AdapterScenario::simulation("real-scene-gameplay", scene.clone(), steps)
+        .with_catalog(catalog.clone())
+        .with_inputs(inputs)
+        .with_player_owner(&player_owner);
     let spec = scenario.spec().clone();
     let runtime = match scenario.build() {
         Ok(runtime) => runtime,
@@ -390,8 +428,8 @@ fn run_gameplay(scene: &Ra3Scene, steps: u64, player_owner: Option<&str>) {
     }
 }
 
-fn run_offscreen(scene: &Ra3Scene, frames: u64, out: Option<PathBuf>) {
-    let scenario = Ra3AdapterScenario::offscreen("real-scene-offscreen", scene.clone(), frames);
+fn run_offscreen(scene: &Ra3Scene, catalog: &PrototypeCatalog, frames: u64, out: Option<PathBuf>) {
+    let scenario = Ra3AdapterScenario::offscreen("real-scene-offscreen", scene.clone(), frames).with_catalog(catalog.clone());
     let mut renderer = match sparkle_harness::Dx12OffscreenRenderer::new() {
         Ok(renderer) => renderer,
         Err(error) => {

@@ -1,14 +1,13 @@
-//! 实际玩法纵切：地图真实属性进入 ECS 组件，固定步长系统处理归属校验、移动/停止命令与伤害。
+//! 玩法纵切基础组件：地图对象经原型目录进入 ECS，移动速度、碰撞半径、武器与护甲全部来自原型数据。
 //!
-//! 这里只实现可被真实 A01 数据验证的最小规则，不冒充原版完整数值平衡：移动速度是显式常量；
-//! 单位/建筑分类目前按真实类型名中的兵种词干识别，后续接入原型数据后替换。
+//! 运行时不按类型名词干分类、不提供默认移动速度，也不以地图初始生命充当原型最大生命；
+//! 缺原型或字段非法时由构建入口显式失败。
 
 use sparkle_ecs::{Entity, World};
 
+use crate::prototype::{Prototype, PrototypeWeapon};
 use crate::scene::{Ra3Scene, SceneObject};
 
-/// 每个逻辑步移动的世界单位数。10 世界单位 = 1 地图格，60Hz 下为 3 格/秒。
-pub const DEFAULT_MOVE_SPEED_WORLD_PER_TICK: f32 = 0.5;
 /// 到达判定容差（世界单位）。
 pub const MOVE_ARRIVAL_EPSILON: f32 = 1e-4;
 
@@ -23,6 +22,11 @@ pub enum UnitOrder {
         waypoints: Vec<(f32, f32)>,
         /// 下一个待到达路径点下标。
         next: usize,
+    },
+    /// 攻击指定敌方实体；攻击冷却与伤害由固定步长系统推进。
+    Attack {
+        /// 目标实体句柄。
+        target: Entity,
     },
 }
 
@@ -41,7 +45,7 @@ pub struct MovePathSummary {
     pub waypoint_count: usize,
     /// 沿路径点累计的世界长度。
     pub path_length: f32,
-    /// 路径进入的不可通行格数量，必须为 0。
+    /// 路径进入的不可通行/动态阻挡格数量，必须为 0。
     pub blocked_entered_cells: u32,
 }
 
@@ -50,19 +54,23 @@ pub struct MovePathSummary {
 pub struct GameEntity {
     /// 对应只读场景对象索引。
     pub scene_index: usize,
-    /// 对象类型名。
+    /// 对象类型名（同时是原型目录键）。
     pub type_name: String,
+    /// 原型目录中的原型标识。
+    pub prototype_id: String,
     /// 所有者（斜杠前段）。
     pub owner: String,
     /// 队伍（斜杠后段）。
     pub team: String,
     /// 地图对象唯一标识。
     pub unique_id: String,
-    /// 是否为可移动单位。
+    /// 是否为可移动单位（来自原型 KindOf/Locomotor）。
     pub mobile: bool,
-    /// 当前生命值。
+    /// 原型是否可攻击。
+    pub can_attack: bool,
+    /// 当前生命值（地图对象初始生命，不得超过原型最大生命）。
     pub health: u32,
-    /// 初始生命值。
+    /// 原型最大生命。
     pub max_health: u32,
     /// 是否存活。
     pub alive: bool,
@@ -80,14 +88,28 @@ pub struct GameEntity {
     pub world_x: f32,
     /// 世界纵坐标。
     pub world_y: f32,
-    /// 真实世界高度；v5 场景下单位接受移动命令及移动中按真实地形高程采样更新。
+    /// 世界高度；接受命令和移动中按真实地形高程加原型几何 Z 偏移更新。
     pub world_z: f32,
     /// 朝向弧度。
     pub angle: f32,
+    /// 原型碰撞半径（世界单位）。
+    pub collision_radius: f32,
+    /// 原型几何 Z 偏移。
+    pub footprint_offset_z: f32,
+    /// 原型移动速度（世界单位/秒）。
+    pub speed_world_per_sec: f32,
+    /// 原型武器；非攻击型为 `None`。
+    pub weapon: Option<PrototypeWeapon>,
     /// 当前命令。
     pub order: UnitOrder,
     /// 最近一次接受的移动路径摘要；未下过移动命令为 `None`。
     pub last_move: Option<MovePathSummary>,
+    /// 当前攻击目标；无攻击命令为 `None`。
+    pub attack_target: Option<Entity>,
+    /// 距下次开火的剩余逻辑秒数。
+    pub weapon_timer: f32,
+    /// 当前弹夹剩余发数；换弹后恢复为原型 ClipSize。
+    pub clip_remaining: u32,
 }
 
 /// 规则参数；`player_owner` 是从地图真实所有者中选定的受控阵营。
@@ -95,13 +117,13 @@ pub struct GameEntity {
 pub struct Ra3GameRules {
     /// 玩家控制的所有者名称。
     pub player_owner: String,
-    /// 每步移动速度。
-    pub move_speed_world_per_tick: f32,
+    /// 逻辑步频率（由运行机构建入口按实际时钟写入）。
+    pub step_hz: u32,
 }
 
 impl Default for Ra3GameRules {
     fn default() -> Self {
-        Self { player_owner: String::new(), move_speed_world_per_tick: DEFAULT_MOVE_SPEED_WORLD_PER_TICK }
+        Self { player_owner: String::new(), step_hz: 60 }
     }
 }
 
@@ -117,26 +139,37 @@ pub fn is_commandable_owner(owner: &str) -> bool {
     !owner.is_empty() && owner != "PlyrCivilian" && owner != "PlyrNeutral"
 }
 
-/// 根据 A01 真实类型名中的兵种词干识别可移动单位；建筑名不含这些词干。
-pub fn is_mobile_type_name(type_name: &str) -> bool {
-    const MOBILE_TOKENS: [&str; 10] = ["Infantry", "Vehicle", "Engineer", "Aircraft", "Ship", "Boat", "Submarine", "MCV", "Scout", "Tank"];
-    MOBILE_TOKENS.iter().any(|token| type_name.contains(token))
-}
-
 impl GameEntity {
-    /// 用真实地图对象属性创建初始实体；不伪造缺失的生命或所有者。
-    pub fn from_scene_object(scene_index: usize, object: &SceneObject) -> Self {
+    /// 用真实地图对象属性与明确原型数据创建初始实体；缺原型或初始生命超上限时失败。
+    pub fn from_scene_object(scene_index: usize, object: &SceneObject, prototype: &Prototype) -> Result<Self, String> {
+        if object.type_name != prototype.id {
+            return Err(format!(
+                "prototype.id_mismatch:{}:{}",
+                object.type_name, prototype.id
+            ));
+        }
         let gameplay = &object.gameplay;
-        let mobile = is_mobile_type_name(&object.type_name);
-        Self {
+        if gameplay.initial_health == 0 {
+            return Err(format!("scene.initial_health_must_be_positive:{}", object.type_name));
+        }
+        if gameplay.initial_health > prototype.max_health {
+            return Err(format!(
+                "scene.health_exceeds_prototype_max:{}:{}:{}",
+                object.type_name, gameplay.initial_health, prototype.max_health
+            ));
+        }
+        let clip_remaining = prototype.weapon.as_ref().map_or(0, |weapon| weapon.clip_size);
+        Ok(Self {
             scene_index,
             type_name: object.type_name.clone(),
+            prototype_id: prototype.id.clone(),
             owner: gameplay.owner.clone(),
             team: gameplay.team.clone(),
             unique_id: gameplay.unique_id.clone(),
-            mobile,
+            mobile: prototype.mobile,
+            can_attack: prototype.can_attack,
             health: gameplay.initial_health,
-            max_health: gameplay.initial_health,
+            max_health: prototype.max_health,
             alive: gameplay.initial_health > 0,
             enabled: gameplay.enabled,
             powered: gameplay.powered,
@@ -145,11 +178,18 @@ impl GameEntity {
             indestructible: gameplay.indestructible,
             world_x: object.world_x,
             world_y: object.world_y,
-            world_z: object.world_z,
+            world_z: object.world_z + prototype.footprint_offset_z,
             angle: object.angle,
+            collision_radius: prototype.collision_radius,
+            footprint_offset_z: prototype.footprint_offset_z,
+            speed_world_per_sec: prototype.speed_world_per_sec,
+            weapon: prototype.weapon.clone(),
             order: UnitOrder::Idle,
             last_move: None,
-        }
+            attack_target: None,
+            weapon_timer: 0.0,
+            clip_remaining,
+        })
     }
 
     /// 当前命令的稳定文本名，供探针输出。
@@ -157,6 +197,7 @@ impl GameEntity {
         match &self.order {
             UnitOrder::Idle => "idle",
             UnitOrder::Move { .. } => "move",
+            UnitOrder::Attack { .. } => "attack",
         }
     }
 
@@ -185,13 +226,31 @@ impl GameEntity {
         }
     }
 
-    /// 推进一个逻辑步；非法或失效状态下自动清空命令。沿路径点逐段推进并结转剩余步长。
-    pub fn tick(&mut self, move_speed: f32) {
+    /// 返回拒绝攻击命令的原因；`None` 表示可接受攻击命令。
+    pub fn attack_rejection(&self, player_owner: &str) -> Option<&'static str> {
+        if let Some(reason) = self.move_rejection(player_owner) {
+            return Some(reason);
+        }
+        if !self.can_attack || self.weapon.is_none() {
+            return Some("no_weapon");
+        }
+        None
+    }
+
+    /// 推进一个逻辑步；非法或失效状态下自动清空命令。沿路径点逐段推进并结转剩余秒数。
+    pub fn tick(&mut self, dt: f32) {
+        if self.weapon_timer > 0.0 {
+            self.weapon_timer = (self.weapon_timer - dt).max(0.0);
+        }
         if matches!(self.order, UnitOrder::Idle) {
             return;
         }
-        if self.move_rejection_for_tick(move_speed).is_some() {
+        if self.move_rejection_for_tick(dt).is_some() {
             self.order = UnitOrder::Idle;
+            self.attack_target = None;
+            return;
+        }
+        if matches!(self.order, UnitOrder::Attack { .. }) {
             return;
         }
         let finished = {
@@ -199,7 +258,7 @@ impl GameEntity {
             else {
                 return;
             };
-            let mut remaining = move_speed;
+            let mut remaining = self.speed_world_per_sec * dt;
             while remaining > 0.0 {
                 let Some(&(target_x, target_y)) = waypoints.get(*next)
                 else {
@@ -237,11 +296,32 @@ impl GameEntity {
         }
     }
 
-    fn move_rejection_for_tick(&self, move_speed: f32) -> Option<&'static str> {
+    /// 追击移动一步：朝目标直线靠近且不进入武器射程内；返回是否实际发生位移。
+    pub fn advance_chase(&mut self, target_x: f32, target_y: f32, dt: f32) -> bool {
+        let Some(weapon) = &self.weapon else {
+            return false;
+        };
+        let dx = target_x - self.world_x;
+        let dy = target_y - self.world_y;
+        let distance = (dx * dx + dy * dy).sqrt();
+        if !distance.is_finite() || distance <= weapon.attack_range || distance <= MOVE_ARRIVAL_EPSILON {
+            return false;
+        }
+        let step = (self.speed_world_per_sec * dt).min(distance - weapon.attack_range * 0.95);
+        if step <= 0.0 {
+            return false;
+        }
+        self.world_x += dx / distance * step;
+        self.world_y += dy / distance * step;
+        self.angle = dy.atan2(dx);
+        true
+    }
+
+    fn move_rejection_for_tick(&self, dt: f32) -> Option<&'static str> {
         if self.owner.is_empty() || !self.alive || !self.enabled || !self.powered || self.sleeping || !self.mobile {
             Some("inactive")
         }
-        else if !move_speed.is_finite() || move_speed <= 0.0 {
+        else if !dt.is_finite() || dt <= 0.0 || !self.speed_world_per_sec.is_finite() || self.speed_world_per_sec <= 0.0 {
             Some("invalid_speed")
         }
         else {
@@ -260,13 +340,19 @@ pub fn default_player_owner(scene: &Ra3Scene) -> String {
         .unwrap_or_default()
 }
 
-/// 为全部地图对象建立 ECS 实体组件。
-pub fn spawn_gameplay_entities(world: &mut World, scene: &Ra3Scene) -> Ra3EntityMap {
+/// 为全部地图对象建立 ECS 实体组件；任一对象缺少原型时失败。
+pub fn spawn_gameplay_entities(
+    world: &mut World,
+    scene: &Ra3Scene,
+    catalog: &crate::prototype::PrototypeCatalog,
+) -> Result<Ra3EntityMap, String> {
     let mut entities = Vec::with_capacity(scene.objects.len());
     for (index, object) in scene.objects.iter().enumerate() {
-        entities.push(world.spawn(GameEntity::from_scene_object(index, object)));
+        let prototype = catalog.require(&object.type_name)?;
+        let entity = GameEntity::from_scene_object(index, object, prototype)?;
+        entities.push(world.spawn(entity));
     }
-    Ra3EntityMap { entities }
+    Ok(Ra3EntityMap { entities })
 }
 
 /// 对指定场景对象造成伤害并返回剩余生命；不可摧毁或已死亡对象保持不变。
@@ -280,6 +366,7 @@ pub fn apply_damage(world: &mut World, scene_index: usize, amount: u32) -> Optio
     if component.health == 0 {
         component.alive = false;
         component.order = UnitOrder::Idle;
+        component.attack_target = None;
     }
     Some(component.health)
 }

@@ -1,7 +1,7 @@
 //! P1-A / U3a：固定 1/60 秒、600 步在 30/60/144 Hz 呈现下的同一逻辑结果、输入单次消费、暂停不推进与关闭后旧句柄失效。
 
 use sparkle_ecs::HandleStore;
-use sparkle_ra3::{Ra3GameRules, Ra3State, build_runtime_with_rules, state_of};
+use sparkle_ra3::{PrototypeCatalog, Ra3GameRules, Ra3State, build_runtime_with_rules, state_of};
 use sparkle_runtime::{InputEventKind, KEY_ESCAPE, RuntimeError, RuntimeStatus};
 
 const SCENE_JSON: &str = r#"{
@@ -50,8 +50,9 @@ fn frame_dt(presentation_hz: u64, frame_index: u64) -> u64 {
 
 fn run_at_presentation_rate(presentation_hz: u64) -> (Vec<Ra3State>, u64, usize) {
     let scene = sparkle_ra3::Ra3Scene::from_json(SCENE_JSON).expect("valid scene");
+    let catalog = PrototypeCatalog::from_json(include_str!("fixtures/test-catalog.json")).expect("valid test catalog");
     let rules = Ra3GameRules { player_owner: "Allied01".to_string(), ..Ra3GameRules::default() };
-    let mut runtime = build_runtime_with_rules(&scene, 60, 8, rules).expect("runtime");
+    let mut runtime = build_runtime_with_rules(&scene, &catalog, 60, 8, rules).expect("runtime");
     let inputs = predeclared_inputs();
     let mut scheduled_sequences = Vec::with_capacity(inputs.len());
     for (step, event) in &inputs {
@@ -148,12 +149,12 @@ fn ra3_scene_600_steps_match_at_30_60_144_hz_with_single_input_pause_and_close()
         assert_eq!((at(2).selected_index, at(2).selected_type.as_str()), (0, "TestTank"));
         assert_eq!(at(2).last_command, "select_owned");
         assert_eq!(at(11).last_command, "move_accepted");
-        assert_eq!((at(11).selected_order.as_str(), at(11).selected_world_x), ("move", 10.5));
-        assert_eq!(at(12).selected_world_x, 11.0);
-        assert_eq!((at(13).cursor_x, at(13).selected_world_x), (2.5, 11.5), "step-13 input must be delivered once after pause");
-        assert_eq!(at(14).selected_world_x, 12.0);
-        assert_eq!(at(15).selected_world_x, 12.5);
-        assert_eq!((at(30).selected_order.as_str(), at(30).selected_world_x), ("idle", 20.0));
+        assert_eq!((at(11).selected_order.as_str(), at(11).selected_world_x), ("move", 11.0));
+        assert_eq!(at(12).selected_world_x, 12.0);
+        assert_eq!((at(13).cursor_x, at(13).selected_world_x), (2.5, 13.0), "step-13 input must be delivered once after pause");
+        assert_eq!(at(14).selected_world_x, 14.0);
+        assert_eq!(at(15).selected_world_x, 15.0);
+        assert_eq!((at(20).selected_order.as_str(), at(20).selected_world_x), ("idle", 20.0));
         assert_eq!(at(100).selected_world_x, 20.0);
         assert_eq!(at(300).selected_world_x, 20.0);
         assert!(at(600).exit_requested);

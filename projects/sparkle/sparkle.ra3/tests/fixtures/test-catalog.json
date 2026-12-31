@@ -1,0 +1,65 @@
+{
+  "schema": "ra3.prototype-catalog/v1",
+  "source": { "pack": "test-fixture", "edition": "synthetic-for-unit-tests" },
+  "prototypes": {
+    "TestTank": {
+      "id": "TestTank",
+      "kindOf": ["SELECTABLE", "CAN_ATTACK", "VEHICLE"],
+      "mobile": true,
+      "selectable": true,
+      "canAttack": true,
+      "maxHealth": 120,
+      "speedWorldPerSec": 60,
+      "locomotorId": "TestTankLocomotor",
+      "geometry": {
+        "isSmall": false,
+        "shapes": [
+          { "type": "BOX", "majorRadius": 5, "minorRadius": 5, "height": 10, "offsetX": 0, "offsetY": 0, "offsetZ": 0 }
+        ]
+      },
+      "collisionRadius": 5,
+      "footprintOffsetZ": 0,
+      "weapon": {
+        "templateId": "TestTankWeapon",
+        "attackRange": 150,
+        "clipSize": 5,
+        "firingSeconds": 0.2,
+        "firingMaxSeconds": 0.2,
+        "reloadMinSeconds": 1.8,
+        "reloadMaxSeconds": 2.2,
+        "canFireWhileMoving": true,
+        "damage": 8,
+        "damageType": "GUN"
+      },
+      "armor": {
+        "armorTemplateId": "TestTankArmor",
+        "armorPercentByDamageType": { "GUN": 100, "CANNON": 20 },
+        "defaultPercent": 100
+      }
+    },
+    "PowerPlant": {
+      "id": "PowerPlant",
+      "kindOf": ["STRUCTURE", "IMMOBILE", "SELECTABLE"],
+      "mobile": false,
+      "selectable": true,
+      "canAttack": false,
+      "maxHealth": 1000,
+      "speedWorldPerSec": 0,
+      "locomotorId": null,
+      "geometry": {
+        "isSmall": false,
+        "shapes": [
+          { "type": "BOX", "majorRadius": 10, "minorRadius": 10, "height": 20, "offsetX": 0, "offsetY": 0, "offsetZ": 0 }
+        ]
+      },
+      "collisionRadius": 10,
+      "footprintOffsetZ": 0,
+      "weapon": null,
+      "armor": {
+        "armorTemplateId": "PowerPlantArmor",
+        "armorPercentByDamageType": { "GUN": 50 },
+        "defaultPercent": 100
+      }
+    }
+  }
+}
