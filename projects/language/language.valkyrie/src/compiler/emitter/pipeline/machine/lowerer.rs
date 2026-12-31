@@ -2191,8 +2191,12 @@ impl FunctionLowerer<'_> {
             if matches.next().is_some() {
                 return Err(format!("C import `{symbol}` has multiple static definitions for `{library}::{field}`"));
             }
-            if self.managed.is_some() && !definition.is_managed_scalar_leaf(parameter_types, return_type) {
-                return Err(format!("managed Win64 static import {library}::{field} is not a scalar leaf in {}", self.view.symbol));
+            if self.managed.is_some()
+                && !definition.is_managed_scalar_leaf(parameter_types, return_type)
+                && !(definition.is_raw_address_offset_leaf(parameter_types, return_type)
+                    && self.matches_raw_address_offset_call(instance, instruction, arguments))
+            {
+                return Err(format!("managed Win64 static import {library}::{field} lacks a verified leaf contract in {}", self.view.symbol));
             }
             return self.emit_static_library_call(
                 instruction,
@@ -2224,6 +2228,21 @@ impl FunctionLowerer<'_> {
             self.push(normalize);
         }
         self.store_call_result(instruction, symbol, return_type)
+    }
+
+    fn matches_raw_address_offset_call(
+        &self, instance: ItemInstanceId, instruction: &ValkyrieMirInstruction, arguments: &[MirValueId],
+    ) -> bool {
+        let Some(signature) = self.ctx.imports().get(&instance).and_then(|import| self.ctx.linked().imports.get(&import.index)) else {
+            return false;
+        };
+        let ([base, offset], [address, distance], [result]) = (signature.parameter_types.as_slice(), arguments, instruction.results.as_slice()) else {
+            return false;
+        };
+        *base == signature.return_type
+            && self.function.value_types.get(address) == Some(base)
+            && self.function.value_types.get(distance) == Some(offset)
+            && self.function.value_types.get(result) == Some(base)
     }
 
     fn emit_static_library_call(
@@ -4505,6 +4524,20 @@ impl StaticDefinition {
             && self.lines == ["mov rax, 0", "ret"]
     }
 
+    // Recognize the body, not the library or the export name. The leaf
+    // computes an address from an existing raw address without dereferencing
+    // it, publishing it to another owner, or invoking any foreign code.
+    // It establishes neither a live backing allocation nor an access range.
+    fn is_raw_address_offset_leaf(&self, params: &[SemanticType], result: &SemanticType) -> bool {
+        let [base @ SemanticType::RawPointer { .. }, SemanticType::Integer64 { signed: false }] = params else {
+            return false;
+        };
+        base == result
+            && self.relocation.is_none()
+            && self.prototype == ["ptr", "ptr", "uint64_t"]
+            && self.lines == ["mov rax, rcx", "add rax, rdx", "ret"]
+    }
+
     // Static member bodies are translated to virtual registers and local
     // scalar instructions. The instruction decoder below rejects calls and
     // memory operands. Check the interface before entering that path, rather
@@ -5044,6 +5077,29 @@ micro run(address: ◆Entry, replacement: Entry) -> Entry {
             let error = lower_source_with_runtime(&attempt, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
             assert!(error.contains("raw pointer cannot access traced object carrier"), "unexpected refusal: {error}");
         }
+    }
+
+    #[test]
+    fn raw_address_leaf_rejects_memory_access_and_permission_changes() {
+        let pointer = |mutable, pointee| SemanticType::RawPointer { mutable, pointee: Box::new(pointee) };
+        let offset = SemanticType::Integer64 { signed: false };
+        let byte = SemanticType::Integer8 { signed: false };
+        let source = pointer(false, byte.clone());
+        let mut leaf = StaticDefinition {
+            library: "unrelated.lib".into(),
+            symbol: "renamed".into(),
+            prototype: ["ptr", "ptr", "uint64_t"].map(str::to_owned).into(),
+            relocation: None,
+            lines: ["mov rax, rcx", "add rax, rdx", "ret"].map(str::to_owned).into(),
+        };
+        let args = [source.clone(), offset];
+        assert!(leaf.is_raw_address_offset_leaf(&args, &source));
+        assert!(!leaf.is_raw_address_offset_leaf(&args, &pointer(true, byte)));
+        assert!(!leaf.is_raw_address_offset_leaf(&args, &pointer(false, SemanticType::Integer16 { signed: false })));
+        let traced = SemanticType::Utf8;
+        assert!(!leaf.is_raw_address_offset_leaf(&[traced.clone(), args[1].clone()], &traced));
+        leaf.lines.insert(2, "mov [rcx], rax".into());
+        assert!(!leaf.is_raw_address_offset_leaf(&args, &source));
     }
 
     #[test]
