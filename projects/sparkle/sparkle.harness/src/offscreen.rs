@@ -276,7 +276,8 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         let geometries = vec![SceneGeometry {
             id: 1,
             positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
-            uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            // 上传纹理原点在左上，DX12 采样 v 向上；翻转 v 让四边形顶边采样纹理首行。
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
             colors: Vec::new(),
             lightmap_uvs: Vec::new(),
             indices: vec![0, 1, 2, 3, 4, 5],
