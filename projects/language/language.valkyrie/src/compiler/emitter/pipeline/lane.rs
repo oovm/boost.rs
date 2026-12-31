@@ -186,6 +186,8 @@ pub(crate) struct LaneContext<'a> {
     field_type_layouts: BTreeMap<compiler_types::FieldId, compiler_types::LayoutId>,
     /// 完整类型身份 → 布局身份。
     aggregate_layout_by_type: BTreeMap<TypeId, compiler_types::LayoutId>,
+    /// Default dynamic arrays with a closed reference declaration and layout.
+    declared_array_references: BTreeSet<TypeId>,
     /// Legacy bridges that have no language array TypeId may look up a
     /// layout by carrier only when it is unambiguous. Guest operations use
     /// their exact TypeId instead. Neither lookup grants storage access.
@@ -265,6 +267,11 @@ impl LaneContext<'_> {
         // has no access to the fallback, even when its operation is unbound.
         if self.linked().closed_host_representations.contains_key(&ty) { return None; }
         self.aggregate_layout_by_type.get(&ty).copied()
+    }
+
+    /// Proof of the ordinary reference carrier, independent of storage access.
+    pub(crate) fn has_declared_array_reference(&self, ty: TypeId) -> bool {
+        self.declared_array_references.contains(&ty)
     }
 
     /// canonical 类型投影（指令携带 `TypeId` 的按需解析）。
@@ -598,8 +605,23 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // The shared context carries identities only. A lane using a host-native
     // array must not validate the private fields of a different representation.
     let mut array_layout_by_element = BTreeMap::new();
+    let mut declared_array_references = BTreeSet::new();
+    let declared_array_layouts = canonical.linked.nominal_instances.iter().filter_map(|(instance, item)| {
+        use crate::compiler::valkyrie_mir::linked::NominalValueSemantics;
+        if canonical.linked.array_owner_declaration != Some(item.declaration) || item.semantics != NominalValueSemantics::Reference {
+            return None;
+        }
+        let CanonicalTypeKind::Nominal { declaration, arguments } = &canonical.linked.types.get(&item.ty)?.kind else { return None };
+        let [element] = arguments.as_slice() else { return None };
+        if *declaration != item.declaration { return None; }
+        let &layout = canonical.linked.aggregate_layout_by_nominal.get(instance)?;
+        aggregate_layouts.layout(layout)?.storage.is_reference().then_some((*element, layout))
+    }).collect::<BTreeSet<_>>();
     for (type_id, &layout) in &canonical.linked.aggregate_layout_by_type {
         if let Some(CanonicalTypeKind::Array { element, length: None }) = canonical.linked.types.get(type_id).map(|record| &record.kind) {
+            if !canonical.linked.closed_host_representations.contains_key(type_id) && declared_array_layouts.contains(&(*element, layout)) {
+                declared_array_references.insert(*type_id);
+            }
             if let Ok(element) = lower_type(canonical, *element) {
                 let fallback = (!canonical.linked.closed_host_representations.contains_key(type_id)).then_some(layout);
                 array_layout_by_element.entry(element).and_modify(|previous| {
@@ -623,6 +645,7 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
         field_types_by_layout_slot,
         field_type_layouts,
         aggregate_layout_by_type: canonical.linked.aggregate_layout_by_type.clone(),
+        declared_array_references,
         array_layout_by_element,
         aggregate_layout_by_semantic_type,
         flags_types: canonical.linked.flags_types.clone(),

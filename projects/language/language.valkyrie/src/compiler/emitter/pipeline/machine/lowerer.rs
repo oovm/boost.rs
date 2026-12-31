@@ -323,6 +323,11 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
 fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
     let encoding = match carrier {
         SemanticType::Utf8 => CanonicalPrimitiveType::Utf8,
+        // A dynamic array built with ordinary record construction is an
+        // object base, just like any other language class. This proves root
+        // classification only: it grants neither the legacy array ABI nor
+        // access to the backing storage.
+        SemanticType::Array(_) if ctx.has_declared_array_reference(ty) => return Ok(true),
         _ => return managed_reference(ctx, carrier),
     };
     if let Some(layout) = text_layout {
@@ -583,12 +588,12 @@ impl FunctionLowerer<'_> {
     fn traced_fields(&self, layout: LayoutId, layout_fields: &[(u32, u32, SemanticType)]) -> Result<Vec<u32>, String> {
         let mut offsets = Vec::new();
         for (slot, (offset, width, ty)) in layout_fields.iter().enumerate() {
-            let trace = match ty {
-                SemanticType::Utf8 => match self.ctx.field_type_for_layout_slot(layout, slot as u32) {
-                    Some(id) => managed_value_reference(self.ctx, id, ty, self.text_constructor.map(|(_, layout)| layout)),
-                    None => Err("managed UTF-8 field has no frozen declaration identity".into()),
-                },
-                _ => managed_reference(self.ctx, ty),
+            let trace = match self.ctx.field_type_for_layout_slot(layout, slot as u32) {
+                Some(id) => managed_value_reference(self.ctx, id, ty, self.text_constructor.map(|(_, layout)| layout)),
+                None if matches!(ty, SemanticType::Utf8 | SemanticType::Array(_)) => {
+                    Err(format!("managed {ty} field has no frozen declaration identity"))
+                }
+                None => managed_reference(self.ctx, ty),
             };
             if trace.map_err(|error| {
                 format!("{error}: function={} field byte offset={offset}", self.view.symbol)
@@ -4498,6 +4503,35 @@ micro run(value: i64) -> i64 {
         assert!(functions.iter().flat_map(|function| &function.instructions).any(|instruction| {
             matches!(instruction, X64TextInstruction::Call(target) if target == "nyar_gc_v0_allocate")
         }));
+    }
+
+    #[test]
+    fn managed_win64_distinguishes_array_root_identity_from_storage_binding() {
+        let source = r#"namespace std.collection;
+using std.primitive;
+
+class Holder<T> { value: T }
+[host_contract] class Array<T> { owner: Holder<T> }
+class Snapshot { values: [i64] }
+
+micro make(value: i64) -> [i64] {
+    return Array::<i64> { owner: Holder::<i64> { value: value } }
+}
+
+[export(name: "run")]
+micro run(value: i64) -> i64 {
+    let snapshot = Snapshot { values: make(value) }
+    let other = make(31_i64)
+    return snapshot.values.owner.value
+}
+"#;
+        let platform = X64Platform::windows_x64();
+        lower_source_with_runtime(source, platform, Some(NativeRuntimeLink::InImage))
+            .expect("closed reference-declared array is rooted and traced without its storage being assumed");
+
+        let unbound = source.replace("return Array::<i64> { owner: Holder::<i64> { value: value } }", "return [value]");
+        let error = lower_source_with_runtime(&unbound, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
+        assert!(error.contains("no verified storage binding"), "unexpected refusal: {error}");
     }
 
     #[test]
