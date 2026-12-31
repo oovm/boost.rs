@@ -1530,16 +1530,14 @@ impl FunctionLowerer<'_> {
     }
 
     fn plan_plain_storage_borrows(&mut self) -> Result<(), String> {
-        use super::plain_storage::Access;
         if self.plain_operations.is_empty() { return Ok(()); }
         let mut views = BTreeSet::new();
         for block in self.function.blocks.values() {
             for instruction in &block.instructions {
                 if let ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } = &instruction.operation
                     && let Some(operation) = self.plain_operations.get(instance)
-                    && !matches!(operation.access, Access::AllocateZeroed(_))
                 {
-                    views.insert((arguments[0], matches!(operation.access, Access::Store)));
+                    views.extend(operation.access.borrows().iter().map(|&(index, writable)| (arguments[index], writable)));
                 }
             }
         }
@@ -1578,8 +1576,45 @@ impl FunctionLowerer<'_> {
             self.uses_failure_exit = true;
             return Ok(());
         }
-        let holder = arguments[0];
+        if matches!(operation.access, Access::CopyDisjoint) {
+            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, operation.width)?;
+            let source = self.acquire_plain_storage_view(runtime, arguments[2], false, operation.width)?;
+            let destination_start = self.value_local(arguments[1])?;
+            let source_start = self.value_local(arguments[3])?;
+            let count = self.value_local(arguments[4])?;
+            self.emit_plain_disjoint_copy(destination, source, destination_start, source_start, count, operation.width)?;
+            self.uses_failure_exit = true;
+            return Ok(());
+        }
         let writable = matches!(operation.access, Access::Store);
+        let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, operation.width)?;
+        if matches!(operation.access, Access::Length) {
+            self.push(Lir::LoadSlot(len));
+        } else {
+            let index = self.value_local(arguments[1])?;
+            self.instructions.extend([
+                Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
+                Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(self.failure_label),
+            ]);
+            self.emit_plain_storage_address(base, index, operation.width);
+            match operation.access {
+                Access::Load => self.push(Lir::LoadMemoryAtRax { width: operation.width, signed: operation.signed }),
+                Access::Store => {
+                    self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
+                    self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
+                }
+                Access::AllocateZeroed(_) | Access::Length | Access::CopyDisjoint => unreachable!(),
+            }
+        }
+        if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
+        self.uses_failure_exit = true;
+        Ok(())
+    }
+
+    fn acquire_plain_storage_view(
+        &mut self, runtime: NativeRuntimeLink<'_>, holder: MirValueId, writable: bool, width: u8,
+    ) -> Result<(u16, u16), String> {
+        use X64TextInstruction as Lir;
         let &(base, len, acquired) = self.plain_borrows.get(&(holder, writable)).ok_or("missing fixed storage borrow slots")?;
         let holder_slot = self.value_local(holder)?;
         let borrow = self.fresh_label();
@@ -1594,39 +1629,70 @@ impl FunctionLowerer<'_> {
         ]);
         let scratch = self.reserve_temps(1);
         self.instructions.extend([
-            Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 2 },
+            Lir::LoadI64(i64::from(width)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 2 },
             Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 3 },
             Lir::StoreSlotAddressToStackArg { slot: base, index: 0 }, Lir::StoreSlotAddressToStackArg { slot: len, index: 1 },
             runtime.call("nyar_gc_v0_borrow_plain_storage_view"), Lir::ZeroExtend32, Lir::JumpIfZero(finish), Lir::Jump(self.failure_label),
             Lir::Label(finish), Lir::LoadI64(1), Lir::StoreSlot(acquired), Lir::Label(use_view),
         ]);
-        if matches!(operation.access, Access::Length) {
-            self.push(Lir::LoadSlot(len));
-        } else {
-            let index = self.value_local(arguments[1])?;
-            self.instructions.extend([
-                Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
-                Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(self.failure_label),
-                Lir::LoadSlot(index),
-            ]);
-            if operation.width != 1 {
-                self.instructions.extend([
-                    Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch),
-                    Lir::LoadSlot(index), Lir::LoadSlotToRcx(scratch), Lir::Operator(X86_64OperatorCode::I64Multiply),
-                ]);
-            }
-            self.instructions.extend([Lir::LoadSlotToRcx(base), Lir::Operator(X86_64OperatorCode::I64Add)]);
-            match operation.access {
-                Access::Load => self.push(Lir::LoadMemoryAtRax { width: operation.width, signed: operation.signed }),
-                Access::Store => {
-                    self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
-                    self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
-                }
-                Access::AllocateZeroed(_) | Access::Length => unreachable!(),
-            }
+        Ok((base, len))
+    }
+
+    fn emit_plain_storage_address(&mut self, base: u16, index: u16, width: u8) {
+        use X64TextInstruction as Lir;
+        self.push(Lir::LoadSlot(index));
+        if width != 1 {
+            self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8));
         }
-        if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
-        self.uses_failure_exit = true;
+        self.instructions.extend([Lir::LoadSlotToRcx(base), Lir::Operator(X86_64OperatorCode::I64Add)]);
+    }
+
+    fn emit_plain_disjoint_copy(
+        &mut self, destination: (u16, u16), source: (u16, u16), destination_start: u16, source_start: u16, count: u16, width: u8,
+    ) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        let scratch = self.reserve_temps(5);
+        let remaining = self.temp_slot(scratch, 0)?;
+        let to = self.temp_slot(scratch, 1)?;
+        let from = self.temp_slot(scratch, 2)?;
+        let bytes = self.temp_slot(scratch, 3)?;
+        let end = self.temp_slot(scratch, 4)?;
+        for (len, start) in [(destination.1, destination_start), (source.1, source_start)] {
+            let valid = self.fresh_label();
+            self.instructions.extend([
+                Lir::LoadSlot(len), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                Lir::JumpIfZero(valid), Lir::Jump(self.failure_label), Lir::Label(valid),
+                Lir::LoadSlot(len), Lir::LoadSlotToRcx(start), Lir::Operator(X86_64OperatorCode::I64Subtract), Lir::StoreSlot(remaining),
+            ]);
+            let fits = self.fresh_label();
+            self.instructions.extend([
+                Lir::LoadSlot(remaining), Lir::LoadSlotToRcx(count), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned),
+                Lir::JumpIfZero(fits), Lir::Jump(self.failure_label), Lir::Label(fits),
+            ]);
+        }
+        let done = self.fresh_label();
+        let copy = self.fresh_label();
+        self.instructions.extend([Lir::LoadSlot(count), Lir::JumpIfZero(done)]);
+        // The borrowed lengths bound all the following byte arithmetic within
+        // the two live allocations. Test addresses, since distinct view
+        // objects may still alias the same backing.
+        self.emit_plain_storage_address(destination.0, destination_start, width);
+        self.push(Lir::StoreSlot(to));
+        self.emit_plain_storage_address(source.0, source_start, width);
+        self.push(Lir::StoreSlot(from));
+        self.push(Lir::LoadSlot(count));
+        if width != 1 { self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8)); }
+        self.push(Lir::StoreSlot(bytes));
+        for (start, other) in [(to, from), (from, to)] {
+            self.instructions.extend([
+                Lir::LoadSlot(start), Lir::LoadSlotToRcx(bytes), Lir::Operator(X86_64OperatorCode::I64Add), Lir::StoreSlot(end),
+                Lir::LoadSlot(other), Lir::LoadSlotToRcx(end), Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(copy),
+            ]);
+        }
+        self.instructions.extend([
+            Lir::Jump(self.failure_label), Lir::Label(copy), Lir::LoadSlot(to), Lir::LoadSlotToRcx(from),
+            Lir::LoadSlotToRdx(bytes), Lir::CopyBytes, Lir::Label(done),
+        ]);
         Ok(())
     }
 

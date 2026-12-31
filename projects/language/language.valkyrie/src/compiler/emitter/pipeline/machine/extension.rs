@@ -635,6 +635,15 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     }
                     assert_eq!(words.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 8, signed: true })).count(), 3);
                     assert_eq!(words.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 8 })).count(), 1);
+                    let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("copy_word_ranges"))).unwrap();
+                    let copy = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
+                    assert_eq!(copy.instructions.iter().filter(|op| **op == Lir::CopyBytes).count(), 1);
+                    let calls = |symbol| copy.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+                    assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), 2);
+                    for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_safepoint"] {
+                        assert_eq!(calls(symbol), 0);
+                    }
                 }
             }
             build_extension_input(&ctx, &target, true, Some(instances[0]))
@@ -718,6 +727,8 @@ private micro allocate_words(count: u64) -> OwnedWords
 private micro load_word(view: OwnedWords, index: u64) -> i64
 [runtime("fixed-plain-storage/v0", "store")]
 private micro store_word(mut view: OwnedWords, index: u64, value: i64) -> unit
+[runtime("fixed-plain-storage/v0", "copy_disjoint")]
+private micro copy_words(mut destination: OwnedWords, offset: u64, source: OwnedWords, start: u64, count: u64) -> unit
 private micro copy_owned_bytes(start: u64, input: Window, end: u64) -> OwnedBytes {
     let count: u64 = window_length(input)
     if less_word(count as i64, end as i64) { return copy_window(input, end, start) }
@@ -780,6 +791,28 @@ private micro inspect_words(mut view: OwnedWords, value: i64, count: i64, stress
     let view: OwnedWords = allocate_words(count as u64)
     return inspect_words(view, value, count, stress)
 }
+private micro copy_word_ranges(mut destination: OwnedWords, offset: u64, source: OwnedWords, start: u64, count: u64) {
+    copy_words(destination, offset, source, start, count)
+}
+private micro read_word(view: OwnedWords, index: u64) -> i64 { return load_word(view, index) }
+private micro copy_range(offset: i64, start: i64, count: i64, same: bool, index: i64) -> i64 {
+    let mut source: OwnedWords = allocate_words(6_u64)
+    let seed: i64 = 6000000000_i64
+    let initialized: i64 = inspect_words(source, seed, 6_i64, false)
+    if same {
+        copy_word_ranges(source, offset as u64, source, start as u64, count as u64)
+        return read_word(source, index as u64)
+    }
+    let mut destination: OwnedWords = allocate_words(6_u64)
+    copy_word_ranges(destination, offset as u64, source, start as u64, count as u64)
+    return read_word(destination, index as u64)
+}
+[export] micro copy_separate(offset: i64, start: i64, count: i64, index: i64) -> i64 {
+    return copy_range(offset, start, count, false, index)
+}
+[export] micro copy_same(offset: i64, start: i64, count: i64, index: i64) -> i64 {
+    return copy_range(offset, start, count, true, index)
+}
 private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) }
 "#;
         let mut bulk_source = String::from(bulk_source);
@@ -793,6 +826,8 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
         for (rejected, reason) in [
             (bulk_source.replace("store_byte(mut view:", "store_byte(view:"), "invalid fixed storage operation signature"),
             (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
+            (bulk_source.replace("copy_word_ranges(mut destination:", "copy_word_ranges(destination:"), "fixed storage write requires a mutable entry view"),
+            (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
             assert!(error.contains(reason), "{error}");
@@ -838,6 +873,20 @@ assert.throws(() => addon.words(17n, -1n, false), /native runtime .* failed/);
 for (const value of [-6000000000n, 3000000000n]) {
     assert.equal(addon.words(value, 1000n, false), 1000n * value + 499500n);
     assert.equal(addon.words(value, 3n, true), 3n * value + 3n);
+}
+for (const same of [false, true]) {
+    const copy = same ? addon.copySame : addon.copySeparate;
+    for (let i = 0n; i < 6n; i++) {
+        const expected = i >= 3n && i < 5n ? 6000000000n + (i - 3n) : same ? 6000000000n + i : 0n;
+        assert.equal(copy(3n, 0n, 2n, i), expected);
+    }
+    assert.equal(copy(6n, 6n, 0n, 4n), same ? 6000000004n : 0n);
+    for (const [dest, source, count] of [[5n, 0n, 2n], [0n, 6n, 1n], [-1n, 0n, 0n], [0n, 0n, -1n]]) {
+        assert.throws(() => copy(dest, source, count, 0n), /native runtime .* failed/);
+    }
+}
+for (const [dest, source] of [[1n, 0n], [1n, 1n], [0n, 1n]]) {
+    assert.throws(() => addon.copySame(dest, source, 2n, 0n), /native runtime .* failed/);
 }
 for (let turn = 0; turn < 256; turn++) {
     assert.throws(() => addon.accept('', 0n, false), /native runtime .* failed/);

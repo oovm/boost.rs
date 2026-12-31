@@ -15,6 +15,19 @@ pub(super) enum Access {
     Length,
     Load,
     Store,
+    CopyDisjoint,
+}
+
+impl Access {
+    /// Both the holder index and the access grant for each bounded borrow.
+    pub(super) fn borrows(self) -> &'static [(usize, bool)] {
+        match self {
+            Self::AllocateZeroed(_) => &[],
+            Self::Length | Self::Load => &[(0, false)],
+            Self::Store => &[(0, true)],
+            Self::CopyDisjoint => &[(0, true), (2, false)],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +101,9 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
             ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
             ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element
                 && modes.as_slice() == [true, false, false] => Access::Store,
+            ([_, role], [_, source, _, _], SemanticType::Unit) if role == "copy_disjoint" && source == receiver
+                && [1, 3, 4].into_iter().all(|index| import.parameter_types.get(index) == Some(&size))
+                && modes.as_slice() == [true, false, false, false, false] => Access::CopyDisjoint,
             _ => return Err(invalid()),
         };
         operations.insert(instance, Operation { access, width, signed });
@@ -112,24 +128,28 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                         let input_type = |value: &MirValueId| function.value_types.get(value);
                         let access = operations[instance].access;
                         let result_ok = match (access, instruction.results.as_slice()) {
-                            (Access::Store, []) => true,
+                            (Access::Store | Access::CopyDisjoint, []) => true,
                             (Access::AllocateZeroed(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
                             _ => false,
                         };
                         if arguments.len() != signature.parameter_types.len()
-                            || (!matches!(access, Access::AllocateZeroed(_)) && (has_entry_back_edge
-                                || !entry.parameters.contains(&(arguments[0], signature.parameter_types[0]))
-                                || !function.parameters.contains(&(arguments[0], signature.parameter_types[0]))))
                             || arguments.iter().zip(&signature.parameter_types).any(|(arg, ty)| input_type(arg) != Some(ty))
                             || !result_ok
                         {
                             return Err(format!("fixed storage access requires the exact entry view and bound signature: operation={instance:?}, function={}",
                                 ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
                         }
-                        if matches!(access, Access::Store) {
-                            let receiver = (arguments[0], signature.parameter_types[0]);
-                            let modes = &ctx.linked().item_instances[&function.instance].mutable_parameters;
-                            if !function.parameters.iter().zip(modes).any(|(parameter, &writable)| *parameter == receiver && writable) {
+                        for &(index, writable) in access.borrows() {
+                            let receiver = (arguments[index], signature.parameter_types[index]);
+                            let Some(parameter_index) = function.parameters.iter().position(|parameter| *parameter == receiver) else {
+                                return Err(format!("fixed storage access requires the exact entry view and bound signature: operation={instance:?}, function={}",
+                                    ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
+                            };
+                            if has_entry_back_edge || !entry.parameters.contains(&receiver) {
+                                return Err(format!("fixed storage access requires the exact entry view and bound signature: operation={instance:?}, function={}",
+                                    ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
+                            }
+                            if writable && ctx.linked().item_instances[&function.instance].mutable_parameters.get(parameter_index) != Some(&true) {
                                 return Err(format!("fixed storage write requires a mutable entry view: function={}",
                                     ctx.view(&function.instance).map_or("<unknown>", |view| view.symbol.as_str())));
                             }
