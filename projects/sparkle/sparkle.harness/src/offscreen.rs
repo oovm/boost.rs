@@ -249,12 +249,36 @@ pub trait OffscreenRenderer {
 }
 
 #[cfg(feature = "dx12")]
+struct CachedResident {
+    resident: hardware_backend_dx12::ResidentScene,
+    view_id: String,
+    width: u32,
+    height: u32,
+    clear: [f32; 4],
+    layout: Vec<OffscreenLayoutKey>,
+    materials: Vec<hardware_backend_dx12::SceneMaterial>,
+}
+
+#[cfg(feature = "dx12")]
+#[derive(Clone, PartialEq)]
+struct OffscreenLayoutKey {
+    positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    z: f32,
+}
+
+#[cfg(feature = "dx12")]
 /// Boost DX12 无窗口离屏后端。
 pub struct Dx12OffscreenRenderer {
     backend: hardware_backend_dx12::Dx12Backend,
     device: String,
     submits: u64,
     readbacks: u64,
+    resident: Option<CachedResident>,
+    scene_builds: u64,
+    resident_reuses: u64,
+    material_updates: u64,
 }
 
 #[cfg(feature = "dx12")]
@@ -265,10 +289,24 @@ impl Dx12OffscreenRenderer {
             Ok(backend) => {
                 let device = backend.adapter_info().name.clone();
                 let device = if device.is_empty() { "dx12-adapter".to_string() } else { device };
-                Ok(Self { backend, device, submits: 0, readbacks: 0 })
+                Ok(Self {
+                    backend,
+                    device,
+                    submits: 0,
+                    readbacks: 0,
+                    resident: None,
+                    scene_builds: 0,
+                    resident_reuses: 0,
+                    material_updates: 0,
+                })
             }
             Err(error) => Err(OffscreenError::NoAdapter(error.to_string())),
         }
+    }
+
+    /// 跨帧驻留统计：`(场景构建次数, 驻留复用次数, 局部材质更新次数)`。
+    pub fn resident_stats(&self) -> (u64, u64, u64) {
+        (self.scene_builds, self.resident_reuses, self.material_updates)
     }
 
     /// 打开设备时记录的 DXGI 适配器描述。
@@ -302,6 +340,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         let mut materials = Vec::with_capacity(count);
         let mut instances = Vec::with_capacity(count);
         let mut visible = Vec::with_capacity(count);
+        let mut layout = Vec::with_capacity(count);
         let w = scene.width as f32;
         let h = scene.height as f32;
         for (index, quad) in scene.quads.iter().enumerate() {
@@ -343,6 +382,12 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             });
             // Later draw-list quads sit closer to the camera (D3D LESS depth).
             let z = if count <= 1 { 0.5 } else { 0.9 - 0.8 * (index as f32 / (count - 1) as f32) };
+            layout.push(OffscreenLayoutKey {
+                positions: geometries.last().expect("geometry pushed above").positions.clone(),
+                uvs: geometries.last().expect("geometry pushed above").uvs.clone(),
+                indices: geometries.last().expect("geometry pushed above").indices.clone(),
+                z,
+            });
             let texture = quad.texture.as_ref().map(|texture| hardware_backend_dx12::SceneTexture {
                 width: texture.width,
                 height: texture.height,
@@ -358,19 +403,55 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             });
             visible.push(ViewVisibility { object, lod: 0 });
         }
-        let desc = ResidentSceneDesc { geometries, materials, shadow_size: 64 };
+        let desc = ResidentSceneDesc { geometries, materials: materials.clone(), shadow_size: 64 };
         let view = ResidentViewDesc { id: "offscreen".to_string(), width: scene.width, height: scene.height, view_projection: IDENTITY };
-        let mut resident = self.backend.resident_scene(&desc).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        for instance in &instances {
-            resident.add_instance(instance).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        let can_reuse = self.resident.as_ref().is_some_and(|cached| {
+            cached.width == scene.width
+                && cached.height == scene.height
+                && cached.clear == scene.clear_color
+                && cached.layout == layout
+                && cached.materials.len() == materials.len()
+                && cached.materials.iter().zip(materials.iter()).all(|(old, new)| {
+                    old.id == new.id && old.rgba == new.rgba && old.alpha_cutoff == new.alpha_cutoff && old.blend == new.blend
+                })
+        });
+        if can_reuse {
+            let cached = self.resident.as_mut().expect("checked above");
+            for (index, material) in materials.iter().enumerate() {
+                if cached.materials[index] != *material {
+                    cached
+                        .resident
+                        .update_material(material)
+                        .map_err(|error| OffscreenError::Device(error.to_string()))?;
+                    cached.materials[index] = material.clone();
+                    self.material_updates += 1;
+                }
+            }
+            self.resident_reuses += 1;
+        } else {
+            let mut resident = self.backend.resident_scene(&desc).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            for instance in &instances {
+                resident.add_instance(instance).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            }
+            resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            if scene.clear_color != [0.0, 0.0, 0.0, 0.0] {
+                resident.set_view_clear_color(&view.id, scene.clear_color).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            }
+            resident.set_visibility(&view.id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
+            self.scene_builds += 1;
+            self.resident = Some(CachedResident {
+                resident,
+                view_id: view.id.clone(),
+                width: scene.width,
+                height: scene.height,
+                clear: scene.clear_color,
+                layout,
+                materials,
+            });
         }
-        resident.define_view(&view).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        if scene.clear_color != [0.0, 0.0, 0.0, 0.0] {
-            resident.set_view_clear_color(&view.id, scene.clear_color).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        }
-        resident.set_visibility(&view.id, &visible).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        resident.render(&view.id).map_err(|error| OffscreenError::Device(error.to_string()))?;
-        let (width, height, pixels) = resident.read_color(&view.id).map_err(|error| OffscreenError::Readback(error.to_string()))?;
+        let cached = self.resident.as_mut().expect("resident created or reused above");
+        cached.resident.render(&cached.view_id).map_err(|error| OffscreenError::Device(error.to_string()))?;
+        let (width, height, pixels) = cached.resident.read_color(&cached.view_id).map_err(|error| OffscreenError::Readback(error.to_string()))?;
         if width != scene.width || height != scene.height {
             return Err(OffscreenError::SizeMismatch { expected: scene.width as usize * scene.height as usize * 4, actual: pixels.len() });
         }

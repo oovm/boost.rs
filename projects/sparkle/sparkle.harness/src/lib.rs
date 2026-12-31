@@ -8,6 +8,7 @@
 #![forbid(missing_docs)]
 
 pub mod catalog;
+pub mod batch_capture;
 pub mod cli;
 pub mod debug;
 pub mod driver;
@@ -46,6 +47,9 @@ pub use offscreen::{
 #[cfg(feature = "dx12")]
 pub use offscreen3d::Dx12Offscreen3dRenderer;
 pub use offscreen3d::{Offscreen3dFrame, Offscreen3dScene, OffscreenVertex3d};
+pub use batch_capture::{
+    BatchConvertError, BatchConverter, SharedTextureTable, TextureGeneration, TextureTableError, TextureTableStats,
+};
 pub use protocol::{PROTOCOL_SCHEMA, PROTOCOL_VERSION, WorkerRequest};
 pub use replay::{
     FirstDiff, RecordedInput, ReplayOutcome, SessionRecording, diff_observations, first_divergence, recording_from_report_json,
