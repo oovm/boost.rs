@@ -1,4 +1,4 @@
-//! Checked access to reference slots in a selected Win64 tracing domain.
+//! Checked access to reference and value slots in a selected Win64 tracing domain.
 //!
 //! A reservation owns a mutable visible range. Each retained view owns its
 //! own range, so resizing the reservation never changes what a view traces.
@@ -12,10 +12,11 @@ use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId};
 use super::{super::lane::LaneContext, plain_storage};
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
 
-const ABI: &str = "reference-storage/v0";
+const REFERENCE_ABI: &str = "reference-storage/v0";
+const VALUE_ABI: &str = "value-storage/v0";
 
 #[derive(Clone, Copy)]
-pub(super) enum Operation {
+pub(super) enum Access {
     Reserve(LayoutId),
     View { layout: LayoutId, writable: bool },
     Truncate,
@@ -24,9 +25,7 @@ pub(super) enum Operation {
     Append,
 }
 
-impl Operation {
-    pub(super) fn allocates(self) -> bool { matches!(self, Self::Reserve(_) | Self::View { .. }) }
-
+impl Access {
     fn receiver_access(self) -> Option<bool> {
         match self {
             Self::Reserve(_) => None,
@@ -34,6 +33,21 @@ impl Operation {
             Self::Load => Some(false),
             Self::Truncate | Self::Replace | Self::Append => Some(true),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Operation {
+    pub(super) access: Access,
+    /// None is a word with language reference identity. A value box is
+    /// never itself the element; copy its checked physical layout instead.
+    pub(super) value_layout: Option<LayoutId>,
+}
+
+impl Operation {
+    pub(super) fn allocates(self) -> bool {
+        matches!(self.access, Access::Reserve(_) | Access::View { .. })
+            || (matches!(self.access, Access::Load) && self.value_layout.is_some())
     }
 }
 
@@ -55,40 +69,72 @@ fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId) -> bool {
     )
 }
 
+fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
+    let linked = ctx.linked();
+    let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
+    let layout = ctx.layout_for_type(ty)?;
+    let record = linked.nominal_instances.values().find(|item| item.ty == selected && item.semantics == NominalValueSemantics::Value)?;
+    let shape = ctx.aggregate_layouts().layout(layout)?;
+    // A field stored as a reference may share its target. A field that is
+    // itself a boxed value would need recursive value materialization and
+    // must remain rejected until that copy plan exists.
+    if shape.storage != StorageKind::Value || shape.fields.is_empty() || shape.fields.len() != record.fields.len() {
+        return None;
+    }
+    let mut has_references = false;
+    for index in 0..shape.fields.len() {
+        let field = ctx.field_type_for_layout_slot(layout, u32::try_from(index).ok()?)?;
+        if is_reference_element(ctx, field) {
+            has_references = true;
+        } else {
+            super::operator::scalar_memory_shape(&ctx.lower_type(field).ok()?)?;
+        }
+    }
+    // Reference-free records need the direct-access plan, not this path.
+    has_references.then_some(layout)
+}
+
 pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
     let size = SemanticType::Integer64 { signed: false };
     for (&instance, import) in ctx.imports() {
         let matches_abi = |link: &compiler_types::ExternalImportLink| {
-            link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)
+            link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| matches!(abi.as_str(), REFERENCE_ABI | VALUE_ABI))
         };
         if !import.links.iter().any(matches_abi) { continue; }
         let [link] = import.links.as_slice() else { return Err("a reference storage operation requires exactly one binding".into()) };
         let invalid = || format!("invalid reference storage operation signature: {link}");
-        let [_, role] = link.locator_segments() else { return Err(invalid()) };
+        let [abi, role] = link.locator_segments() else { return Err(invalid()) };
         let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
         let modes = &ctx.linked().item_instances.get(&instance).ok_or_else(invalid)?.mutable_parameters;
         let params = signature.parameter_types.as_slice();
         let holder = if role == "reserve" { signature.return_type } else { *params.first().ok_or_else(invalid)? };
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
-        let element = plain_storage::element(ctx, holder).filter(|ty| is_reference_element(ctx, *ty)).ok_or_else(invalid)?;
+        let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
+        let value_layout = match abi.as_str() {
+            REFERENCE_ABI if is_reference_element(ctx, element) => None,
+            VALUE_ABI => Some(record_value_layout(ctx, element).ok_or_else(|| {
+                format!("invalid value storage element {element:?}: requires a frozen record with at least one reference and only scalar or reference fields")
+            })?),
+            _ => return Err(invalid()),
+        };
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);
         let unit = import.return_type == SemanticType::Unit;
         let operation = match (role.as_str(), params, modes.as_slice()) {
-            ("reserve", [_], [false]) if argument_is_size(0) => Operation::Reserve(layout),
+            ("reserve", [_], [false]) if argument_is_size(0) => Access::Reserve(layout),
             ("view" | "view_mut", [_, _, _], [writable, false, false])
                 if *writable == (role == "view_mut") && argument_is_size(1) && argument_is_size(2)
                     && plain_storage::element(ctx, signature.return_type) == Some(element) =>
             {
-                Operation::View { layout: plain_storage::fresh_holder_layout(ctx, signature.return_type).ok_or_else(invalid)?, writable: *writable }
+                Access::View { layout: plain_storage::fresh_holder_layout(ctx, signature.return_type).ok_or_else(invalid)?, writable: *writable }
             }
-            ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Operation::Truncate,
-            ("load", [_, _], [false, false]) if argument_is_size(1) && signature.return_type == element => Operation::Load,
+            ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Access::Truncate,
+            ("load", [_, _], [false, false]) if argument_is_size(1) && signature.return_type == element => Access::Load,
             ("replace" | "append", [_, _, value], [true, false, false]) if unit && argument_is_size(1) && *value == element =>
-                if role == "append" { Operation::Append } else { Operation::Replace },
+                if role == "append" { Access::Append } else { Access::Replace },
             _ => return Err(invalid()),
         };
-        operations.insert(instance, operation);
+        operations.insert(instance, Operation { access: operation, value_layout });
     }
 
     if operations.is_empty() { return Ok(operations); }
@@ -108,10 +154,10 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                 ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } if operations.contains_key(instance) => {
                     let operation = operations[instance];
                     let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
-                    let result_ok = match (operation, instruction.results.as_slice()) {
-                        (Operation::Reserve(_) | Operation::View { .. } | Operation::Load, [value]) =>
+                    let result_ok = match (operation.access, instruction.results.as_slice()) {
+                        (Access::Reserve(_) | Access::View { .. } | Access::Load, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
-                        (Operation::Truncate | Operation::Replace | Operation::Append, []) => true,
+                        (Access::Truncate | Access::Replace | Access::Append, []) => true,
                         _ => false,
                     };
                     let invalid = || format!("reference storage access requires the exact entry holder and permission: operation={instance:?}, function={:?}", function.instance);
@@ -120,7 +166,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                     {
                         return Err(invalid());
                     }
-                    if let Some(writable) = operation.receiver_access() {
+                    if let Some(writable) = operation.access.receiver_access() {
                         let receiver = (arguments[0], signature.parameter_types[0]);
                         let index = function.parameters.iter().position(|parameter| *parameter == receiver).ok_or_else(invalid)?;
                         let mut_entry = ctx.linked().item_instances.get(&function.instance)

@@ -1642,16 +1642,17 @@ impl FunctionLowerer<'_> {
     fn emit_typed_storage_operation(
         &mut self, instruction: &ValkyrieMirInstruction, operation: super::typed_storage::Operation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::typed_storage::Operation;
+        use super::typed_storage::Access;
         use X64TextInstruction as Lir;
         use compiler_emitter::emitter_backend_machine::{Win64TraceRegion, allocate_traced_object_win64, allocate_typed_storage_win64};
 
         let runtime = self.managed.as_ref().ok_or("reference storage requires a selected tracing domain")?.runtime;
         let heap = self.heap_slot();
+        let access = operation.access;
         let locals = arguments.iter().map(|&arg| self.value_local(arg)).collect::<Result<Vec<_>, _>>()?;
         let scratch = self.reserve_temps(7);
         self.uses_failure_exit = true;
-        if let Operation::Reserve(layout) | Operation::View { layout, .. } = operation {
+        if let Access::Reserve(layout) | Access::View { layout, .. } = access {
             let output = self.require_output_local(instruction)?;
             let layout = self.layouts.layout(layout).ok_or("reference storage lacks a physical holder layout")?;
             let ready = self.fresh_label();
@@ -1660,15 +1661,22 @@ impl FunctionLowerer<'_> {
             // holder (if any) needs to be published at the preceding safepoint.
             self.instructions.extend(allocate_traced_object_win64(runtime, heap, size, align, &[], scratch, ready, self.failure_label)?);
             self.push(Lir::StoreSlot(output));
-            if matches!(operation, Operation::Reserve(_)) {
+            if matches!(access, Access::Reserve(_)) {
                 let ready = self.fresh_label();
-                let slot = Win64TraceRegion { bytes: 8, references: &[0], conditional: &[] };
-                let (attach, end) = allocate_typed_storage_win64(runtime, heap, output, 8, slot, locals[0], scratch, ready, self.failure_label)?;
+                let (bytes, alignment, references) = if let Some(layout) = operation.value_layout {
+                    let (bytes, fields) = self.aggregate_fields(layout, "value storage reserve")?;
+                    let alignment = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
+                    (bytes, alignment, self.traced_fields(layout, &fields)?)
+                } else {
+                    (8, 8, vec![0])
+                };
+                let slot = Win64TraceRegion { bytes, references: &references, conditional: &[] };
+                let (attach, end) = allocate_typed_storage_win64(runtime, heap, output, alignment, slot, locals[0], scratch, ready, self.failure_label)?;
                 self.reserve_temps(usize::from(end - scratch));
                 self.instructions.extend(attach);
                 return Ok(());
             }
-            let Operation::View { writable, .. } = operation else { unreachable!() };
+            let Access::View { writable, .. } = access else { unreachable!() };
             let flag = self.temp_slot(scratch, 0)?;
             self.instructions.extend([Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(flag)]);
             let symbol = "nyar_gc_v0_storage_view";
@@ -1676,25 +1684,44 @@ impl FunctionLowerer<'_> {
             return self.finish_storage_call(runtime, symbol);
         }
 
-        if matches!(operation, Operation::Truncate) {
+        if matches!(access, Access::Truncate) {
             let symbol = "nyar_gc_v0_storage_truncate";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1]])?;
             return self.finish_storage_call(runtime, symbol);
         }
 
-        let output = matches!(operation, Operation::Load).then(|| self.require_output_local(instruction)).transpose()?;
+        let output = matches!(access, Access::Load).then(|| self.require_output_local(instruction)).transpose()?;
         let value = output.unwrap_or_else(|| locals[2]);
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
         let append = self.temp_slot(scratch, 2)?;
-        self.instructions.extend([Lir::LoadSlotAddress(value), Lir::StoreSlot(address), Lir::LoadI64(8), Lir::StoreSlot(width)]);
+        let bytes = if let Some(layout) = operation.value_layout {
+            let (bytes, fields) = self.aggregate_fields(layout, "value storage access")?;
+            if let Some(output) = output {
+                let references = self.traced_fields(layout, &fields)?;
+                let align = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
+                let allocation = self.reserve_temps(references.len() + 7);
+                let ready = self.fresh_label();
+                // The safepoint precedes the load. Neither allocation nor the
+                // runtime copy can collect before the initialized box exists.
+                self.instructions.extend(allocate_traced_object_win64(runtime, heap, bytes, align,
+                    &references, allocation, ready, self.failure_label)?);
+                self.push(Lir::StoreSlot(output));
+            }
+            self.push(Lir::LoadSlot(value));
+            bytes
+        } else {
+            self.push(Lir::LoadSlotAddress(value));
+            8
+        };
+        self.instructions.extend([Lir::StoreSlot(address), Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(width)]);
         if output.is_some() {
             let symbol = "nyar_gc_v0_storage_read";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
             self.finish_storage_call(runtime, symbol)
         } else {
             let symbol = "nyar_gc_v0_storage_write";
-            self.instructions.extend([Lir::LoadI64(i64::from(matches!(operation, Operation::Append))), Lir::StoreSlot(append)]);
+            self.instructions.extend([Lir::LoadI64(i64::from(matches!(access, Access::Append))), Lir::StoreSlot(append)]);
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width, append])?;
             self.finish_storage_call(runtime, symbol)
         }

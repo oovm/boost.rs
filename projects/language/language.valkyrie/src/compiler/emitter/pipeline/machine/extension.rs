@@ -827,6 +827,83 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
 class Reservation<T> {}
 class RetainedView<T> {}
 class CapturedValue { value: i64 }
+[runtime("reference-storage/v0", "reserve")]
+private micro reserve_text(capacity: u64) -> Reservation<utf8>
+[runtime("reference-storage/v0", "append")]
+private micro append_text(mut reservation: Reservation<utf8>, index: u64, value: utf8) -> unit
+[runtime("reference-storage/v0", "view")]
+private micro view_text(reservation: Reservation<utf8>, start: u64, end: u64) -> RetainedView<utf8>
+[runtime("reference-storage/v0", "load")]
+private micro load_text(view: RetainedView<utf8>, index: u64) -> utf8
+private micro add_text(mut reservation: Reservation<utf8>, text: utf8) { append_text(reservation, 0_u64, text) }
+private micro keep_text(reservation: Reservation<utf8>) -> RetainedView<utf8> { return view_text(reservation, 0_u64, 1_u64) }
+private micro get_text(view: RetainedView<utf8>) -> utf8 { return load_text(view, 0_u64) }
+private micro hold_text(text: utf8) -> RetainedView<utf8> {
+    let mut reservation: Reservation<utf8> = reserve_text(1_u64)
+    add_text(reservation, text)
+    return keep_text(reservation)
+}
+private micro literal_text_view() -> RetainedView<utf8> {
+    let text: utf8 = "!中"
+    return hold_text(text)
+}
+[export] micro retained_text(index: i64) -> i64 {
+    let view: RetainedView<utf8> = literal_text_view()
+    churn_15(41_i64)
+    let kept: utf8 = get_text(view)
+    return inspect(kept.storage, index as u64, false)
+}
+structure StoredEntry { cell: CapturedValue, marker: i64 }
+[runtime("value-storage/v0", "reserve")]
+private micro reserve_entries(capacity: u64) -> Reservation<StoredEntry>
+[runtime("value-storage/v0", "append")]
+private micro append_entry(mut reservation: Reservation<StoredEntry>, index: u64, entry: StoredEntry) -> unit
+[runtime("value-storage/v0", "replace")]
+private micro replace_entry(mut view: RetainedView<StoredEntry>, index: u64, entry: StoredEntry) -> unit
+[runtime("value-storage/v0", "view_mut")]
+private micro view_entries(mut reservation: Reservation<StoredEntry>, start: u64, end: u64) -> RetainedView<StoredEntry>
+[runtime("value-storage/v0", "truncate")]
+private micro truncate_entries(mut reservation: Reservation<StoredEntry>, count: u64) -> unit
+[runtime("value-storage/v0", "load")]
+private micro load_entry(view: RetainedView<StoredEntry>, index: u64) -> StoredEntry
+private micro add_entry(mut reservation: Reservation<StoredEntry>, index: u64, entry: StoredEntry) { append_entry(reservation, index, entry) }
+private micro set_entry(mut view: RetainedView<StoredEntry>, entry: StoredEntry) { replace_entry(view, 0_u64, entry) }
+private micro keep_entries(mut reservation: Reservation<StoredEntry>) -> RetainedView<StoredEntry> { return view_entries(reservation, 1_u64, 2_u64) }
+private micro truncate_all_entries(mut reservation: Reservation<StoredEntry>) { truncate_entries(reservation, 0_u64) }
+private micro get_entry(view: RetainedView<StoredEntry>) -> StoredEntry { return load_entry(view, 0_u64) }
+private micro hold_entry(seed: i64) -> RetainedView<StoredEntry> {
+    let cell: CapturedValue = CapturedValue { value: seed }
+    let mut item: StoredEntry = StoredEntry { cell: cell, marker: 17_i64 }
+    let mut reservation: Reservation<StoredEntry> = reserve_entries(2_u64)
+    add_entry(reservation, 0_u64, item)
+    add_entry(reservation, 1_u64, item)
+    item.marker = 91_i64
+    let view: RetainedView<StoredEntry> = keep_entries(reservation)
+    truncate_all_entries(reservation)
+    return view
+}
+private micro change_cell(mut cell: CapturedValue, seed: i64) { cell.value = seed }
+[export] micro retained_entry(seed: i64, stress: bool) -> i64 {
+    let mut view: RetainedView<StoredEntry> = hold_entry(seed)
+    if stress { churn_15(41_i64) }
+    let mut original: StoredEntry = get_entry(view)
+    if equal_word(original.marker, 17_i64) {
+        original.marker = 19_i64
+        let mut cell: CapturedValue = original.cell
+        change_cell(cell, add_word(seed, 1_i64))
+        let read: StoredEntry = get_entry(view)
+        if equal_word(read.marker, 17_i64) {
+            if equal_word(read.cell.value, add_word(seed, 1_i64)) {
+                set_entry(view, original)
+                original.marker = 93_i64
+                if stress { churn_15(39_i64) }
+                let stored: StoredEntry = get_entry(view)
+                return add_word(stored.marker, stored.cell.value)
+            }
+        }
+    }
+    return 0_i64
+}
 type Callback = micro() -> i64;
 [runtime("reference-storage/v0", "reserve")]
 private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
@@ -935,6 +1012,7 @@ private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(vie
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
             (bulk_source.replace("load_callback(view, 0_u64)", "load_callback(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
             (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid reference storage operation signature"),
+            (bulk_source.replace(r#"[runtime("value-storage/v0", "append")]"#, r#"[runtime("reference-storage/v0", "append")]"#), "invalid reference storage operation signature"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
             assert!(error.contains(reason), "{error}");
@@ -966,7 +1044,15 @@ private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(vie
         let output = std::process::Command::new("node.exe").args(["-e", r#"
 const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
+for (const stress of [false, true]) {
+    for (const seed of [133n, -5000000000n]) {
+        assert.equal(addon.retainedEntry(seed, stress), seed + 20n);
+    }
+}
 assert.equal(addon.justConstructed('\0中'), 123n);
+for (const [index, byte] of Buffer.from('中').entries()) {
+    assert.equal(addon.retainedText(BigInt(index)), BigInt(byte));
+}
 assert.equal(addon.copiedLength('\0中'), 3n);
 for (let turn = 0; turn < 256; turn++) {
     assert.throws(() => addon.checkedByte('!中', -1n), /native runtime .* failed/);
