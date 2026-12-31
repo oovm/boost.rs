@@ -139,6 +139,17 @@ pub(crate) fn x64_int_shape(ty: &SemanticType) -> Option<X64IntShape> {
     })
 }
 
+/// Byte width and extension for a complete, reference-free scalar slot.
+/// Unlike a machine word carrier, this never describes an address or a box.
+pub(super) fn scalar_memory_shape(ty: &SemanticType) -> Option<(u8, bool)> {
+    match ty {
+        SemanticType::Boolean => Some((1, false)),
+        SemanticType::Float32 => Some((4, false)),
+        SemanticType::Float64 => Some((8, false)),
+        _ => x64_int_shape(ty).map(|shape| (shape.bits / 8, shape.signed)),
+    }
+}
+
 /// 浮点转整数的排他区间 `[lower, upper)`：两端都是 2 的幂，`f32`/`f64` 下精确可表示。
 ///
 /// 有符号目标为 `[-2^(bits-1), 2^(bits-1))`，无符号目标为 `[0, 2^bits)`。

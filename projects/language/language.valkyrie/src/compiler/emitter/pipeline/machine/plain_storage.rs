@@ -89,16 +89,11 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let allocate = matches!(link.locator_segments(), [_, role] if role == "allocate_zeroed");
         let view = if allocate { signature.return_type } else { *receiver };
         let element = element(ctx, view).ok_or_else(|| format!("{}, {view:?} has no closed storage element", invalid()))?;
-        let (width, signed) = match ctx.lower_type(element)? {
-            SemanticType::Integer8 { signed } => (1, signed),
-            SemanticType::Integer16 { signed } => (2, signed),
-            SemanticType::Integer32 { signed } => (4, signed),
-            SemanticType::Integer64 { signed } => (8, signed),
-            carrier => {
-                let entry = unclassified.entry(element).or_insert_with(|| (carrier, 0usize));
-                entry.1 += 1;
-                continue;
-            }
+        let carrier = ctx.lower_type(element)?;
+        let Some((width, signed)) = super::operator::scalar_memory_shape(&carrier) else {
+            let entry = unclassified.entry(element).or_insert_with(|| (carrier, 0usize));
+            entry.1 += 1;
+            continue;
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
             ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size =>

@@ -4402,19 +4402,11 @@ fn pointer_memory_shape(
         }
         return Ok((8, false));
     }
-    Ok(match ty {
-        SemanticType::Boolean => (1, false),
-        SemanticType::Integer8 { signed } => (1, *signed),
-        SemanticType::Integer16 { signed } => (2, *signed),
-        SemanticType::Integer32 { signed } => (4, *signed),
-        SemanticType::Integer64 { signed } => (8, *signed),
-        SemanticType::Character => (4, false),
-        SemanticType::Float32 => (4, false),
-        SemanticType::Float64 => (8, false),
-        SemanticType::RawPointer { .. } => (8, false),
-        other => {
-            return Err(format!("被指类型 `{other}` 没有标量原生槽访存宽度；聚合/文本/可空载荷需要显式布局合同"));
-        }
+    if matches!(ty, SemanticType::RawPointer { .. }) {
+        return Ok((8, false));
+    }
+    super::operator::scalar_memory_shape(ty).ok_or_else(|| {
+        format!("被指类型 `{ty}` 没有标量原生槽访存宽度；聚合/文本/可空载荷需要显式布局合同")
     })
 }
 

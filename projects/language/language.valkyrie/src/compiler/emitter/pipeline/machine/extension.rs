@@ -503,7 +503,7 @@ mod tests {
         use crate::compiler::semantic::closure::source_group_closure_for_delivery;
         use data_checksum::sha2::Sha256;
 
-        let primitives = ["i64", "u64", "u8"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
+        let primitives = ["i64", "u64", "u8", "f32", "f64"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
         let source = r#"namespace std.text;
 using std.primitive;
 [primitive(std::text::utf8)] class Utf8Text { count: u64, byte: u64 }
@@ -702,6 +702,7 @@ console.log('Managed source byte window: 2048 successful calls, 256 checked fail
         eprint!("{}", String::from_utf8_lossy(&output.stdout));
 
         let bulk_source = r#"namespace std.text;
+[primitive(std::text::char)] structure char {}
 using std.primitive;
 [primitive(std::text::utf8)] class Utf8Text { storage: OwnedBytes }
 type utf8 = Utf8Text;
@@ -884,6 +885,47 @@ private micro old_items(seed: i64, end: u64) -> (RetainedView<Callback>, Retaine
     return read_item(pair.0)
 }
 "#);
+        bulk_source.push_str(r#"
+[runtime("fixed-plain-storage/v0", "allocate_zeroed")]
+private micro allocate_scalar<T>(count: u64) -> FixedBytes<T>
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_scalar<T>(view: FixedBytes<T>, index: u64) -> T
+[runtime("fixed-plain-storage/v0", "store")]
+private micro store_scalar<T>(mut view: FixedBytes<T>, index: u64, value: T) -> unit
+private micro roundtrip_scalar<T>(mut view: FixedBytes<T>, value: T, stress: bool) -> T {
+    store_scalar(view, 1_u64, value)
+    if stress { churn_15(41_i64) }
+    return load_scalar(view, 1_u64)
+}
+private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(view, 0_u64) }
+[export] micro scalar_case(kind: i64, stress: bool) -> i64 {
+    if equal_word(kind, 0_i64) {
+        let flags: FixedBytes<bool> = allocate_scalar::<bool>(2_u64)
+        if first_scalar(flags) { return 101_i64 }
+        if roundtrip_scalar(flags, true, stress) { return 1_i64 }
+        return 102_i64
+    }
+    if equal_word(kind, 1_i64) {
+        let characters: FixedBytes<char> = allocate_scalar::<char>(2_u64)
+        if equal_word(first_scalar(characters) as i64, 0_i64) {
+            return roundtrip_scalar(characters, 127793_i64 as char, stress) as i64
+        }
+        return 103_i64
+    }
+    if equal_word(kind, 2_i64) {
+        let scalars: FixedBytes<f32> = allocate_scalar::<f32>(2_u64)
+        if equal_word(first_scalar(scalars) as i64, 0_i64) {
+            return roundtrip_scalar(scalars, 13_i64 as f32, stress) as i64
+        }
+        return 104_i64
+    }
+    let scalars: FixedBytes<f64> = allocate_scalar::<f64>(2_u64)
+    if equal_word(first_scalar(scalars) as i64, 0_i64) {
+        return roundtrip_scalar(scalars, 4294967297_i64 as f64, stress) as i64
+    }
+    return 105_i64
+}
+"#);
         // One for the call to the allocating copy helper and one for the resulting record.
         let bulk = build(&bulk_source, Some((0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
         for (rejected, reason) in [
@@ -937,6 +979,11 @@ for (const seed of [-11000000007n, 41000000009n]) {
     assert.throws(() => addon.invalidCallbackView(), /native runtime .* failed/);
     assert.throws(() => addon.retainedCallbacks(seed, true), /native runtime .* failed/);
     assert.equal(addon.retainedCallbacks(seed, false), seed + 209n);
+}
+for (const stress of [false, true]) {
+    for (const [kind, expected] of [1n, BigInt('🌱'.codePointAt(0)), 13n, 4294967297n].entries()) {
+        assert.equal(addon.scalarCase(BigInt(kind), stress), expected);
+    }
 }
 assert.throws(() => addon.words(17n, 0n, false), /native runtime .* failed/);
 assert.throws(() => addon.words(17n, -1n, false), /native runtime .* failed/);
