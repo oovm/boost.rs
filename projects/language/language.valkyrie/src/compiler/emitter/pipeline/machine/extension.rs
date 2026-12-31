@@ -576,6 +576,14 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     }
                     assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), 2);
                     assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 1 })).count(), 1);
+                    let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect_words"))).unwrap();
+                    let words = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, false)?;
+                    for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write"] {
+                        assert!(!words.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
+                    }
+                    assert_eq!(words.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 8, signed: true })).count(), 3);
+                    assert_eq!(words.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 8 })).count(), 1);
                 }
             }
             build_extension_input(&ctx, &target, true, Some(instances[0]))
@@ -632,7 +640,10 @@ type utf8 = Utf8Text;
 class Window {}
 class FixedBytes<T> {}
 type OwnedBytes = FixedBytes<u8>;
+type OwnedWords = FixedBytes<i64>;
 [x86_64_operator("long.compare_equal")] private micro equal_word(left: i64, right: i64) -> bool
+[x86_64_operator("long.compare_less_than")] private micro less_word(left: i64, right: i64) -> bool
+[x86_64_operator("long.add")] private micro add_word(left: i64, right: i64) -> i64
 [runtime("readonly-byte-window/v0", "copy_to_fresh_storage")]
 private micro copy_window(input: Window, start: u64, end: u64) -> OwnedBytes
 [runtime("fixed-plain-storage/v0", "length")]
@@ -641,6 +652,12 @@ private micro view_length(view: OwnedBytes) -> u64
 private micro load_byte(view: OwnedBytes, index: u64) -> u8
 [runtime("fixed-plain-storage/v0", "store")]
 private micro store_byte(view: OwnedBytes, index: u64, value: u8) -> unit
+[runtime("fixed-plain-storage/v0", "allocate_zeroed")]
+private micro allocate_words(count: u64) -> OwnedWords
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_word(view: OwnedWords, index: u64) -> i64
+[runtime("fixed-plain-storage/v0", "store")]
+private micro store_word(view: OwnedWords, index: u64, value: i64) -> unit
 private micro convert(input: Window) -> Utf8Text {
     let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)
     return Utf8Text { storage: storage }
@@ -658,6 +675,24 @@ private micro inspect(view: OwnedBytes, index: u64, stress: bool) -> i64 {
 private micro fixed_length(view: OwnedBytes) -> i64 { return view_length(view) as i64 }
 [export] micro copied_length(input: Utf8Text) -> i64 { return fixed_length(input.storage) }
 [export] micro just_constructed(input: Utf8Text) -> i64 { return 123_i64 }
+private micro inspect_words(view: OwnedWords, value: i64, count: i64, stress: bool) -> i64 {
+    let before: i64 = load_word(view, 0_u64)
+    let mut index: i64 = 0_i64
+    let mut checksum: i64 = 0_i64
+    while less_word(index, count) {
+        let offset: u64 = index as u64
+        let old: i64 = load_word(view, offset)
+        store_word(view, offset, add_word(value, index))
+        if stress { churn_15(41_i64) }
+        checksum = add_word(checksum, add_word(old, load_word(view, offset)))
+        index = add_word(index, 1_i64)
+    }
+    return add_word(checksum, before)
+}
+[export] micro words(value: i64, count: i64, stress: bool) -> i64 {
+    let view: OwnedWords = allocate_words(count as u64)
+    return inspect_words(view, value, count, stress)
+}
 private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) }
 "#;
         let mut bulk_source = String::from(bulk_source);
@@ -685,6 +720,12 @@ const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
 assert.equal(addon.justConstructed('\0中'), 123n);
 assert.equal(addon.copiedLength('\0中'), 3n);
+assert.throws(() => addon.words(17n, 0n, false), /native runtime .* failed/);
+assert.throws(() => addon.words(17n, -1n, false), /native runtime .* failed/);
+for (const value of [-6000000000n, 3000000000n]) {
+    assert.equal(addon.words(value, 1000n, false), 1000n * value + 499500n);
+    assert.equal(addon.words(value, 3n, true), 3n * value + 3n);
+}
 for (let turn = 0; turn < 256; turn++) {
     assert.throws(() => addon.accept('', 0n, false), /native runtime .* failed/);
     assert.throws(() => addon.accept('abc', 0n, false), /native runtime .* failed/);

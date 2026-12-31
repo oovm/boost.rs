@@ -60,9 +60,7 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
                     && signature.return_type != window_type
                     && super::plain_storage::element(ctx, signature.return_type).is_some_and(|element|
                         ctx.lower_type(element).ok() == Some(SemanticType::Integer8 { signed: false }))
-                    && is_empty_reference_slot(ctx, ctx.linked().closed_host_representations
-                        .get(&signature.return_type).copied().unwrap_or(signature.return_type))
-                    && ctx.layout_for_type(signature.return_type) == Some(*layout) => WindowOperation::CopyToFreshStorage(*layout),
+                    && super::plain_storage::fresh_holder_layout(ctx, signature.return_type) == Some(*layout) => WindowOperation::CopyToFreshStorage(*layout),
             _ => return Err(format!("invalid rooted byte window operation signature: {link}")),
         };
         operations.insert(instance, operation);

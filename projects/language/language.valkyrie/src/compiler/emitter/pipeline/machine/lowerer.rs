@@ -337,6 +337,7 @@ impl<'a> ManagedFrame<'a> {
         ctx: &LaneContext<'_>, function: &ValkyrieMirFunction, view: &FunctionView, slots: &SlotPlan,
         runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
         window_operations: &super::byte_window::VerifiedWindowOperations,
+        plain_operations: &super::plain_storage::VerifiedOperations,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
         let references = view.value_types.iter().map(|(&value, ty)| {
@@ -379,6 +380,7 @@ impl<'a> ManagedFrame<'a> {
                 let can_collect = match &instruction.operation {
                     Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => {
                         ctx.function(instance).is_some() || window_operations.get(instance).is_some_and(|operation| operation.allocates())
+                            || plain_operations.get(instance).is_some_and(|op| matches!(op.access, super::plain_storage::Access::AllocateZeroed(_)))
                     }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
                     | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
@@ -1443,6 +1445,7 @@ impl FunctionLowerer<'_> {
             for instruction in &block.instructions {
                 if let ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } = &instruction.operation
                     && let Some(operation) = self.plain_operations.get(instance)
+                    && !matches!(operation.access, Access::AllocateZeroed(_))
                 {
                     views.insert((arguments[0], matches!(operation.access, Access::Store)));
                 }
@@ -1462,10 +1465,30 @@ impl FunctionLowerer<'_> {
     ) -> Result<(), String> {
         use super::plain_storage::Access;
         use X64TextInstruction as Lir;
+        let runtime = self.managed.as_ref().ok_or("fixed storage view requires the selected tracing heap")?.runtime;
+        if let Access::AllocateZeroed(layout) = operation.access {
+            let output = self.require_output_local(instruction)?;
+            let count = self.value_local(arguments[0])?;
+            let layout = self.layouts.layout(layout).ok_or("fixed storage lacks a physical holder layout")?;
+            let (size, align) = (layout.size, layout.align);
+            let scratch = self.reserve_temps(7);
+            let allocated = self.fresh_label();
+            // There is a safepoint before the two allocations; neither can
+            // collect. A failed attach never publishes the fresh holder.
+            self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
+                runtime, self.heap_slot(), size, align, &[], scratch, allocated, self.failure_label,
+            )?);
+            self.instructions.extend([Lir::StoreSlot(output), Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch)]);
+            let symbol = "nyar_gc_v0_storage_allocate_plain_zeroed";
+            self.emit_integer_call_slots(symbol, &[self.heap_slot(), output, scratch, scratch, count])?;
+            let ready = self.fresh_label();
+            self.instructions.extend([runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(ready), Lir::Jump(self.failure_label), Lir::Label(ready)]);
+            self.uses_failure_exit = true;
+            return Ok(());
+        }
         let holder = arguments[0];
         let writable = matches!(operation.access, Access::Store);
         let &(base, len, acquired) = self.plain_borrows.get(&(holder, writable)).ok_or("missing fixed storage borrow slots")?;
-        let runtime = self.managed.as_ref().ok_or("fixed storage view requires the selected tracing heap")?.runtime;
         let holder_slot = self.value_local(holder)?;
         let borrow = self.fresh_label();
         let finish = self.fresh_label();
@@ -1507,7 +1530,7 @@ impl FunctionLowerer<'_> {
                     self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
                     self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
                 }
-                Access::Length => unreachable!(),
+                Access::AllocateZeroed(_) | Access::Length => unreachable!(),
             }
         }
         if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
@@ -4149,7 +4172,7 @@ pub(super) fn lower_function_for_extension(
         entry_failure
     };
     let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
-    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations)).transpose()?;
+    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations)).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
         function,

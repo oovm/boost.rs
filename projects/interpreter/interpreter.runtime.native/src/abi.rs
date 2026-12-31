@@ -463,6 +463,20 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_allocate(
     heap.0.allocate_storage(holder.addr(), alignment, element, capacity).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Attaches fixed writable storage initialized with zero bytes. Does not collect.
+///
+/// # Safety
+/// Supply a fresh unpublished holder in the live exclusive heap, and prove
+/// the exact element layout has no references and accepts all-zero bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_allocate_plain_zeroed(
+    heap: *mut Heap, holder: *const u8, element_bytes: usize, alignment: usize, count: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.allocate_zeroed_plain_storage(holder.addr(), element_bytes, alignment, count)
+        .map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Grants the fresh holder access to part of the source's visible range.
 ///
 /// # Safety

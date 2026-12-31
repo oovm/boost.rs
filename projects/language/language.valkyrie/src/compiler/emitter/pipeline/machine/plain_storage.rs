@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use compiler_types::{ItemInstanceId, StorageKind, TypeId, semantic_ids::MirValueId};
+use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId, semantic_ids::MirValueId};
 
 use super::super::lane::LaneContext;
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
@@ -11,6 +11,7 @@ const ABI: &str = "fixed-plain-storage/v0";
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
+    AllocateZeroed(LayoutId),
     Length,
     Load,
     Store,
@@ -24,6 +25,14 @@ pub(super) struct Operation {
 }
 
 pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
+
+pub(super) fn fresh_holder_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
+    let selected = ctx.linked().closed_host_representations.get(&ty).copied().unwrap_or(ty);
+    let layout = ctx.layout_for_type(ty)?;
+    (ctx.linked().nominal_instances.values().any(|item| item.ty == selected && item.semantics == NominalValueSemantics::Reference && item.fields.is_empty())
+        && ctx.aggregate_layouts().layout(layout).is_some_and(|shape| shape.storage == StorageKind::Reference && shape.fields.is_empty()))
+        .then_some(layout)
+}
 
 /// A view's single closed type argument identifies its element. The runtime
 /// additionally checks the actual fixed view, extent and write grant when it
@@ -61,7 +70,9 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let invalid = || format!("invalid fixed storage operation signature: {link}");
         let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
         let (receiver, rest) = signature.parameter_types.split_first().ok_or_else(invalid)?;
-        let element = element(ctx, *receiver).ok_or_else(invalid)?;
+        let allocate = matches!(link.locator_segments(), [_, role] if role == "allocate_zeroed");
+        let view = if allocate { signature.return_type } else { *receiver };
+        let element = element(ctx, view).ok_or_else(invalid)?;
         let (width, signed) = match ctx.lower_type(element)? {
             SemanticType::Integer8 { signed } => (1, signed),
             SemanticType::Integer16 { signed } => (2, signed),
@@ -70,6 +81,8 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
             _ => return Err(invalid()),
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
+            ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size =>
+                Access::AllocateZeroed(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
             ([_, role], [], ty) if role == "length" && *ty == size => Access::Length,
             ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
             ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element => Access::Store,
@@ -95,14 +108,16 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                     ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(instance), arguments } if operations.contains_key(instance) => {
                         let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
                         let input_type = |value: &MirValueId| function.value_types.get(value);
-                        let result_ok = match (operations[instance].access, instruction.results.as_slice()) {
+                        let access = operations[instance].access;
+                        let result_ok = match (access, instruction.results.as_slice()) {
                             (Access::Store, []) => true,
-                            (Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
+                            (Access::AllocateZeroed(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
                             _ => false,
                         };
-                        if has_entry_back_edge || arguments.len() != signature.parameter_types.len()
-                            || !entry.parameters.contains(&(arguments[0], signature.parameter_types[0]))
-                            || !function.parameters.contains(&(arguments[0], signature.parameter_types[0]))
+                        if arguments.len() != signature.parameter_types.len()
+                            || (!matches!(access, Access::AllocateZeroed(_)) && (has_entry_back_edge
+                                || !entry.parameters.contains(&(arguments[0], signature.parameter_types[0]))
+                                || !function.parameters.contains(&(arguments[0], signature.parameter_types[0]))))
                             || arguments.iter().zip(&signature.parameter_types).any(|(arg, ty)| input_type(arg) != Some(ty))
                             || !result_ok
                         {

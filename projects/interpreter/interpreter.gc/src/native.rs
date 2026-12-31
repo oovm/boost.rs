@@ -474,6 +474,20 @@ impl NativeHeap {
         Ok(())
     }
 
+    /// Attaches a fixed writable region of initialized zero bytes to a fresh
+    /// holder. The caller must prove zero is a valid value of the exact closed
+    /// element type. This operation cannot collect or publish the holder.
+    pub fn allocate_zeroed_plain_storage(
+        &mut self, holder: usize, element_bytes: usize, alignment: usize, count: usize,
+    ) -> Result<(), NativeHeapError> {
+        self.allocate_storage(holder, alignment, TraceRegion::new(element_bytes, [])?, count)?;
+        let slot = self.by_address[&holder];
+        let window = self.windows.get_mut(&slot).expect("new fixed storage edge");
+        window.elements.end = count;
+        window.access = WindowAccess::StorageWrite;
+        Ok(())
+    }
+
     fn allocate_object(
         &mut self,
         alignment: usize,
