@@ -330,6 +330,11 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
 }
 
 pub(super) fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
+    // A value unite is a pointer to a box in this lane. The box traces its
+    // active payload; the enclosing record traces the box by exact type.
+    if ctx.has_closed_unite(ty) {
+        return Ok(true);
+    }
     // Field layout descriptions may retain an unsettled semantic carrier.
     // A closed object reference is already proven by its exact TypeId.
     if !matches!(carrier, SemanticType::Utf8) && ctx.has_object_reference(ty) {
@@ -697,7 +702,8 @@ impl FunctionLowerer<'_> {
         let mut offsets = Vec::new();
         for (slot, (offset, width, ty)) in layout_fields.iter().enumerate() {
             let trace = match self.ctx.field_type_for_layout_slot(layout, slot as u32) {
-                Some(id) => managed_value_reference(self.ctx, id, ty, self.text_constructor.map(|(_, layout)| layout)),
+                Some(id) => managed_value_reference(self.ctx, id, ty, self.text_constructor.map(|(_, layout)| layout))
+                    .map_err(|reason| format!("{reason}: field type={id:?}, layout={layout:?}, slot={slot}")),
                 None if matches!(ty, SemanticType::Utf8 | SemanticType::Array(_)) => {
                     Err(format!("managed {ty} field has no frozen declaration identity"))
                 }

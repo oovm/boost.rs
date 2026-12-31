@@ -207,6 +207,8 @@ pub(crate) struct LaneContext<'a> {
     sum_layout_by_semantic_type: BTreeMap<SemanticType, SumTypeLayout>,
     /// sum 实例的冻结 tag/payload 表示。
     sum_reps: BTreeMap<NominalInstanceId, SumRepresentation>,
+    /// Exact language type identities with a frozen value-unite representation.
+    closed_unite_types: BTreeSet<TypeId>,
 }
 
 impl LaneContext<'_> {
@@ -248,6 +250,11 @@ impl LaneContext<'_> {
     /// 语义类型 → sum 布局。
     pub(crate) fn sum_layout_by_semantic_type(&self) -> &BTreeMap<SemanticType, SumTypeLayout> {
         &self.sum_layout_by_semantic_type
+    }
+
+    /// Do not use a printed type or an alternative representation to prove a value-unite box.
+    pub(crate) fn has_closed_unite(&self, ty: TypeId) -> bool {
+        self.closed_unite_types.contains(&ty) && !self.linked().closed_host_representations.contains_key(&ty)
     }
 
     /// sum 实例冻结表示。
@@ -591,11 +598,15 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // unite 没有物理布局身份，只能按已冻结的名义实例类型回查；因此用
     // `nominal_instances` 的声明 TypeId 逐一 `lower_type`，不按名字拼写匹配。
     let mut sum_layout_by_semantic_type = BTreeMap::new();
+    let mut closed_unite_types = BTreeSet::new();
     for sum in &canonical.linked.sum_types {
         if !sum.is_unite {
             continue;
         }
         if let Some(record) = canonical.linked.nominal_instances.get(&sum.nominal) {
+            if record.semantics == NominalValueSemantics::Value && !type_contains_generic_deep(canonical, record.ty) {
+                closed_unite_types.insert(record.ty);
+            }
             if let Ok(ty) = lower_type(canonical, record.ty) {
                 sum_layout_by_semantic_type.insert(ty, sum.clone());
             }
@@ -678,6 +689,7 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
         }),
         sum_layout_by_semantic_type,
         sum_reps,
+        closed_unite_types,
     })
 }
 
