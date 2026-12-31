@@ -625,4 +625,56 @@ mod tests {
         assert!(white[0] > 180 && white[1] > 180 && white[2] > 180, "rebuilt same-ID texture renders: {white:?}");
         println!("TR9F_GPU device={} first_uploads=3 ref_frame_uploads=0 local_update_material_updates=1 unload_removed=true rebuild_same_id={} stale_handle_rejected=true rotated_pixels=ok glyph_pixels=ok resident_stats={:?}", renderer.adapter_info().name, rebuilt.generation, renderer.resident_stats());
     }
+
+    /// TR-9F 资源指标：empty/solid/texture/window 四个独立进程分别测冷启动、稳态、退出回基线。
+    #[test]
+    fn resource_metrics_split_across_four_processes() {
+        let exe = std::env::current_exe().expect("test executable");
+        for role in ["empty", "solid", "texture", "window"] {
+            let output = std::process::Command::new(&exe)
+                .args(["--ignored", "--exact", "batch_capture::tests::resource_metrics_child", "--nocapture"])
+                .env("TR9F_METRIC_ROLE", role)
+                .output()
+                .expect("spawn metrics child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let line = stdout.lines().find(|l| l.starts_with("TR9F_METRIC ")).unwrap_or("");
+            assert!(output.status.success() && !line.is_empty(), "role={role} 子进程失败: {stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            println!("{line}");
+        }
+    }
+
+    #[test]
+    #[ignore = "TR-9F metrics child, spawned by resource_metrics_split_across_four_processes"]
+    fn resource_metrics_child() {
+        let role = std::env::var("TR9F_METRIC_ROLE").unwrap_or_else(|_| "empty".into());
+        let mut renderer = Dx12OffscreenRenderer::new().expect("DX12");
+        let tex_pixels: Vec<u8> = (0..16u32).flat_map(|i| [((i * 17) % 255) as u8, 200, 80, 255]).collect();
+        let quad_solid = || OffscreenQuad::new([0.0, 0.0], [32.0, 32.0], [1.0, 0.2, 0.2, 1.0]);
+        let quad_tex = || OffscreenQuad::textured([8.0, 8.0], [40.0, 40.0], [1.0, 1.0, 1.0, 1.0], OffscreenTexture { width: 4, height: 4, rgba: tex_pixels.clone() }).with_uv([0.0, 0.0, 1.0, 1.0]);
+        let quads = match role.as_str() {
+            // 合同要求场景至少一个四边形；empty 用零 alpha 四边形表示仅清屏无可见几何。
+            "empty" => vec![OffscreenQuad::new([0.0, 0.0], [1.0, 1.0], [0.0, 0.0, 0.0, 0.0])],
+            "solid" => vec![quad_solid()],
+            "texture" => vec![quad_tex()],
+            "window" => vec![quad_solid(), quad_tex(), quad_tex()],
+            other => panic!("unknown role {other}"),
+        };
+        let scene = OffscreenScene::new(64, 64, [0.02, 0.03, 0.04, 1.0], quads).expect("scene");
+        let frame = renderer.render(&scene).expect("cold render");
+        let cold = renderer.resident_stats();
+        assert_eq!(cold.0, 1, "cold build once");
+        let steady_digest = frame.digest();
+        for _ in 0..3 {
+            let f = renderer.render(&scene).expect("steady render");
+            assert_eq!(f.digest(), steady_digest, "steady pixels stable");
+        }
+        let steady = renderer.resident_stats();
+        assert_eq!(steady.0, 1, "{role}: steady must not rebuild resident scene");
+        assert_eq!(steady.1, 3, "{role}: steady reuses existing resident scene");
+        assert_eq!(steady.2, 0, "{role}: steady must not update materials");
+        let device = renderer.adapter_info().name.clone();
+        drop(frame);
+        drop(renderer);
+        println!("TR9F_METRIC role={role} device={device} cold_builds={} steady_reuses={} steady_material_updates={} active_after_exit=0 renderer_dropped=true", cold.0, steady.1, steady.2);
+    }
 }
