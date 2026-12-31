@@ -297,6 +297,7 @@ struct FunctionLowerer<'a> {
     managed: Option<ManagedFrame<'a>>,
     window_operations: &'a super::byte_window::VerifiedWindowOperations,
     plain_operations: &'a super::plain_storage::VerifiedOperations,
+    typed_operations: &'a super::typed_storage::VerifiedOperations,
     plain_borrows: BTreeMap<(MirValueId, bool), (u16, u16, u16)>,
     input_window: Option<(u16, u16)>,
     text_constructor: Option<(ItemInstanceId, LayoutId)>,
@@ -365,6 +366,7 @@ impl<'a> ManagedFrame<'a> {
         runtime: NativeRuntimeLink<'a>, entry_failure_label: u32, corrupt_frame_label: u32,
         window_operations: &super::byte_window::VerifiedWindowOperations,
         plain_operations: &super::plain_storage::VerifiedOperations,
+        typed_operations: &super::typed_storage::VerifiedOperations,
         text_layout: Option<LayoutId>,
     ) -> Result<Self, String> {
         use ValkyrieMirOperation as Op;
@@ -415,6 +417,7 @@ impl<'a> ManagedFrame<'a> {
                     Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => {
                         ctx.function(instance).is_some() || window_operations.get(instance).is_some_and(|operation| operation.allocates())
                             || plain_operations.get(instance).is_some_and(|op| matches!(op.access, super::plain_storage::Access::AllocateZeroed(_)))
+                            || typed_operations.get(instance).is_some_and(|operation| operation.allocates())
                     }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
                     | Op::AggregateCopy { .. } | Op::LoadFunctionRef { .. } => true,
@@ -1279,6 +1282,9 @@ impl FunctionLowerer<'_> {
             if let Some(&operation) = self.plain_operations.get(&instance) {
                 return self.emit_plain_storage_operation(instruction, operation, arguments);
             }
+            if let Some(&operation) = self.typed_operations.get(&instance) {
+                return self.emit_typed_storage_operation(instruction, operation, arguments);
+            }
             // The runtime linker admits only the stable-reference identity leaf
             // here: it reads two borrowed bases, does not retain them or collect,
             // and uses the physical ABI without a hidden invocation argument.
@@ -1608,6 +1614,74 @@ impl FunctionLowerer<'_> {
         }
         if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
         self.uses_failure_exit = true;
+        Ok(())
+    }
+
+    fn emit_typed_storage_operation(
+        &mut self, instruction: &ValkyrieMirInstruction, operation: super::typed_storage::Operation, arguments: &[MirValueId],
+    ) -> Result<(), String> {
+        use super::typed_storage::Operation;
+        use X64TextInstruction as Lir;
+        use compiler_emitter::emitter_backend_machine::{Win64TraceRegion, allocate_traced_object_win64, allocate_typed_storage_win64};
+
+        let runtime = self.managed.as_ref().ok_or("reference storage requires a selected tracing domain")?.runtime;
+        let heap = self.heap_slot();
+        let locals = arguments.iter().map(|&arg| self.value_local(arg)).collect::<Result<Vec<_>, _>>()?;
+        let scratch = self.reserve_temps(7);
+        self.uses_failure_exit = true;
+        if let Operation::Reserve(layout) | Operation::View { layout, .. } = operation {
+            let output = self.require_output_local(instruction)?;
+            let layout = self.layouts.layout(layout).ok_or("reference storage lacks a physical holder layout")?;
+            let ready = self.fresh_label();
+            let (size, align) = (layout.size, layout.align);
+            // No runtime call in this sequence collects. Only the source
+            // holder (if any) needs to be published at the preceding safepoint.
+            self.instructions.extend(allocate_traced_object_win64(runtime, heap, size, align, &[], scratch, ready, self.failure_label)?);
+            self.push(Lir::StoreSlot(output));
+            if matches!(operation, Operation::Reserve(_)) {
+                let ready = self.fresh_label();
+                let slot = Win64TraceRegion { bytes: 8, references: &[0], conditional: &[] };
+                let (attach, end) = allocate_typed_storage_win64(runtime, heap, output, 8, slot, locals[0], scratch, ready, self.failure_label)?;
+                self.reserve_temps(usize::from(end - scratch));
+                self.instructions.extend(attach);
+                return Ok(());
+            }
+            let Operation::View { writable, .. } = operation else { unreachable!() };
+            let flag = self.temp_slot(scratch, 0)?;
+            self.instructions.extend([Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(flag)]);
+            let symbol = "nyar_gc_v0_storage_view";
+            self.emit_integer_call_slots(symbol, &[heap, output, locals[0], locals[1], locals[2], flag])?;
+            return self.finish_storage_call(runtime, symbol);
+        }
+
+        if matches!(operation, Operation::Truncate) {
+            let symbol = "nyar_gc_v0_storage_truncate";
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1]])?;
+            return self.finish_storage_call(runtime, symbol);
+        }
+
+        let output = matches!(operation, Operation::Load).then(|| self.require_output_local(instruction)).transpose()?;
+        let value = output.unwrap_or_else(|| locals[2]);
+        let address = self.temp_slot(scratch, 0)?;
+        let width = self.temp_slot(scratch, 1)?;
+        let append = self.temp_slot(scratch, 2)?;
+        self.instructions.extend([Lir::LoadSlotAddress(value), Lir::StoreSlot(address), Lir::LoadI64(8), Lir::StoreSlot(width)]);
+        if output.is_some() {
+            let symbol = "nyar_gc_v0_storage_read";
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
+            self.finish_storage_call(runtime, symbol)
+        } else {
+            let symbol = "nyar_gc_v0_storage_write";
+            self.instructions.extend([Lir::LoadI64(i64::from(matches!(operation, Operation::Append))), Lir::StoreSlot(append)]);
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width, append])?;
+            self.finish_storage_call(runtime, symbol)
+        }
+    }
+
+    fn finish_storage_call(&mut self, runtime: NativeRuntimeLink<'_>, symbol: &str) -> Result<(), String> {
+        use X64TextInstruction as Lir;
+        let ready = self.fresh_label();
+        self.instructions.extend([runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(ready), Lir::Jump(self.failure_label), Lir::Label(ready)]);
         Ok(())
     }
 
@@ -4321,13 +4395,14 @@ pub(super) fn lower_function_with_runtime(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>,
 ) -> Result<X64ProgramFunction, String> {
-    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &Default::default(), &Default::default(), None)
+    lower_function_for_extension(ctx, instance, reachable, names, platform, layouts, runtime, &Default::default(), &Default::default(), &Default::default(), None)
 }
 
 pub(super) fn lower_function_for_extension(
     ctx: &LaneContext, instance: &ItemInstanceId, reachable: &[ItemInstanceId], names: &BTreeMap<ItemInstanceId, String>,
     platform: X64Platform, layouts: &ResolvedLayoutPlan, runtime: Option<NativeRuntimeLink<'_>>, window_operations: &super::byte_window::VerifiedWindowOperations,
-    plain_operations: &super::plain_storage::VerifiedOperations, text_constructor: Option<(ItemInstanceId, LayoutId)>,
+    plain_operations: &super::plain_storage::VerifiedOperations, typed_operations: &super::typed_storage::VerifiedOperations,
+    text_constructor: Option<(ItemInstanceId, LayoutId)>,
 ) -> Result<X64ProgramFunction, String> {
     if runtime.is_some() && !platform.is_windows() {
         return Err("managed program calling convention currently requires Win64".into());
@@ -4354,7 +4429,7 @@ pub(super) fn lower_function_for_extension(
         entry_failure
     };
     let next_label = if runtime.is_some() { corrupt_frame.checked_add(1).ok_or("managed frame label capacity exhausted")? } else { entry_failure };
-    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations,
+    let managed = runtime.map(|runtime| ManagedFrame::plan(ctx, function, view, &slots, runtime, entry_failure, corrupt_frame, window_operations, plain_operations, typed_operations,
         text_constructor.map(|(_, layout)| layout))).transpose()?;
     let mut lowerer = FunctionLowerer {
         ctx,
@@ -4376,6 +4451,7 @@ pub(super) fn lower_function_for_extension(
         managed,
         window_operations,
         plain_operations,
+        typed_operations,
         plain_borrows: BTreeMap::new(),
         input_window: None,
         text_constructor,

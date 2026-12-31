@@ -376,13 +376,14 @@ pub(crate) fn build_extension_input(
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
     let plain_operations = if managed { super::plain_storage::verify(ctx)? } else { Default::default() };
+    let typed_operations = if managed { super::typed_storage::verify(ctx)? } else { Default::default() };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
-        text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id)
+        text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
     })?;
     for instance in reachable {
         ctx.function(instance).ok_or_else(|| format!("宿主扩展降低：可达操作 `{instance:?}` 缺少函数体"))?;
         functions.push(lowerer::lower_function_for_extension(ctx, instance, reachable, &names, platform, &layouts,
-            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, text_constructor)?);
+            managed.then_some(NativeRuntimeLink::InImage), &text_window_operations, &plain_operations, &typed_operations, text_constructor)?);
     }
 
     let host_library = host_import_library(&product, platform)?;
@@ -605,7 +606,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 let plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
                 let layouts = resolve_physical_layouts(&plan, LayoutPolicy::X64).unwrap();
                 let body = lowerer::lower_function_for_extension(&ctx, &instances[0], ctx.reachable(), &names,
-                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &Default::default(), Some((instances[0], layout)))?;
+                    platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &Default::default(), &Default::default(), Some((instances[0], layout)))?;
                 let count_call = |symbol: &str| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
                 assert_eq!(count_call("nyar_gc_v0_borrow_byte_window"), borrows);
                 assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
@@ -621,7 +622,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 if !plain.is_empty() {
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect"))).unwrap();
                     let inspect = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
-                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &Default::default(), Some((instances[0], layout)))?;
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_read_window_byte"] {
                         assert!(!inspect.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
                     }
@@ -629,7 +630,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert_eq!(inspect.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 1 })).count(), 1);
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect_words"))).unwrap();
                     let words = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
-                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &Default::default(), Some((instances[0], layout)))?;
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write"] {
                         assert!(!words.instructions.contains(&NativeRuntimeLink::InImage.call(symbol)));
                     }
@@ -637,7 +638,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert_eq!(words.instructions.iter().filter(|op| matches!(op, Lir::StoreMemoryAtRaxFromRdx { width: 8 })).count(), 1);
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("copy_word_ranges"))).unwrap();
                     let copy = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
-                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, Some((instances[0], layout)))?;
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &Default::default(), Some((instances[0], layout)))?;
                     assert_eq!(copy.instructions.iter().filter(|op| **op == Lir::CopyBytes).count(), 1);
                     let calls = |symbol| copy.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
                     assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), 2);
@@ -821,6 +822,69 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let child = depth - 1;
             bulk_source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
         }
+        bulk_source.push_str(r#"
+class Reservation<T> {}
+class RetainedView<T> {}
+class CapturedValue { value: i64 }
+type Callback = micro() -> i64;
+class CallbackWindows { left: RetainedView<Callback>, right: RetainedView<Callback> }
+[runtime("reference-storage/v0", "reserve")]
+private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
+[runtime("reference-storage/v0", "append")]
+private micro append_callback(mut owner: Reservation<Callback>, index: u64, item: Callback) -> unit
+[runtime("reference-storage/v0", "truncate")]
+private micro truncate_callbacks(mut owner: Reservation<Callback>, count: u64) -> unit
+[runtime("reference-storage/v0", "view")]
+private micro readonly_callbacks(owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
+[runtime("reference-storage/v0", "view_mut")]
+private micro writable_callbacks(mut owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
+[runtime("reference-storage/v0", "load")]
+private micro load_callback(view: RetainedView<Callback>, index: u64) -> Callback
+[runtime("reference-storage/v0", "replace")]
+private micro replace_callback(mut view: RetainedView<Callback>, index: u64, item: Callback) -> unit
+private micro captured(value: i64) -> Callback {
+    let cell: CapturedValue = CapturedValue { value: value }
+    return micro() -> i64 { return cell.value }
+}
+private micro append_item(mut owner: Reservation<Callback>, index: u64, value: i64) { append_callback(owner, index, captured(value)) }
+private micro truncate_items(mut owner: Reservation<Callback>) { truncate_callbacks(owner, 0_u64) }
+private micro left_items(owner: Reservation<Callback>, end: u64) -> RetainedView<Callback> { return readonly_callbacks(owner, 1_u64, end) }
+private micro right_items(mut owner: Reservation<Callback>) -> RetainedView<Callback> { return writable_callbacks(owner, 3_u64, 4_u64) }
+private micro read_item(view: RetainedView<Callback>) -> i64 {
+    let call: Callback = load_callback(view, 0_u64)
+    return call()
+}
+private micro replace_item(mut view: RetainedView<Callback>, value: i64) { replace_callback(view, 0_u64, captured(value)) }
+private micro old_items(seed: i64, end: u64) -> CallbackWindows {
+    let mut owner: Reservation<Callback> = reserve_callbacks(4_u64)
+    append_item(owner, 0_u64, 101_i64)
+    append_item(owner, 1_u64, seed)
+    append_item(owner, 2_u64, 103_i64)
+    append_item(owner, 3_u64, 104_i64)
+    let left: RetainedView<Callback> = left_items(owner, end)
+    let right: RetainedView<Callback> = right_items(owner)
+    truncate_items(owner)
+    owner = reserve_callbacks(10_u64)
+    append_item(owner, 0_u64, 105_i64)
+    return CallbackWindows { left: left, right: right }
+}
+[export] micro retained_callbacks(seed: i64, bad: bool) -> i64 {
+    let pair: CallbackWindows = old_items(seed, 2_u64)
+    let mut left: RetainedView<Callback> = pair.left
+    let mut right: RetainedView<Callback> = pair.right
+    if bad { replace_item(left, 500_i64) }
+    churn_15(83_i64)
+    if equal_word(read_item(right), 104_i64) {
+        replace_item(right, 209_i64)
+        return add_word(read_item(left), read_item(right))
+    }
+    return 901_i64
+}
+[export] micro invalid_callback_view() -> i64 {
+    let pair: CallbackWindows = old_items(0_i64, 5_u64)
+    return read_item(pair.left)
+}
+"#);
         // One for the call to the allocating copy helper and one for the resulting record.
         let bulk = build(&bulk_source, Some((0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
         for (rejected, reason) in [
@@ -828,6 +892,8 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
             (bulk_source.replace("copy_word_ranges(mut destination:", "copy_word_ranges(destination:"), "fixed storage write requires a mutable entry view"),
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
+            (bulk_source.replace("load_callback(view, 0_u64)", "load_callback(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
+            (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid reference storage operation signature"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
             assert!(error.contains(reason), "{error}");
@@ -868,6 +934,11 @@ for (let turn = 0; turn < 256; turn++) {
 assert.throws(() => addon.emptyLiteral(), /native runtime .* failed/);
 const expectedCombined = BigInt(Buffer.from('🌱')[1]) + BigInt(Buffer.from('中')[0]);
 assert.equal(addon.literalWithLiveInput('🌱', 0n), expectedCombined);
+for (const seed of [-11000000007n, 41000000009n]) {
+    assert.throws(() => addon.invalidCallbackView(), /native runtime .* failed/);
+    assert.throws(() => addon.retainedCallbacks(seed, true), /native runtime .* failed/);
+    assert.equal(addon.retainedCallbacks(seed, false), seed + 209n);
+}
 assert.throws(() => addon.words(17n, 0n, false), /native runtime .* failed/);
 assert.throws(() => addon.words(17n, -1n, false), /native runtime .* failed/);
 for (const value of [-6000000000n, 3000000000n]) {
