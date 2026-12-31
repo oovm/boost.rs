@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId};
+use compiler_types::{ItemInstanceId, LayoutId, NominalInstanceId, StorageKind, TypeId};
 
 use super::{super::lane::LaneContext, plain_storage};
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
@@ -39,21 +39,28 @@ impl Access {
 #[derive(Clone, Copy)]
 pub(super) struct Operation {
     pub(super) access: Access,
-    /// None is a word with language reference identity. A value box is
-    /// never itself the element; copy its checked physical layout instead.
-    pub(super) value_layout: Option<LayoutId>,
+    pub(super) element: Element,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Element {
+    Reference,
+    // A value box is never itself the element. Copy its checked physical
+    // layout, and use its own reference graph for the stored bytes.
+    Record(LayoutId),
+    Sum(NominalInstanceId),
 }
 
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
-            || (matches!(self.access, Access::Load) && self.value_layout.is_some())
+            || (matches!(self.access, Access::Load) && !matches!(self.element, Element::Reference))
     }
 }
 
 pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
 
-fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId) -> bool {
+pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId) -> bool {
     // A word with language reference identity is already the complete slot
     // representation. Boxed value records need separate copy semantics and
     // must not be admitted simply because their SSA carrier is also a word.
@@ -94,6 +101,26 @@ fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
     has_references.then_some(layout)
 }
 
+fn sum_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<NominalInstanceId> {
+    let linked = ctx.linked();
+    // The carrier and its variant tags must be those of this exact closed
+    // sum. A representation replacement needs its own copy proof.
+    if linked.closed_host_representations.contains_key(&ty) { return None; }
+    let (&id, _) = linked.nominal_instances.iter().find(|(_, item)| item.ty == ty && item.semantics == NominalValueSemantics::Value)?;
+    let sum = ctx.sum_representations().get(&id)?;
+    let mut has_references = false;
+    for variant in sum.variants.values() {
+        if let Some(payload) = variant.payload_type {
+            if is_reference_element(ctx, payload) {
+                has_references = true;
+            } else {
+                super::operator::scalar_memory_shape(&ctx.lower_type(payload).ok()?)?;
+            }
+        }
+    }
+    has_references.then_some(id)
+}
+
 pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
     let size = SemanticType::Integer64 { signed: false };
@@ -111,11 +138,10 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let holder = if role == "reserve" { signature.return_type } else { *params.first().ok_or_else(invalid)? };
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
-        let value_layout = match abi.as_str() {
-            REFERENCE_ABI if is_reference_element(ctx, element) => None,
-            VALUE_ABI => Some(record_value_layout(ctx, element).ok_or_else(|| {
-                format!("invalid value storage element {element:?}: requires a frozen record with at least one reference and only scalar or reference fields")
-            })?),
+        let element_type = match abi.as_str() {
+            REFERENCE_ABI if is_reference_element(ctx, element) => Element::Reference,
+            VALUE_ABI => record_value_layout(ctx, element).map(Element::Record).or_else(|| sum_element(ctx, element).map(Element::Sum))
+                .ok_or_else(|| format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots"))?,
             _ => return Err(invalid()),
         };
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);
@@ -134,7 +160,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                 if role == "append" { Access::Append } else { Access::Replace },
             _ => return Err(invalid()),
         };
-        operations.insert(instance, Operation { access: operation, value_layout });
+        operations.insert(instance, Operation { access: operation, element: element_type });
     }
 
     if operations.is_empty() { return Ok(operations); }

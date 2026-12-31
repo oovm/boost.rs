@@ -904,6 +904,56 @@ private micro change_cell(mut cell: CapturedValue, seed: i64) { cell.value = see
     }
     return 0_i64
 }
+unite StoredChoice {
+    [constructor]
+    Cell { value: CapturedValue }
+    [constructor]
+    Marker { value: i64 }
+    Absent
+}
+[runtime("value-storage/v0", "reserve")]
+private micro reserve_choices(capacity: u64) -> Reservation<StoredChoice>
+[runtime("value-storage/v0", "append")]
+private micro append_choice(mut owner: Reservation<StoredChoice>, index: u64, value: StoredChoice) -> unit
+[runtime("value-storage/v0", "view_mut")]
+private micro view_choices(mut owner: Reservation<StoredChoice>, start: u64, end: u64) -> RetainedView<StoredChoice>
+[runtime("value-storage/v0", "replace")]
+private micro replace_choice(mut view: RetainedView<StoredChoice>, index: u64, value: StoredChoice) -> unit
+[runtime("value-storage/v0", "load")]
+private micro load_choice(view: RetainedView<StoredChoice>, index: u64) -> StoredChoice
+private micro add_choice(mut owner: Reservation<StoredChoice>, index: u64, value: StoredChoice) { append_choice(owner, index, value) }
+private micro set_choice(mut view: RetainedView<StoredChoice>, value: StoredChoice) { replace_choice(view, 0_u64, value) }
+private micro keep_choice(mut owner: Reservation<StoredChoice>) -> RetainedView<StoredChoice> { return view_choices(owner, 1_u64, 2_u64) }
+private micro get_choice(view: RetainedView<StoredChoice>) -> StoredChoice { return load_choice(view, 0_u64) }
+private micro hold_choice(seed: i64) -> RetainedView<StoredChoice> {
+    let mut owner: Reservation<StoredChoice> = reserve_choices(2_u64)
+    add_choice(owner, 0_u64, StoredChoice::Marker { value: 99_i64 })
+    let cell: CapturedValue = CapturedValue { value: seed }
+    add_choice(owner, 1_u64, StoredChoice::Cell { value: cell })
+    return keep_choice(owner)
+}
+private micro inspect_choice(choice: StoredChoice) -> i64 {
+    match choice {
+        case Cell(cell): return cell.value
+        case Marker(value): return value
+        case Absent: return 3_i64
+    }
+}
+[export] micro retained_choice(seed: i64, stress: bool) -> i64 {
+    let mut view: RetainedView<StoredChoice> = hold_choice(seed)
+    if stress { churn_15(41_i64) }
+    let original: StoredChoice = get_choice(view)
+    set_choice(view, StoredChoice::Marker { value: 31337_i64 })
+    if stress { churn_15(43_i64) }
+    let marker: i64 = inspect_choice(get_choice(view))
+    if equal_word(marker, 31337_i64) {
+        set_choice(view, StoredChoice::Absent)
+        if stress { churn_15(47_i64) }
+        let absent: i64 = inspect_choice(get_choice(view))
+        return add_word(inspect_choice(original), absent)
+    }
+    return 0_i64
+}
 type Callback = micro() -> i64;
 [runtime("reference-storage/v0", "reserve")]
 private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
@@ -1047,6 +1097,7 @@ const addon = require(process.argv[1]);
 for (const stress of [false, true]) {
     for (const seed of [133n, -5000000000n]) {
         assert.equal(addon.retainedEntry(seed, stress), seed + 20n);
+        assert.equal(addon.retainedChoice(seed, stress), seed + 3n);
     }
 }
 assert.equal(addon.justConstructed('\0中'), 123n);

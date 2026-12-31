@@ -1642,9 +1642,10 @@ impl FunctionLowerer<'_> {
     fn emit_typed_storage_operation(
         &mut self, instruction: &ValkyrieMirInstruction, operation: super::typed_storage::Operation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::typed_storage::Access;
+        use super::typed_storage::{Access, Element, is_reference_element};
         use X64TextInstruction as Lir;
-        use compiler_emitter::emitter_backend_machine::{Win64TraceRegion, allocate_traced_object_win64, allocate_typed_storage_win64};
+        use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
+            allocate_guarded_win64, allocate_traced_object_win64, allocate_typed_storage_win64};
 
         let runtime = self.managed.as_ref().ok_or("reference storage requires a selected tracing domain")?.runtime;
         let heap = self.heap_slot();
@@ -1652,6 +1653,24 @@ impl FunctionLowerer<'_> {
         let locals = arguments.iter().map(|&arg| self.value_local(arg)).collect::<Result<Vec<_>, _>>()?;
         let scratch = self.reserve_temps(7);
         self.uses_failure_exit = true;
+        // Access and allocation share this same physical element shape. In
+        // particular, a scalar payload can occupy the same bytes as a reference.
+        let (bytes, alignment, references, tag_tests) = match operation.element {
+            Element::Reference => (8, 8, vec![0], Vec::new()),
+            Element::Record(layout) => {
+                let (bytes, fields) = self.aggregate_fields(layout, "value storage")?;
+                let alignment = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
+                (bytes, alignment, self.traced_fields(layout, &fields)?, Vec::new())
+            }
+            Element::Sum(id) => {
+                let variants = &self.ctx.sum_representations()[&id].variants;
+                let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty)))
+                    .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
+                (SUM_CARRIER_BYTES as u32, 8, Vec::new(), tags)
+            }
+        };
+        let guarded = tag_tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
+        let region = Win64TraceRegion { bytes, references: &references, conditional: &guarded };
         if let Access::Reserve(layout) | Access::View { layout, .. } = access {
             let output = self.require_output_local(instruction)?;
             let layout = self.layouts.layout(layout).ok_or("reference storage lacks a physical holder layout")?;
@@ -1663,15 +1682,7 @@ impl FunctionLowerer<'_> {
             self.push(Lir::StoreSlot(output));
             if matches!(access, Access::Reserve(_)) {
                 let ready = self.fresh_label();
-                let (bytes, alignment, references) = if let Some(layout) = operation.value_layout {
-                    let (bytes, fields) = self.aggregate_fields(layout, "value storage reserve")?;
-                    let alignment = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
-                    (bytes, alignment, self.traced_fields(layout, &fields)?)
-                } else {
-                    (8, 8, vec![0])
-                };
-                let slot = Win64TraceRegion { bytes, references: &references, conditional: &[] };
-                let (attach, end) = allocate_typed_storage_win64(runtime, heap, output, alignment, slot, locals[0], scratch, ready, self.failure_label)?;
+                let (attach, end) = allocate_typed_storage_win64(runtime, heap, output, alignment, region, locals[0], scratch, ready, self.failure_label)?;
                 self.reserve_temps(usize::from(end - scratch));
                 self.instructions.extend(attach);
                 return Ok(());
@@ -1695,25 +1706,28 @@ impl FunctionLowerer<'_> {
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
         let append = self.temp_slot(scratch, 2)?;
-        let bytes = if let Some(layout) = operation.value_layout {
-            let (bytes, fields) = self.aggregate_fields(layout, "value storage access")?;
+        if matches!(operation.element, Element::Reference) {
+            self.push(Lir::LoadSlotAddress(value));
+        } else {
             if let Some(output) = output {
-                let references = self.traced_fields(layout, &fields)?;
-                let align = self.layouts.layout(layout).ok_or("value storage lacks a physical element layout")?.align;
-                let allocation = self.reserve_temps(references.len() + 7);
                 let ready = self.fresh_label();
-                // The safepoint precedes the load. Neither allocation nor the
-                // runtime copy can collect before the initialized box exists.
-                self.instructions.extend(allocate_traced_object_win64(runtime, heap, bytes, align,
-                    &references, allocation, ready, self.failure_label)?);
+                // Neither allocation nor the runtime copy can collect before
+                // the initialized box exists. The preceding safepoint roots
+                // the source holder; subsequent safepoints can root the box.
+                if guarded.is_empty() {
+                    self.reserve_temps(references.len() + 7);
+                    self.instructions.extend(allocate_traced_object_win64(runtime, heap, bytes, alignment,
+                        &references, scratch, ready, self.failure_label)?);
+                } else {
+                    let layout = Win64GuardedAllocation { alignment, prefix: region, tail: None };
+                    let (allocate, end) = allocate_guarded_win64(runtime, heap, layout, scratch, ready, self.failure_label)?;
+                    self.reserve_temps(usize::from(end - scratch));
+                    self.instructions.extend(allocate);
+                }
                 self.push(Lir::StoreSlot(output));
             }
             self.push(Lir::LoadSlot(value));
-            bytes
-        } else {
-            self.push(Lir::LoadSlotAddress(value));
-            8
-        };
+        }
         self.instructions.extend([Lir::StoreSlot(address), Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(width)]);
         if output.is_some() {
             let symbol = "nyar_gc_v0_storage_read";
