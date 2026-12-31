@@ -75,11 +75,14 @@ impl Operation {
 
 pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
 
-pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId) -> bool {
+pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> bool {
     // A word with language reference identity is already the complete slot
     // representation. Boxed value records need separate copy semantics and
     // must not be admitted simply because their SSA carrier is also a word.
     let linked = ctx.linked();
+    if matches!(ctx.lower_type(ty), Ok(SemanticType::Utf8)) {
+        return matches!(super::lowerer::managed_value_reference(ctx, ty, &SemanticType::Utf8, utf8), Ok(true));
+    }
     if matches!(linked.types.get(&ty).map(|row| &row.kind), Some(CanonicalTypeKind::Function { .. })) {
         return true;
     }
@@ -91,7 +94,7 @@ pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId) -> bool {
     )
 }
 
-fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
+fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<LayoutId> {
     let linked = ctx.linked();
     let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
     let layout = ctx.layout_for_type(ty)?;
@@ -106,7 +109,7 @@ fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
     let mut has_references = false;
     for index in 0..shape.fields.len() {
         let field = ctx.field_type_for_layout_slot(layout, u32::try_from(index).ok()?)?;
-        if is_reference_element(ctx, field) {
+        if is_reference_element(ctx, field, utf8) {
             has_references = true;
         } else {
             super::operator::scalar_memory_shape(&ctx.lower_type(field).ok()?)?;
@@ -116,7 +119,7 @@ fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId) -> Option<LayoutId> {
     has_references.then_some(layout)
 }
 
-fn sum_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<NominalInstanceId> {
+fn sum_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<NominalInstanceId> {
     let linked = ctx.linked();
     // The carrier and its variant tags must be those of this exact closed
     // sum. A representation replacement needs its own copy proof.
@@ -126,7 +129,7 @@ fn sum_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<NominalInstanceId> {
     let mut has_references = false;
     for variant in sum.variants.values() {
         if let Some(payload) = variant.payload_type {
-            if is_reference_element(ctx, payload) {
+            if is_reference_element(ctx, payload, utf8) {
                 has_references = true;
             } else {
                 super::operator::scalar_memory_shape(&ctx.lower_type(payload).ok()?)?;
@@ -136,11 +139,11 @@ fn sum_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<NominalInstanceId> {
     has_references.then_some(id)
 }
 
-pub(super) fn value_element(ctx: &LaneContext<'_>, ty: TypeId) -> Option<Element> {
-    record_value_layout(ctx, ty).map(Element::Record).or_else(|| sum_element(ctx, ty).map(Element::Sum))
+pub(super) fn value_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<Element> {
+    record_value_layout(ctx, ty, utf8).map(Element::Record).or_else(|| sum_element(ctx, ty, utf8).map(Element::Sum))
 }
 
-pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
+pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
     let size = SemanticType::Integer64 { signed: false };
     for (&instance, import) in ctx.imports() {
@@ -158,8 +161,8 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
         let element_type = match abi.as_str() {
-            REFERENCE_ABI if is_reference_element(ctx, element) => Element::Reference,
-            VALUE_ABI => value_element(ctx, element)
+            REFERENCE_ABI if is_reference_element(ctx, element, utf8) => Element::Reference,
+            VALUE_ABI => value_element(ctx, element, utf8)
                 .ok_or_else(|| format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots"))?,
             _ => return Err(invalid()),
         };

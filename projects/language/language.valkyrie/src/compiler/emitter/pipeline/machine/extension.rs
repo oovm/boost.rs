@@ -376,7 +376,7 @@ pub(crate) fn build_extension_input(
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
     let plain_operations = if managed { super::plain_storage::verify(ctx)? } else { Default::default() };
-    let typed_operations = if managed { super::typed_storage::verify(ctx)? } else { Default::default() };
+    let typed_operations = if managed { super::typed_storage::verify(ctx, text_constructor.map(|(_, layout)| layout))? } else { Default::default() };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
         text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
     })?;
@@ -853,6 +853,33 @@ private micro literal_text_view() -> RetainedView<utf8> {
     let kept: utf8 = get_text(view)
     return inspect(kept.storage, index as u64, false)
 }
+structure TextPair { first: utf8, second: utf8 }
+[runtime("value-storage/v0", "reserve")]
+private micro reserve_text_pairs(capacity: u64) -> Reservation<TextPair>
+[runtime("value-storage/v0", "append")]
+private micro append_text_pair(mut reservation: Reservation<TextPair>, index: u64, value: TextPair) -> unit
+[runtime("value-storage/v0", "view")]
+private micro text_pair_view(reservation: Reservation<TextPair>, start: u64, end: u64) -> RetainedView<TextPair>
+[runtime("value-storage/v0", "load")]
+private micro load_text_pair(view: RetainedView<TextPair>, index: u64) -> TextPair
+private micro add_text_pair(mut owner: Reservation<TextPair>, first: utf8, second: utf8) {
+    append_text_pair(owner, 0_u64, TextPair { first: second, second: first })
+    append_text_pair(owner, 1_u64, TextPair { first: first, second: second })
+}
+private micro keep_text_pair(owner: Reservation<TextPair>) -> RetainedView<TextPair> { return text_pair_view(owner, 1_u64, 2_u64) }
+private micro get_text_pair(view: RetainedView<TextPair>) -> TextPair { return load_text_pair(view, 0_u64) }
+private micro hold_text_pair(first: utf8) -> RetainedView<TextPair> {
+    let mut owner: Reservation<TextPair> = reserve_text_pairs(2_u64)
+    add_text_pair(owner, first, "!中")
+    return keep_text_pair(owner)
+}
+[export] micro retained_text_pair(input: utf8, index: i64, first: bool) -> i64 {
+    let view: RetainedView<TextPair> = hold_text_pair(input)
+    churn_15(41_i64)
+    let pair: TextPair = get_text_pair(view)
+    if first { return inspect(pair.first.storage, index as u64, false) }
+    return inspect(pair.second.storage, index as u64, false)
+}
 structure StoredEntry { cell: CapturedValue, marker: i64 }
 [runtime("value-storage/v0", "reserve")]
 private micro reserve_entries(capacity: u64) -> Reservation<StoredEntry>
@@ -1120,6 +1147,12 @@ assert.throws(() => addon.invalidViewCapacity(), /native runtime .* failed/);
 assert.equal(addon.justConstructed('\0中'), 123n);
 for (const [index, byte] of Buffer.from('中').entries()) {
     assert.equal(addon.retainedText(BigInt(index)), BigInt(byte));
+}
+for (const [index, byte] of Buffer.from('\0中').subarray(0, 3).entries()) {
+    assert.equal(addon.retainedTextPair('!\0中', BigInt(index), true), BigInt(byte));
+}
+for (const [index, byte] of Buffer.from('中').entries()) {
+    assert.equal(addon.retainedTextPair('!\0中', BigInt(index), false), BigInt(byte));
 }
 assert.equal(addon.copiedLength('\0中'), 3n);
 for (let turn = 0; turn < 256; turn++) {

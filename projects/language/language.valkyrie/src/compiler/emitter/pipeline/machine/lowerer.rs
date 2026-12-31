@@ -328,7 +328,7 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
     }
 }
 
-fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
+pub(super) fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
     let encoding = match carrier {
         SemanticType::Utf8 => CanonicalPrimitiveType::Utf8,
         // A dynamic array built with ordinary record construction is an
@@ -1664,7 +1664,8 @@ impl FunctionLowerer<'_> {
             }
             Element::Sum(id) => {
                 let variants = &self.ctx.sum_representations()[&id].variants;
-                let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty)))
+                let utf8 = self.text_constructor.map(|(_, layout)| layout);
+                let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty, utf8)))
                     .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
                 (Vec::new(), tags)
             }
@@ -2393,16 +2394,13 @@ impl FunctionLowerer<'_> {
         if let Some((width, _)) = super::operator::scalar_memory_shape(&carrier) {
             return Ok((u64::from(width), u64::from(width)));
         }
-        let element = if is_reference_element(self.ctx, ty)
-            || matches!(carrier, SemanticType::Utf8) && managed_value_reference(
-                self.ctx, ty, &carrier, self.text_constructor.map(|(_, layout)| layout),
-            )?
-        {
+        let utf8 = self.text_constructor.map(|(_, layout)| layout);
+        let element = if is_reference_element(self.ctx, ty, utf8) {
             Element::Reference
         } else if matches!(carrier, SemanticType::RawPointer { .. }) {
             return Ok((8, 8));
         } else {
-            value_element(self.ctx, ty).ok_or_else(|| format!("closed storage layout is not established for {ty:?} ({carrier})"))?
+            value_element(self.ctx, ty, utf8).ok_or_else(|| format!("closed storage layout is not established for {ty:?} ({carrier})"))?
         };
         let (size, align) = element.physical_extent(self.layouts)?;
         Ok((u64::from(size), u64::from(align)))
