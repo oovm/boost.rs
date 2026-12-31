@@ -2153,7 +2153,11 @@ impl FunctionLowerer<'_> {
             return Err(format!("C import `{symbol}` requires a library and an export name"));
         };
         let is_static = library.to_ascii_lowercase().ends_with(".lib");
-        if self.managed.is_some() && !is_static {
+        if self.managed.is_some() && !is_static
+            && !(self.abi == X64CallConv::Win64
+                && super::win64_import::scalar_query(library, field, parameter_types, return_type)
+                && self.matches_frozen_scalar_import(instance, instruction, arguments))
+        {
             return Err(format!("managed Win64 import lacks a heap-domain contract: {library}::{field} in {}", self.view.symbol));
         }
         let linked = self.ctx.linked();
@@ -2228,6 +2232,18 @@ impl FunctionLowerer<'_> {
             self.push(normalize);
         }
         self.store_call_result(instruction, symbol, return_type)
+    }
+
+    fn matches_frozen_scalar_import(
+        &self, instance: ItemInstanceId, instruction: &ValkyrieMirInstruction, arguments: &[MirValueId],
+    ) -> bool {
+        let Some(signature) = self.ctx.imports().get(&instance).and_then(|import| self.ctx.linked().imports.get(&import.index)) else {
+            return false;
+        };
+        let [result] = instruction.results.as_slice() else { return false; };
+        arguments.is_empty()
+            && signature.parameter_types.is_empty()
+            && self.function.value_types.get(result) == Some(&signature.return_type)
     }
 
     fn matches_raw_address_offset_call(
@@ -4861,7 +4877,7 @@ mod closure_tests {
     use crate::compiler::hir::lowering::{CompilerSourceFile, CompilerSourceGroup};
     use compiler_emitter::emitter_backend_machine::{LayoutPolicy, resolve_physical_layouts};
 
-    const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 { }\n";
+    const PRIMITIVES: &str = "namespace std.primitive;\n[primitive(std::primitive::i64)] structure i64 { }\n[primitive(std::primitive::u32)] structure u32 { }\n";
 
     fn lower_source(source: &str) -> Result<Vec<X64ProgramFunction>, String> {
         lower_source_with_entry(source).map(|(functions, _)| functions)
@@ -5103,17 +5119,32 @@ micro run(address: ◆Entry, replacement: Entry) -> Entry {
     }
 
     #[test]
-    fn managed_win64_rejects_imports_without_a_domain_contract() {
+    fn managed_win64_binds_known_scalar_queries_and_rejects_signature_changes() {
         let platform = X64Platform::windows_x64();
-        let unknown_effects = r#"namespace std.primitive;
-[primitive(std::primitive::u32)] structure u32 {}
-[c("kernel32", "GetCurrentProcessId")] micro external_id() -> u32
+        let source = r#"namespace app;
+using std.primitive;
+[c("kernel32", "GetCurrentProcessId")]
+micro external_id() -> u32
 [export(name: "run")]
 micro run() -> u32 { return external_id() }
 "#;
-        lower_source_for_platform(unknown_effects, platform).expect("ordinary scalar C call");
-        let error = lower_source_with_runtime(unknown_effects, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
-        assert!(error.contains("import lacks a heap-domain contract"), "unexpected refusal: {error}");
+        for field in ["GetCurrentProcessId", "GetCurrentThreadId", "GetLastError"] {
+            let source = source.replace("GetCurrentProcessId", field);
+            let (functions, _) = lower_source_with_runtime(&source, platform, Some(NativeRuntimeLink::InImage))
+                .expect("known Win64 scalar query has no guest heap argument or result");
+            assert!(functions.iter().flat_map(|function| &function.instructions).any(|instruction| {
+                matches!(instruction, X64TextInstruction::CallImport { module, field: target } if module == "kernel32.dll" && target == field)
+            }));
+        }
+        for rejected in [
+            source.replace("GetCurrentProcessId", "GetTickCount"),
+            source.replace("kernel32", "other"),
+            source.replace(" -> u32", " -> i64"),
+        ] {
+            lower_source_for_platform(&rejected, platform).expect("ordinary C shapes are valid");
+            let error = lower_source_with_runtime(&rejected, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
+            assert!(error.contains("import lacks a heap-domain contract"), "unexpected refusal: {error}");
+        }
     }
 
     const EXTERNAL_COPY: &str = r#"namespace std.primitive;
