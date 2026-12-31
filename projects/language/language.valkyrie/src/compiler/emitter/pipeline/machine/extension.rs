@@ -827,7 +827,6 @@ class Reservation<T> {}
 class RetainedView<T> {}
 class CapturedValue { value: i64 }
 type Callback = micro() -> i64;
-class CallbackWindows { left: RetainedView<Callback>, right: RetainedView<Callback> }
 [runtime("reference-storage/v0", "reserve")]
 private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
 [runtime("reference-storage/v0", "append")]
@@ -855,7 +854,7 @@ private micro read_item(view: RetainedView<Callback>) -> i64 {
     return call()
 }
 private micro replace_item(mut view: RetainedView<Callback>, value: i64) { replace_callback(view, 0_u64, captured(value)) }
-private micro old_items(seed: i64, end: u64) -> CallbackWindows {
+private micro old_items(seed: i64, end: u64) -> (RetainedView<Callback>, RetainedView<Callback>) {
     let mut owner: Reservation<Callback> = reserve_callbacks(4_u64)
     append_item(owner, 0_u64, 101_i64)
     append_item(owner, 1_u64, seed)
@@ -866,12 +865,12 @@ private micro old_items(seed: i64, end: u64) -> CallbackWindows {
     truncate_items(owner)
     owner = reserve_callbacks(10_u64)
     append_item(owner, 0_u64, 105_i64)
-    return CallbackWindows { left: left, right: right }
+    return (left, right)
 }
 [export] micro retained_callbacks(seed: i64, bad: bool) -> i64 {
-    let pair: CallbackWindows = old_items(seed, 2_u64)
-    let mut left: RetainedView<Callback> = pair.left
-    let mut right: RetainedView<Callback> = pair.right
+    let pair: (RetainedView<Callback>, RetainedView<Callback>) = old_items(seed, 2_u64)
+    let mut left: RetainedView<Callback> = pair.0
+    let mut right: RetainedView<Callback> = pair.1
     if bad { replace_item(left, 500_i64) }
     churn_15(83_i64)
     if equal_word(read_item(right), 104_i64) {
@@ -881,8 +880,8 @@ private micro old_items(seed: i64, end: u64) -> CallbackWindows {
     return 901_i64
 }
 [export] micro invalid_callback_view() -> i64 {
-    let pair: CallbackWindows = old_items(0_i64, 5_u64)
-    return read_item(pair.left)
+    let pair: (RetainedView<Callback>, RetainedView<Callback>) = old_items(0_i64, 5_u64)
+    return read_item(pair.0)
 }
 "#);
         // One for the call to the allocating copy helper and one for the resulting record.

@@ -22,6 +22,7 @@ pub use singleton::{
     TupleFieldResolution, collect_aggregate_field_map, collect_singleton_accessor_contracts, collect_singleton_instance_plans,
     collect_singleton_witness_entries, merge_singleton_field_layouts, singleton_accessor_instance_map, singleton_accessor_map,
 };
+pub(crate) use ssa::{has_unresolved_layout_name, register_synthetic_layout};
 pub use ssa::{
     AggregateLayout, AggregateLayoutPlan, ArrayInitialization, FieldLayout, FlagsLayout, LayoutId, LayoutKey, MirBlock, MirBlockRef,
     MirConstant, MirDiagnostic, MirEffectKind, MirEntryContract, MirExportContract, MirExternalCallContract, MirField, MirFunction,

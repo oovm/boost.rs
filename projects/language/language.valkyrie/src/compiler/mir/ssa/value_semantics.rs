@@ -67,27 +67,27 @@ pub fn value_copy_supported(plan: &mut AggregateLayoutPlan, ty: &ValkyrieType) -
     }
 }
 
+// The declaration-layout pass permits unresolved nominal forward
+// references on its first pass. A synthetic identity cannot use one.
+pub(crate) fn has_unresolved_layout_name(ty: &crate::compiler::valkyrie_mir::types::SemanticType) -> bool {
+    use crate::compiler::valkyrie_mir::types::SemanticType;
+    match ty {
+        SemanticType::Named(_) => true,
+        SemanticType::Apply(base, arguments) => has_unresolved_layout_name(base) || arguments.iter().any(has_unresolved_layout_name),
+        SemanticType::Tuple(items) | SemanticType::Union(items) => items.iter().any(has_unresolved_layout_name),
+        SemanticType::Array(element) | SemanticType::Nullable(element) | SemanticType::FixedArray { element, .. }
+        | SemanticType::RawPointer { pointee: element, .. } => has_unresolved_layout_name(element),
+        SemanticType::Function(function) => has_unresolved_layout_name(&function.return_type) || function.params.iter().any(has_unresolved_layout_name),
+        SemanticType::TraitObject(object) => object.type_arguments.iter().any(has_unresolved_layout_name),
+        _ => false,
+    }
+}
+
 /// 为合成 tuple / fixed array 类型生成结构化布局键；名义类型返回 `None`。
 ///
 /// 元素类型按冻结声明身份或结构形状解析，无法解析时不产生键。
 fn synthetic_layout_key(ty: &ValkyrieType, plan: &AggregateLayoutPlan) -> Option<LayoutKey> {
-    use crate::compiler::valkyrie_mir::types::SemanticType;
-
-    // The declaration-layout pass permits unresolved nominal forward
-    // references on its first pass. A synthetic identity cannot use one.
-    fn has_unresolved_name(ty: &SemanticType) -> bool {
-        match ty {
-            SemanticType::Named(_) => true,
-            SemanticType::Apply(base, arguments) => has_unresolved_name(base) || arguments.iter().any(has_unresolved_name),
-            SemanticType::Tuple(items) | SemanticType::Union(items) => items.iter().any(has_unresolved_name),
-            SemanticType::Array(element) | SemanticType::Nullable(element) | SemanticType::FixedArray { element, .. }
-            | SemanticType::RawPointer { pointee: element, .. } => has_unresolved_name(element),
-            SemanticType::Function(function) => has_unresolved_name(&function.return_type) || function.params.iter().any(has_unresolved_name),
-            SemanticType::TraitObject(object) => object.type_arguments.iter().any(has_unresolved_name),
-            _ => false,
-        }
-    }
-    let field_type = |ty| layout_field_type(ty, &plan.declaration_spellings, plan).filter(|ty| !has_unresolved_name(ty));
+    let field_type = |ty| layout_field_type(ty, &plan.declaration_spellings, plan).filter(|ty| !has_unresolved_layout_name(ty));
     match ty {
         ValkyrieType::Tuple(types) => {
             let elements = types.iter().map(field_type).collect::<Option<Vec<_>>>()?;
@@ -651,8 +651,12 @@ pub fn is_type_level_marker_field(ty: &ValkyrieType, markers: &BTreeSet<compiler
 /// 确保类型已在计划中有布局：缺失时为 tuple / fixed array 合成并登记新布局。
 pub fn ensure_layout_for_type(plan: &mut AggregateLayoutPlan, ty: &ValkyrieType) -> Option<LayoutId> {
     let key = synthetic_layout_key(ty, plan)?;
+    Some(register_synthetic_layout(plan, key))
+}
+
+pub(crate) fn register_synthetic_layout(plan: &mut AggregateLayoutPlan, key: LayoutKey) -> LayoutId {
     if let Some(&id) = plan.synthetic_layouts.get(&key) {
-        return Some(id);
+        return id;
     }
     let field = |index: usize, ty: &crate::compiler::valkyrie_mir::types::SemanticType| FieldLayout { name: index.to_string(), ty: ty.clone() };
     let (name, fields) = match &key {
@@ -664,7 +668,7 @@ pub fn ensure_layout_for_type(plan: &mut AggregateLayoutPlan, ty: &ValkyrieType)
     };
     let id = layout.id;
     register_layout(plan, layout);
-    Some(id)
+    id
 }
 
 /// Unite/Result/Option 的**声明身份**登记点。

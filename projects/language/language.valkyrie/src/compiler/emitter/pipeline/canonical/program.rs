@@ -317,10 +317,37 @@ pub fn canonical_program_from_semantic_mir(module: &MirModule) -> Result<Valkyri
         .collect::<Result<BTreeMap<_, _>, StructuredDiagnosticSet>>()?;
     linked.fragments = canonical_fragments(module, &linked, &functions, &module.semantic_fragments)?;
     let mut program = ValkyrieMirProgram { linked, mir: ValkyrieMir { module_name: module.name.clone(), functions }, primitive_identities };
+    freeze_closed_tuple_layouts(&mut program);
     // 具体 witness 分派必须在实例化固定点消去为冻结实例身份；目标层不再扫描实例库。
     program.resolve_witness_dispatch().map_err(|error| canonical_error(module, &program, error))?;
     program.validate().map_err(|error| canonical_error(module, &program, error))?;
     Ok(program)
+}
+
+/// Semantic MIR can register tuples with known element layouts early.
+fn freeze_closed_tuple_layouts(program: &mut ValkyrieMirProgram) {
+    use crate::compiler::{
+        emitter::pipeline::type_projection::{lower_type, type_contains_generic_deep},
+        mir::{has_unresolved_layout_name, register_synthetic_layout},
+        valkyrie_mir::{layout::LayoutKey, linked::CanonicalTypeKind, types::SemanticType},
+    };
+
+    // A closed generic element acquires its layout only after nominal
+    // instances have been linked. Complete the structural tuple binding
+    // here so every target sees the same TypeId -> LayoutId fact.
+    for (&ty, record) in &program.linked.types {
+        if !matches!(record.kind, CanonicalTypeKind::Tuple(_) | CanonicalTypeKind::LabeledTuple { .. })
+            || program.linked.aggregate_layout_by_type.contains_key(&ty)
+            || type_contains_generic_deep(program, ty)
+        {
+            continue;
+        }
+        let Ok(SemanticType::Tuple(items)) = lower_type(program, ty) else { continue };
+        if items.iter().any(has_unresolved_layout_name) { continue; }
+        let key = LayoutKey::Tuple(items.into_iter().map(|item| item.contract_key()).collect());
+        let layout = register_synthetic_layout(&mut program.linked.aggregate_layouts, key);
+        program.linked.aggregate_layout_by_type.insert(ty, layout);
+    }
 }
 
 /// 为每个聚合**声明** TypeId 登记 qualified surface spelling。
