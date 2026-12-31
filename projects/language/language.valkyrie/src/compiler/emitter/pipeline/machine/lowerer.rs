@@ -51,6 +51,7 @@ pub(crate) struct SlotPlan {
     local_types: Vec<SemanticType>,
     value_locals: BTreeMap<MirValueId, u16>,
     block_param_locals: BTreeMap<(ValkyrieMirBlockId, usize), u16>,
+    literal_zeroes: BTreeSet<MirValueId>,
     direct_tuple_fields: BTreeMap<MirValueId, Vec<u16>>,
     direct_sum_fields: BTreeMap<MirValueId, [u16; 2]>,
 }
@@ -60,6 +61,7 @@ impl SlotPlan {
         let mut local_types = Vec::new();
         let mut value_locals: BTreeMap<MirValueId, u16> = BTreeMap::new();
         let mut block_param_locals = BTreeMap::new();
+        let mut literal_zeroes = BTreeSet::new();
         let mut visit_block = |block_id: ValkyrieMirBlockId, block: &ValkyrieMirBlock| -> Result<(), String> {
             for (index, (parameter, _)) in block.parameters.iter().enumerate() {
                 let ty = view
@@ -75,6 +77,11 @@ impl SlotPlan {
                 block_param_locals.insert((block_id, index), slot);
             }
             for instruction in &block.instructions {
+                if let ValkyrieMirOperation::LoadConstant { constant: ValkyrieMirConstant::Int(0) } = instruction.operation
+                    && let [output] = instruction.results.as_slice()
+                {
+                    literal_zeroes.insert(*output);
+                }
                 for output in &instruction.results {
                     let ty = view
                         .value_types
@@ -101,7 +108,7 @@ impl SlotPlan {
             }
             visit_block(*block_id, block)?;
         }
-        let mut plan = Self { local_types, value_locals, block_param_locals, direct_tuple_fields: BTreeMap::new(), direct_sum_fields: BTreeMap::new() };
+        let mut plan = Self { local_types, value_locals, block_param_locals, literal_zeroes, direct_tuple_fields: BTreeMap::new(), direct_sum_fields: BTreeMap::new() };
         plan.plan_direct_projections(function);
         Ok(plan)
     }
@@ -304,13 +311,13 @@ struct ManagedFrame<'a> {
 }
 
 /// This representation is valid only for an image using the same managed
-/// allocation and call convention throughout. Unclassified carriers fail
-/// lowering, including any word that could be an unmanaged object address.
+/// allocation and call convention throughout. A typed raw pointer is not a
+/// language object edge. Its use still needs a separate access contract.
 fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, String> {
     match ty {
         SemanticType::Bottom | SemanticType::Unit | SemanticType::Boolean | SemanticType::Character
         | SemanticType::Integer8 { .. } | SemanticType::Integer16 { .. } | SemanticType::Integer32 { .. }
-        | SemanticType::Integer64 { .. } | SemanticType::Float32 | SemanticType::Float64 => Ok(false),
+        | SemanticType::Integer64 { .. } | SemanticType::Float32 | SemanticType::Float64 | SemanticType::RawPointer { .. } => Ok(false),
         SemanticType::Function(_) | SemanticType::Tuple(_) => Ok(true),
         SemanticType::Apply(..) | SemanticType::Nominal { .. }
             if ctx.aggregate_layouts().frozen_layout(ty).is_some()
@@ -738,6 +745,9 @@ impl FunctionLowerer<'_> {
                     .ctx
                     .lower_type(*ty)
                     .map_err(|reason| format!("x86_64 lowering：`Cast` 目标类型投影失败：{reason}：function={}", self.view.symbol))?;
+                if self.managed.is_some() {
+                    self.verify_raw_pointer_cast(*source, &source_ty, &target)?;
+                }
                 self.emit_operand_to_rax(*source)?;
                 self.emit_cast_conversion(&source_ty, &target)?;
                 if matches!(target, SemanticType::Float32 | SemanticType::Float64) {
@@ -985,6 +995,7 @@ impl FunctionLowerer<'_> {
                     &pointee_ty,
                     &self.ctx.linked().aggregate_layouts,
                     self.ctx.sum_layout_by_semantic_type(),
+                    self.managed.is_some(),
                 )
                     .map_err(|reason| format!("x86_64 lowering：PointerDeref {reason}：function={}", self.view.symbol))?;
                 self.emit_operand_to_rax(*pointer)?;
@@ -1018,6 +1029,7 @@ impl FunctionLowerer<'_> {
                     &pointee_ty,
                     &self.ctx.linked().aggregate_layouts,
                     self.ctx.sum_layout_by_semantic_type(),
+                    self.managed.is_some(),
                 )
                     .map_err(|reason| format!("x86_64 lowering：PointerStore {reason}：function={}", self.view.symbol))?;
                 self.emit_operand_to_rdx(*value)?;
@@ -3784,6 +3796,25 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| format!("x86_64 `Cast` 源 SSA 值 {value:?} 缺少冻结语义类型：function={}", self.view.symbol))
     }
 
+    fn verify_raw_pointer_cast(&self, value: MirValueId, source: &SemanticType, target: &SemanticType) -> Result<(), String> {
+        use SemanticType::{Integer64, RawPointer};
+        match (source, target) {
+            (RawPointer { mutable: from, .. }, RawPointer { mutable: to, .. }) if *to && !*from => {
+                Err(format!("raw pointer cast cannot add write permission: function={}", self.view.symbol))
+            }
+            (RawPointer { .. }, RawPointer { .. } | Integer64 { signed: false }) => Ok(()),
+            (RawPointer { .. }, _) => Err(format!("raw pointer observation requires an unsigned address-width integer: function={}", self.view.symbol)),
+            (other, RawPointer { .. }) => {
+                if x64_int_shape(other).is_some() && self.slots.literal_zeroes.contains(&value) {
+                    Ok(())
+                } else {
+                    Err(format!("raw pointer creation requires a literal zero or a typed pointer: function={}", self.view.symbol))
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// 语言层 `as` 的表示转换（整数走 `rax`，浮点走 `xmm0`，结果回写 64 位帧槽）。
     ///
     /// 帧槽不保证处于规范形态：常量以完整 `i64` 落入，32 位运算零扩展结果。
@@ -4173,16 +4204,21 @@ fn virtual_register_slot(name: &str, rax: u16, rcx: u16, rdx: u16) -> Option<u16
 
 /// 原始指针访存形状：返回 (字节宽度, 是否符号扩展)。
 ///
-/// 8 字节帧槽承载的引用/数组/文本/闭包/聚合对象在内存中也只占一个机器字；
-/// 裸指针读写这些槽搬运的是对象引用，不得误认为标量整数或拒绝。
+/// A traced object carrier requires a verified storage operation. Copying
+/// an address-sized carrier via an ordinary pointer would bypass ownership,
+/// reference validation and the collector's edge accounting.
 fn pointer_memory_shape(
     ty: &SemanticType,
     aggregate_layouts: &crate::compiler::valkyrie_mir::layout::AggregateLayoutPlan,
     sum_layouts: &BTreeMap<SemanticType, crate::compiler::valkyrie_mir::layout::SumTypeLayout>,
+    tracing: bool,
 ) -> Result<(u8, bool), String> {
     if is_reference_carrier(ty, aggregate_layouts, sum_layouts)
         || matches!(ty, SemanticType::Utf8 | SemanticType::Utf16 | SemanticType::Array(_) | SemanticType::Function(_))
     {
+        if tracing {
+            return Err(format!("raw pointer cannot access traced object carrier '{ty}'; use authorized typed storage"));
+        }
         return Ok((8, false));
     }
     Ok(match ty {
@@ -4534,17 +4570,53 @@ micro run(value: i64) -> i64 {
     }
 
     #[test]
-    fn managed_win64_rejects_unclassified_carriers() {
+    fn managed_win64_keeps_raw_pointers_out_of_the_object_graph() {
         let source = r#"namespace app;
 using std.primitive;
+structure HostBuffer { address: ◆i64 }
+micro new_buffer(address: ◆i64) -> HostBuffer { return HostBuffer { address: address } }
 [export(name: "run")]
-micro run(address: ◇i64) -> ◇i64 { return address }
+micro run(address: ◆i64) -> i64 {
+    let buffer: HostBuffer = new_buffer(address)
+    let read: ◇i64 = buffer.address as ◇i64
+    let empty: ◇i64 = 0_i64 as ◇i64
+    return read.◇
+}
 "#;
         let platform = X64Platform::windows_x64();
-        lower_source_for_platform(source, platform).expect("unmanaged pointer identity");
-        let error = lower_source_with_runtime(source, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
-        assert!(error.contains("managed Win64 representation is not established"), "unexpected refusal: {error}");
+        let (functions, _) = lower_source_with_runtime(source, platform, Some(NativeRuntimeLink::InImage))
+            .expect("raw external address survives a traced aggregate without becoming an object edge");
+        assert!(functions.iter().any(|fun| fun.instructions.iter().any(|op| matches!(op,
+            X64TextInstruction::LoadMemoryAtRax { width: 8, signed: true }))));
 
+        for (body, expected) in [
+            ("let invalid: ◇i64 = 1_i64 as ◇i64; return invalid.◇", "raw pointer creation requires a literal zero"),
+            ("let invalid: ◆i64 = read as ◆i64; return invalid.◇", "raw pointer cast cannot add write permission"),
+            ("return read as i64", "raw pointer observation requires an unsigned address-width integer"),
+        ] {
+            let invalid = source.replace("return read.◇", body);
+            let error = lower_source_with_runtime(&invalid, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
+            assert!(error.contains(expected), "unexpected refusal: {error}");
+        }
+
+        let traced = r#"namespace app;
+using std.primitive;
+class Cell { value: i64 }
+structure Entry { cell: Cell }
+[export(name: "run")]
+micro run(address: ◆Entry, replacement: Entry) -> Entry {
+    return address.◇
+}
+"#;
+        for attempt in [traced.to_owned(), traced.replace("return address.◇", "address.◆ = replacement; return replacement")] {
+            let error = lower_source_with_runtime(&attempt, platform, Some(NativeRuntimeLink::InImage)).unwrap_err();
+            assert!(error.contains("raw pointer cannot access traced object carrier"), "unexpected refusal: {error}");
+        }
+    }
+
+    #[test]
+    fn managed_win64_rejects_imports_without_a_domain_contract() {
+        let platform = X64Platform::windows_x64();
         let unknown_effects = r#"namespace std.primitive;
 [primitive(std::primitive::u32)] structure u32 {}
 [c("kernel32", "GetCurrentProcessId")] micro external_id() -> u32
