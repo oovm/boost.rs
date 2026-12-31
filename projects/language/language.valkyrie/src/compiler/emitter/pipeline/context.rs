@@ -24,7 +24,7 @@ pub struct CompilerHostProviderBinding {
 
 /// Private source bindings selected for the native guest delivery.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CompilerNativeGuestBindings {
+pub(crate) struct CompilerNativeGuestBindings {
     /// Retain closed bodies without granting a host-callable ABI.
     pub private_callables: Vec<DeclarationKey>,
     /// Select the private body proposed to construct the guest UTF-8 input.
@@ -77,7 +77,7 @@ pub struct CompilerBuildContext {
     /// Explicit runtime selection for managed Win64 Node extensions.
     pub win64_managed_extension: Option<Win64ManagedExtensionDelivery>,
     /// Private source bindings for the selected native delivery.
-    pub native_guest_bindings: CompilerNativeGuestBindings,
+    pub(crate) native_guest_bindings: CompilerNativeGuestBindings,
     /// 装配层已按 target/profile 过滤的 host provider 选择结果。
     pub selected_host_providers: Vec<CompilerHostProviderBinding>,
     /// 因 `[gate(feature = "...")]` 未启用而被排除的 host provider（诊断事实）。

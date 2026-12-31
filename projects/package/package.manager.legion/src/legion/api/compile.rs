@@ -76,7 +76,7 @@ pub fn compile(plan: &LegionBuildPlan, options: CompileOptions) -> LegionResult<
         detail: Some(format!("semantic_groups={}", plan.semantic_group_count)),
     }];
 
-    let driver = match compile_plan_with_delivery(&plan.inner, options.verbose, plan.win64_managed_extension.as_ref(), &plan.native_guest_bindings) {
+    let driver = match compile_plan_with_delivery(&plan.inner, options.verbose, plan.win64_managed_extension.as_ref()) {
         Ok(report) => {
             stages.push(LegionStageStatus { stage: LegionStage::Compile, success: true, detail: Some("emitter driver completed".into()) });
             stages.push(LegionStageStatus { stage: LegionStage::Cache, success: true, detail: None });

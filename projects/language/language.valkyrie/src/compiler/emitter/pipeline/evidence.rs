@@ -135,7 +135,7 @@ pub fn semantic_closure_hash_for_bindings(
 /// Recompute the compiler's source closure for a delivery with private guest
 /// entry points. The requested declaration keys come from the current binding,
 /// not the artifact under verification. Missing keys record a failed plan.
-pub fn semantic_closure_hash_for_delivery(
+pub(crate) fn semantic_closure_hash_for_delivery(
     groups: &[CompilerSourceGroup], bindings: &[CompilerHostProviderBinding], guest_bindings: &CompilerNativeGuestBindings, arch: &str,
 ) -> String {
     // 闭包和摘要使用同一 Compiler 生产者，不能信任调用方提交的摘要。

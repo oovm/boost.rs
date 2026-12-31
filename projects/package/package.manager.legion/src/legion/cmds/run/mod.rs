@@ -10,7 +10,6 @@ use crate::legion::{
 };
 pub use crate::legion::runner::RunContract;
 use compiler_target::{CanonicalAbi, CanonicalTarget, RunnerFamily};
-use language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings;
 use serde::{Deserialize, Serialize};
 use data_checksum::sha2::{Digest, Sha256};
 use std::{
@@ -524,15 +523,9 @@ fn read_compile_evidence_digest(output_dir: &Path) -> LegionResult<Option<Compil
 
 #[doc(hidden)]
 pub fn expected_resolver_compile_evidence(plan: &BuildPlan) -> LegionResult<CompileEvidenceDigest> {
-    expected_resolver_compile_evidence_for_delivery(plan, &CompilerNativeGuestBindings::default())
-}
-
-pub(crate) fn expected_resolver_compile_evidence_for_delivery(
-    plan: &BuildPlan, guest_bindings: &CompilerNativeGuestBindings,
-) -> LegionResult<CompileEvidenceDigest> {
     let groups = compile_source_snapshot(&plan.project.semantic_source_groups)?;
     let host_bindings = crate::legion::workspace::planner::compiler_host_provider_bindings(&plan.project.selected_host_providers)?;
-    Ok(expected_compile_evidence_from_groups(&groups, &host_bindings, guest_bindings, compile_arch(plan)))
+    Ok(expected_resolver_compile_evidence_from_groups(&groups, &host_bindings, compile_arch(plan)))
 }
 
 /// 与 build 阶段共用同一架构键，保证 compile evidence 可比较。
@@ -542,24 +535,15 @@ pub fn expected_resolver_compile_evidence_from_groups(
     host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
     arch: &str,
 ) -> CompileEvidenceDigest {
-    expected_compile_evidence_from_groups(groups, host_bindings, &CompilerNativeGuestBindings::default(), arch)
-}
-
-fn expected_compile_evidence_from_groups(
-    groups: &[compiler_types::compiler_input::CompilerSourceGroup],
-    host_bindings: &[language_valkyrie::compiler::emitter::pipeline::CompilerHostProviderBinding],
-    guest_bindings: &CompilerNativeGuestBindings,
-    arch: &str,
-) -> CompileEvidenceDigest {
     CompileEvidenceDigest {
-        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_delivery(
-            groups, host_bindings, guest_bindings, arch,
+        semantic_closure_hash: language_valkyrie::compiler::emitter::pipeline::semantic_closure_hash_for_bindings(
+            groups, host_bindings, arch,
         ),
         canonical_surface_hash: String::new(),
         host_provider_binding_hash: language_valkyrie::compiler::emitter::pipeline::host_provider_binding_hash_for_bindings(host_bindings),
         generated_source_hash: String::new(),
         win64_managed_runtime_sha256: String::new(),
-        native_guest_utf8_input_binding: guest_bindings.utf8_input_binding_digest(),
+        native_guest_utf8_input_binding: String::new(),
     }
 }
 
