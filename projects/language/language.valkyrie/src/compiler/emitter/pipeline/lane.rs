@@ -190,6 +190,7 @@ pub(crate) struct LaneContext<'a> {
     aggregate_layout_by_type: BTreeMap<TypeId, compiler_types::LayoutId>,
     /// Default dynamic arrays with a closed reference declaration and layout.
     declared_array_references: BTreeSet<TypeId>,
+    nominal_object_references: BTreeSet<TypeId>,
     /// Legacy bridges that have no language array TypeId may look up a
     /// layout by carrier only when it is unambiguous. Guest operations use
     /// their exact TypeId instead. Neither lookup grants storage access.
@@ -271,9 +272,13 @@ impl LaneContext<'_> {
         self.aggregate_layout_by_type.get(&ty).copied()
     }
 
-    /// Proof of the ordinary reference carrier, independent of storage access.
-    pub(crate) fn has_declared_array_reference(&self, ty: TypeId) -> bool {
-        self.declared_array_references.contains(&ty)
+    /// A closed object reference in the selected physical representation.
+    /// This is a root and value-copy fact, never an access or construction grant.
+    pub(crate) fn has_object_reference(&self, ty: TypeId) -> bool {
+        match self.linked().closed_host_representations.get(&ty) {
+            Some(selected) => self.nominal_object_references.contains(selected),
+            None => self.nominal_object_references.contains(&ty) || self.declared_array_references.contains(&ty),
+        }
     }
 
     /// canonical 类型投影（指令携带 `TypeId` 的按需解析）。
@@ -608,17 +613,24 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // array must not validate the private fields of a different representation.
     let mut array_layout_by_element = BTreeMap::new();
     let mut declared_array_references = BTreeSet::new();
-    let declared_array_layouts = canonical.linked.nominal_instances.iter().filter_map(|(instance, item)| {
-        use crate::compiler::valkyrie_mir::linked::NominalValueSemantics;
-        if canonical.linked.array_owner_declaration != Some(item.declaration) || item.semantics != NominalValueSemantics::Reference {
-            return None;
+    let mut nominal_object_references = BTreeSet::new();
+    let mut declared_array_layouts = BTreeSet::new();
+    for (instance, item) in &canonical.linked.nominal_instances {
+        if item.semantics != NominalValueSemantics::Reference { continue; }
+        let Some(&layout) = canonical.linked.aggregate_layout_by_nominal.get(instance) else { continue };
+        if canonical.linked.aggregate_layout_by_type.get(&item.ty) != Some(&layout)
+            || !aggregate_layouts.layout(layout).is_some_and(|layout| layout.storage.is_reference())
+        {
+            continue;
         }
-        let CanonicalTypeKind::Nominal { declaration, arguments } = &canonical.linked.types.get(&item.ty)?.kind else { return None };
-        let [element] = arguments.as_slice() else { return None };
-        if *declaration != item.declaration { return None; }
-        let &layout = canonical.linked.aggregate_layout_by_nominal.get(instance)?;
-        aggregate_layouts.layout(layout)?.storage.is_reference().then_some((*element, layout))
-    }).collect::<BTreeSet<_>>();
+        nominal_object_references.insert(item.ty);
+        if canonical.linked.array_owner_declaration != Some(item.declaration) { continue; }
+        let Some(CanonicalTypeKind::Nominal { declaration, arguments }) =
+            canonical.linked.types.get(&item.ty).map(|record| &record.kind) else { continue };
+        if let [element] = arguments.as_slice() && *declaration == item.declaration {
+            declared_array_layouts.insert((*element, layout));
+        }
+    }
     for (type_id, &layout) in &canonical.linked.aggregate_layout_by_type {
         if let Some(CanonicalTypeKind::Array { element, length: None }) = canonical.linked.types.get(type_id).map(|record| &record.kind) {
             if !canonical.linked.closed_host_representations.contains_key(type_id) && declared_array_layouts.contains(&(*element, layout)) {
@@ -648,6 +660,7 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
         field_type_layouts,
         aggregate_layout_by_type: canonical.linked.aggregate_layout_by_type.clone(),
         declared_array_references,
+        nominal_object_references,
         array_layout_by_element,
         aggregate_layout_by_semantic_type,
         flags_types: canonical.linked.flags_types.clone(),

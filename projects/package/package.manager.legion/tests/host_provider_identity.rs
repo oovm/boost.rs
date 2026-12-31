@@ -495,16 +495,27 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
 }
 [host_provider(std::collection::read)] micro read<U>(value: Representation<U>) -> U { return value.value }
 "#;
-    let source = r#"namespace app;
-[export] micro probe(seed: i64) -> i64 {
-    let array: [i64] = std::collection::create(seed)
-    return std::collection::read(array)
+    let mut source = String::from(r#"namespace app;
+class Envelope { array: [i64] }
+private micro wrap(seed: i64) -> Envelope {
+    return Envelope { array: std::collection::create(seed) }
 }
-"#;
+private micro churn_0(seed: i64) { let temporary = wrap(seed) }
+[export] micro probe(seed: i64, stress: bool) -> i64 {
+    let retained = wrap(seed)
+    if stress { churn_15(971_i64) }
+    return std::collection::read(retained.array)
+}
+"#);
+    // Retain the selected array only through its field during collection.
+    for level in 1..=15 {
+        let lower = level - 1;
+        source.push_str(&format!("private micro churn_{level}(seed: i64) {{ churn_{lower}(seed); churn_{lower}(seed) }}\n"));
+    }
     let target = "x86_64-pc-windows-msvc";
     write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
     write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider)], target, Some("library"));
-    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", &source)], target, Some("library"));
     let delivery = selected_test_heap();
     for (output, heap) in [("ordinary", None), ("traced", Some(delivery))] {
         let request = plan_with_delivery(PlanRequest {
@@ -516,7 +527,10 @@ fn selected_array_provider_carries_values_without_the_default_storage() {
         let run = Command::new("node").args(["-e", r#"
             const assert = require('node:assert/strict');
             const addon = require(process.argv[1]);
-            for (const seed of [-45n, 14n]) assert.equal(addon.probe(seed), seed);
+            for (const seed of [-45n, 14n]) {
+                assert.equal(addon.probe(seed, false), seed);
+                assert.equal(addon.probe(seed, true), seed);
+            }
         "#, artifact.as_str()]).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     }

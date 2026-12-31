@@ -58,12 +58,7 @@ pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Opti
     if matches!(linked.types.get(&ty).map(|row| &row.kind), Some(CanonicalTypeKind::Function { .. })) {
         return true;
     }
-    let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
-    ctx.has_declared_array_reference(ty) || (
-        linked.nominal_instances.values().any(|item| item.ty == selected && item.semantics == NominalValueSemantics::Reference)
-        && ctx.layout_for_type(ty).and_then(|id| ctx.aggregate_layouts().layout(id))
-            .is_some_and(|layout| layout.storage == StorageKind::Reference)
-    )
+    ctx.has_object_reference(ty)
 }
 
 fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<(LayoutId, bool)> {
