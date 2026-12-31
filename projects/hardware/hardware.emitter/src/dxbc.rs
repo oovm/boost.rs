@@ -590,6 +590,11 @@ impl ShaderWriter {
         self.op(Opcode::DclInputPs, LINEAR_INTERPOLATION, &[Operand::input(slot, Select::Mask(components))]);
     }
 
+    /// `dcl_input_ps v<slot>.<components>` with constant interpolation (`nointerpolation`).
+    pub(crate) fn dcl_input_ps_constant(&mut self, slot: u32, components: u8) {
+        self.op(Opcode::DclInputPs, 0, &[Operand::input(slot, Select::Mask(components))]);
+    }
+
     /// `dcl_output o<slot>.<components>`.
     pub(crate) fn dcl_output(&mut self, slot: u32, components: u8) {
         self.op(Opcode::DclOutput, 0, &[Operand::output(slot, Select::Mask(components))]);

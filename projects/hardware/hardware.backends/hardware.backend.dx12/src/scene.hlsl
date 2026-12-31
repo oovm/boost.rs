@@ -24,7 +24,8 @@ struct SceneFragment {
     float2 uv : TEXCOORD0;
     float2 lightmap_uv : TEXCOORD1;
     float4 color : COLOR;
-    float id : ID;
+    // 对象编号必须是整数原样直通，禁止插值，也不得经过任何 float 转换。
+    nointerpolation uint id : ID;
 };
 
 SceneFragment vs_main(SceneVertex vertex) {
@@ -43,7 +44,7 @@ SceneFragment vs_main(SceneVertex vertex) {
     fragment.uv = vertex.uv;
     fragment.lightmap_uv = vertex.lightmap_uv;
     fragment.color = vertex.vertex_color * vertex.instance_color;
-    fragment.id = float(vertex.object);
+    fragment.id = vertex.object;
     return fragment;
 }
 
@@ -59,6 +60,6 @@ ScenePixel ps_main(SceneFragment fragment) {
     if (params.x >= 0.0 && color.a < params.x) discard;
     ScenePixel pixel;
     pixel.color = color;
-    pixel.id = uint(fragment.id);
+    pixel.id = fragment.id;
     return pixel;
 }

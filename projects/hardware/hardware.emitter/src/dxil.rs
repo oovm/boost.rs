@@ -585,9 +585,8 @@ fn probe3d_vertex_module() -> Vec<u8> {
     }
     shader.op(Opcode::Mov, 0, &[Operand::output(0, Select::Mask(ALL)), Operand::temp(2, Select::ALL)]);
     shader.op(Opcode::Mov, 0, &[Operand::output(1, Select::Mask(ALL)), Operand::input(1, Select::ALL)]);
-    // ID = float(SV_InstanceID + 1), so a cleared id target reads 0 for "no geometry".
-    // It travels as a float varying to keep interpolation modifiers uniform; the
-    // pixel shader converts it to uint for SV_Target1.
+    // ID = uint(SV_InstanceID + 1), so a cleared id target reads 0 for "no geometry".
+    // The id stays an uninterpolated uint through the whole pipeline.
     shader.op(
         Opcode::IAdd,
         0,
@@ -597,7 +596,6 @@ fn probe3d_vertex_module() -> Vec<u8> {
             Operand::immediate(&[1, 0, 0, 0]),
         ],
     );
-    shader.op(Opcode::Utof, 0, &[Operand::temp(3, Select::Mask(one(X))), Operand::temp(3, Select::Scalar(X))]);
     shader.op(Opcode::Mov, 0, &[Operand::output(2, Select::Mask(one(X))), Operand::temp(3, Select::Scalar(X))]);
     shader.op(Opcode::Ret, 0, &[]);
 
@@ -664,7 +662,7 @@ fn probe3d_vertex_module() -> Vec<u8> {
             name: "ID",
             semantic_index: 0,
             system_value: 0,
-            component_type: COMPONENT_FLOAT,
+            component_type: COMPONENT_UINT,
             register: 2,
             mask: one(X),
             read_mask: 0,
@@ -693,12 +691,12 @@ fn probe3d_pixel_module() -> Vec<u8> {
     let mut shader = ShaderWriter::new(Stage::Pixel, 0);
     shader.refactoring_allowed();
     shader.dcl_input_ps_linear(1, ALL);
-    shader.dcl_input_ps_linear(2, one(X));
+    shader.dcl_input_ps_constant(2, one(X));
     shader.dcl_output(0, ALL);
     shader.dcl_output(1, one(X));
     shader.op(Opcode::Mov, 0, &[Operand::output(0, Select::Mask(ALL)), Operand::input(1, Select::ALL)]);
-    // FtoU keeps the uint target exact for every instance id a 24-bit float can hold.
-    shader.op(Opcode::FtoU, 0, &[Operand::output(1, Select::Mask(one(X))), Operand::input(2, Select::Scalar(X))]);
+    // 对象编号是无插值 uint：逐位拷入 R32_UINT 目标，不做任何浮点转换。
+    shader.op(Opcode::Mov, 0, &[Operand::output(1, Select::Mask(one(X))), Operand::input(2, Select::Scalar(X))]);
     shader.op(Opcode::Ret, 0, &[]);
 
     let inputs = [
@@ -724,7 +722,7 @@ fn probe3d_pixel_module() -> Vec<u8> {
             name: "ID",
             semantic_index: 0,
             system_value: 0,
-            component_type: COMPONENT_FLOAT,
+            component_type: COMPONENT_UINT,
             register: 2,
             mask: one(X),
             read_mask: one(X),
@@ -878,8 +876,7 @@ fn scene_vertex_module() -> Vec<u8> {
     }
     shader.op(Opcode::Mov, 0, &[Operand::output(0, Select::Mask(ALL)), Operand::temp(2, Select::ALL)]);
     shader.op(Opcode::Mov, 0, &[Operand::output(1, Select::Mask(ALL)), Operand::input(5, Select::ALL)]);
-    shader.op(Opcode::Utof, 0, &[Operand::temp(3, Select::Mask(one(X))), Operand::input(6, Select::Scalar(X))]);
-    shader.op(Opcode::Mov, 0, &[Operand::output(2, Select::Mask(one(X))), Operand::temp(3, Select::Scalar(X))]);
+    shader.op(Opcode::Mov, 0, &[Operand::output(2, Select::Mask(one(X))), Operand::input(6, Select::Scalar(X))]);
     shader.op(Opcode::Ret, 0, &[]);
 
     let mut inputs = vec![SignatureElement {
@@ -943,7 +940,7 @@ fn scene_vertex_module() -> Vec<u8> {
             name: "ID",
             semantic_index: 0,
             system_value: 0,
-            component_type: COMPONENT_FLOAT,
+            component_type: COMPONENT_UINT,
             register: 2,
             mask: one(X),
             read_mask: 0,

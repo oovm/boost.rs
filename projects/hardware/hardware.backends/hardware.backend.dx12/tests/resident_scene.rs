@@ -240,6 +240,72 @@ fn material_colour_depth_and_object_ids_reach_the_targets() {
 }
 
 #[test]
+fn object_ids_above_f24_survive_the_uint_pipeline_bit_exactly() {
+    let Some(backend) = open()
+    else {
+        return;
+    };
+    // 反例：旧 scene.hlsl 在 VS→PS 间用 float 传对象编号，2²⁴ 与 2²⁴+1 会被舍入成同一个值，
+    // u32::MAX 也会失真。这里让四个高位编号同屏，并覆盖遮挡、透明混合与空背景。
+    let desc = ResidentSceneDesc {
+        geometries: vec![quad_geometry(1)],
+        materials: vec![
+            SceneMaterial { id: 1, rgba: [0.0, 1.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
+            SceneMaterial { id: 2, rgba: [1.0, 0.0, 0.0, 1.0], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
+            SceneMaterial { id: 3, rgba: [1.0, 1.0, 1.0, 0.5], texture: None, lightmap: None, alpha_cutoff: None, blend: SceneBlendMode::Alpha },
+        ],
+        shadow_size: 256,
+    };
+    const F24: u32 = 1 << 24;
+    const F24_PLUS_ONE: u32 = (1 << 24) + 1;
+    const REGISTRY_ID: u32 = 930_168_949;
+    const MAX_ID: u32 = u32::MAX;
+    let mut scene = backend.resident_scene(&desc).expect("scene");
+    // 左后绿面被左前红面局部遮挡；中右是半透明面；最右是不透明最大编号面。
+    scene.add_instance(&ResidentInstance { object: F24, geometry: 1, material: 1, transform: transform(0.22, -0.75, 0.0, 0.6) }).expect("back");
+    scene.add_instance(&ResidentInstance { object: F24_PLUS_ONE, geometry: 1, material: 2, transform: transform(0.10, -0.65, 0.0, 0.2) }).expect("front");
+    scene.add_instance(&ResidentInstance { object: REGISTRY_ID, geometry: 1, material: 3, transform: transform(0.20, -0.15, 0.0, 0.5) }).expect("translucent");
+    scene.add_instance(&ResidentInstance { object: MAX_ID, geometry: 1, material: 1, transform: transform(0.25, 0.60, 0.0, 0.5) }).expect("max");
+    scene.define_view(&view("main", 128, 64, IDENTITY)).expect("view");
+    scene
+        .set_visibility(
+            "main",
+            &[
+                ViewVisibility { object: F24, lod: 0 },
+                ViewVisibility { object: F24_PLUS_ONE, lod: 0 },
+                ViewVisibility { object: REGISTRY_ID, lod: 0 },
+                ViewVisibility { object: MAX_ID, lod: 0 },
+            ],
+        )
+        .expect("visibility");
+    scene.render("main").expect("render");
+
+    let ids = scene.read_ids_region("main", (0, 0, 128, 64)).expect("read all ids");
+    assert_eq!(ids.len(), 128 * 64);
+    let at = |x: usize, y: usize| ids[y * 128 + x];
+    assert_eq!(at(3, 32), F24, "exposed back quad keeps its exact id");
+    assert_eq!(at(22, 32), F24_PLUS_ONE, "front quad must not collapse onto 2^24");
+    assert_eq!(at(54, 32), REGISTRY_ID, "translucent quad keeps the registry id bit-exactly");
+    assert_eq!(at(102, 32), MAX_ID, "u32::MAX survives without truncation");
+    assert_eq!(at(124, 32), 0, "empty background stays zero");
+    assert_eq!(at(0, 0), 0, "empty corner stays zero");
+    let allowed = [0, F24, F24_PLUS_ONE, REGISTRY_ID, MAX_ID];
+    let stray: Vec<(usize, u32)> = ids
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !allowed.contains(id))
+        .map(|(index, id)| (index, *id))
+        .take(8)
+        .collect();
+    assert!(stray.is_empty(), "no rounded or partial object ids may appear: {stray:?}");
+
+    let (width, height, color) = scene.read_color("main").expect("read colour");
+    assert_eq!((width, height), (128, 64));
+    assert_eq!(pixel(&color, 128, 3, 32), [0, 255, 0, 255], "back green visible left of the front quad");
+    assert_eq!(pixel(&color, 128, 22, 32), [255, 0, 0, 255], "front red occludes the back quad");
+}
+
+#[test]
 fn two_views_share_geometry_and_rotating_the_closeup_leaves_the_main_view_alone() {
     let Some(backend) = open()
     else {
