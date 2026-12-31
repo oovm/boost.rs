@@ -41,22 +41,33 @@ pub struct OffscreenQuad {
     pub texture: Option<OffscreenTexture>,
     /// 归一化 UV 子区 `[u0, v0, u1, v1]`（左上原点，缺省整幅 `0..=1`）。
     pub uv: [f32; 4],
+    /// 绕枢轴逆时针旋转弧度（屏幕坐标，缺省 0）。
+    pub rotation_rad: f32,
+    /// 旋转枢轴相对 `min` 左上角的像素偏移（缺省 `[0, 0]`）。
+    pub pivot: [f32; 2],
 }
 
 impl OffscreenQuad {
     /// 构造一个纯色四边形。
     pub const fn new(min: [f32; 2], max: [f32; 2], color: [f32; 4]) -> Self {
-        Self { min, max, color, texture: None, uv: [0.0, 0.0, 1.0, 1.0] }
+        Self { min, max, color, texture: None, uv: [0.0, 0.0, 1.0, 1.0], rotation_rad: 0.0, pivot: [0.0, 0.0] }
     }
 
     /// 构造一个带纹理的四边形（全幅 UV `0..=1`）。
     pub const fn textured(min: [f32; 2], max: [f32; 2], color: [f32; 4], texture: OffscreenTexture) -> Self {
-        Self { min, max, color, texture: Some(texture), uv: [0.0, 0.0, 1.0, 1.0] }
+        Self { min, max, color, texture: Some(texture), uv: [0.0, 0.0, 1.0, 1.0], rotation_rad: 0.0, pivot: [0.0, 0.0] }
     }
 
-    /// 指定纹理子区 UV（归一化，右上角无关；左上为 `(u0, v0)`，右下为 `(u1, v1)`）。
+    /// 指定纹理子区 UV（归一化，左上为 `(u0, v0)`，右下为 `(u1, v1)`）。
     pub const fn with_uv(mut self, uv: [f32; 4]) -> Self {
         self.uv = uv;
+        self
+    }
+
+    /// 指定绕枢轴（相对 `min` 左上角像素）的逆时针旋转弧度。
+    pub const fn with_rotation(mut self, rotation_rad: f32, pivot: [f32; 2]) -> Self {
+        self.rotation_rad = rotation_rad;
+        self.pivot = pivot;
         self
     }
 }
@@ -102,6 +113,9 @@ impl OffscreenScene {
             }
             if !quad.uv.iter().all(|v| v.is_finite()) {
                 return Err(OffscreenError::InvalidScene("quad uv must be finite".to_string()));
+            }
+            if !quad.rotation_rad.is_finite() || !quad.pivot.iter().all(|v| v.is_finite()) {
+                return Err(OffscreenError::InvalidScene("quad rotation and pivot must be finite".to_string()));
             }
             if let Some(texture) = &quad.texture {
                 if texture.width == 0 || texture.height == 0 {
@@ -295,9 +309,33 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             let object = index as u32 + 1;
             let geometry = index as u64 + 1;
             let [u0, v0, u1, v1] = quad.uv;
+            let rotated = quad.rotation_rad.abs() > 1e-6;
+            let geometry_positions = if rotated {
+                let cx = quad.min[0] + quad.pivot[0];
+                let cy = quad.min[1] + quad.pivot[1];
+                let (sin, cos) = quad.rotation_rad.sin_cos();
+                let corner = |x: f32, y: f32| {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    // 屏幕 y 向下：逆时针旋转对应 y 分量取反。
+                    let rx = cx + dx * cos + dy * sin;
+                    let ry = cy - dx * sin + dy * cos;
+                    [rx / w * 2.0 - 1.0, 1.0 - ry / h * 2.0, 0.0]
+                };
+                vec![
+                    corner(quad.min[0], quad.min[1]),
+                    corner(quad.max[0], quad.min[1]),
+                    corner(quad.max[0], quad.max[1]),
+                    corner(quad.min[0], quad.min[1]),
+                    corner(quad.max[0], quad.max[1]),
+                    corner(quad.min[0], quad.max[1]),
+                ]
+            } else {
+                vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]]
+            };
             geometries.push(SceneGeometry {
                 id: geometry,
-                positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+                positions: geometry_positions,
                 // 上传纹理原点在左上，DX12 采样 v 向上；顶边取 v0，底边取 v1。
                 uvs: vec![[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]],
                 colors: Vec::new(),
@@ -320,7 +358,11 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
                 object,
                 geometry,
                 material,
-                transform: [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, z, 1.0]],
+                transform: if rotated {
+                    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, z, 1.0]]
+                } else {
+                    [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, z, 1.0]]
+                },
             });
             visible.push(ViewVisibility { object, lod: 0 });
         }
