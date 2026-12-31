@@ -74,7 +74,16 @@ float4 ps_sky(SkyOut input) : SV_Target {
             }
         }
         uv = uv / max(major, 1e-6) * 0.5 + 0.5;
-        float2 atlas_uv = float2((face + uv.x) / 6.0, 1.0 - uv.y);
+        // Clamp sampling to each tile's texel centers: GPU linear filtering must not
+        // blend across neighbouring tiles at cube edges or at the atlas borders.
+        uint atlas_width = 1;
+        uint atlas_height = 1;
+        sky_atlas.GetDimensions(atlas_width, atlas_height);
+        float tile = max(float(atlas_height), 1.0);
+        float2 atlas_px = float2(
+            face * tile + clamp(uv.x * tile, 0.5, tile - 0.5),
+            clamp((1.0 - uv.y) * tile, 0.5, tile - 0.5));
+        float2 atlas_uv = atlas_px / float2(float(atlas_width), float(atlas_height));
         return float4(sky_atlas.Sample(sky_sampler, atlas_uv).rgb, 1.0);
     }
     float3 p = max(direction, 0.0);
