@@ -494,6 +494,16 @@ mod tests {
             for (i, value) in [[0, 17], [1, saved.addr()], [1, gap.addr()], [1, other.addr()]].into_iter().enumerate() {
                 assert_eq!(write(owner, i, value, 1), Status::Ok);
             }
+            let mut length = usize::MAX;
+            assert_eq!(nyar_gc_v0_storage_capacity(heap.0, owner, &mut length), Status::Ok);
+            assert_eq!(length, 6);
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, owner, &mut length), Status::Ok);
+            assert_eq!(length, 4);
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, owner, (&mut length as *mut usize).cast::<u8>().wrapping_add(1).cast()),
+                Status::InvalidArgument);
+            assert_eq!(length, 4);
+            let read_view = |holder, index, out: &mut [usize; 2]| nyar_gc_v0_storage_read_view(heap.0, holder, index, out.as_mut_ptr().cast(), 2 * word);
+            let replace_view = |holder, index, value: [usize; 2]| nyar_gc_v0_storage_replace_view(heap.0, holder, index, value.as_ptr().cast(), 2 * word);
             assert_eq!(nyar_gc_v0_storage_view(heap.0, left, owner, 1, 2, 0), Status::Ok);
             assert_eq!(nyar_gc_v0_storage_view(heap.0, right, owner, 3, 4, 1), Status::Ok);
             let (mut direct, mut count) = (ptr::null_mut(), 99);
@@ -501,16 +511,23 @@ mod tests {
             assert_eq!((direct, count), (ptr::null_mut(), 99));
             assert_eq!(nyar_gc_v0_storage_view(heap.0, forged, left, 0, 1, 1), Status::InvalidArgument);
             assert_eq!(nyar_gc_v0_retain_trace_window(heap.0, forged, left, 0, 1), Status::InvalidArgument);
-            assert_eq!(write(left, 0, [0, 99], 0), Status::InvalidArgument);
-            assert_eq!(write(right, 0, [1, 1], 0), Status::UnknownReference);
-            assert_eq!(read(right, 0, &mut out), Status::Ok);
+            assert_eq!(read_view(owner, 1, &mut out), Status::InvalidArgument);
+            assert_eq!(out, [usize::MAX; 2], "owner rejected without touching output");
+            assert_eq!(replace_view(owner, 1, [0, 99]), Status::InvalidArgument);
+            assert_eq!(replace_view(left, 0, [0, 99]), Status::InvalidArgument);
+            assert_eq!(replace_view(right, 0, [1, 1]), Status::UnknownReference);
+            assert_eq!(read_view(right, 0, &mut out), Status::Ok);
             assert_eq!(out, [1, other.addr()]);
             assert_eq!(nyar_gc_v0_storage_truncate(heap.0, owner, 0), Status::Ok);
             let mut swept = 0;
             assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
             assert_eq!(swept, 2, "gap and failed view holder are unreachable");
             assert_eq!(read(owner, 1, &mut out), Status::InvalidArgument);
-            assert_eq!(read(left, 0, &mut out), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, owner, &mut length), Status::Ok);
+            assert_eq!(length, 0);
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, left, &mut length), Status::Ok);
+            assert_eq!(length, 1);
+            assert_eq!(read_view(left, 0, &mut out), Status::Ok);
             assert_eq!(out, [1, saved.addr()]);
             assert_eq!(read(right, 0, &mut out), Status::Ok);
             assert_eq!(out, [1, other.addr()]);
@@ -526,7 +543,7 @@ mod tests {
             assert_eq!(swept, 1, "only the previous owner dies");
             assert_eq!(read(right, 0, &mut out), Status::Ok);
             assert_eq!(out, [1, other.addr()]);
-            assert_eq!(write(right, 0, [0, other.addr()], 0), Status::Ok);
+            assert_eq!(replace_view(right, 0, [0, other.addr()]), Status::Ok);
             assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
             assert_eq!(swept, 1, "an inactive conditional word does not keep its former payload");
             assert_eq!(nyar_gc_v0_borrow_plain_storage_view(heap.0, replacement, 1, 0, &mut direct, &mut count), Status::InvalidArgument);
@@ -541,6 +558,7 @@ mod tests {
             assert_eq!(swept, 1, "the plain view, not the old owner, retains the backing");
             assert_eq!(slice::from_raw_parts(direct, count), &[0, 0xfc]);
             let mut byte = core::mem::MaybeUninit::<u8>::uninit();
+            assert_eq!(nyar_gc_v0_storage_read_view(heap.0, plain_view, 1, byte.as_mut_ptr(), 1), Status::InvalidArgument);
             assert_eq!(nyar_gc_v0_storage_read(heap.0, plain_view, 1, byte.as_mut_ptr(), 1), Status::Ok);
             assert_eq!(byte.assume_init(), 0xfc);
             assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);

@@ -304,6 +304,22 @@ fn verify_literal_constructor_closure(ctx: &LaneContext, constructor: ItemInstan
     Ok(())
 }
 
+fn verified_storage_operations(
+    ctx: &LaneContext<'_>, utf8: Option<compiler_types::LayoutId>,
+) -> std::result::Result<(super::plain_storage::VerifiedOperations, super::typed_storage::VerifiedOperations), String> {
+    let mut plain = super::plain_storage::verify(ctx, utf8)?;
+    let mut typed = super::typed_storage::verify(ctx, utf8)?;
+    typed.retain(|&instance, operation| {
+        if let Some(direct) = operation.direct_window_access() {
+            plain.insert(instance, direct);
+            false
+        } else {
+            true
+        }
+    });
+    Ok((plain, typed))
+}
+
 /// 冻结导出面 → 目标私有宿主扩展输入（不编组宿主包装体、不编码、不写容器）。
 pub(crate) fn build_extension_input(
     ctx: &LaneContext, resolved: &ResolvedTarget, managed: bool, utf8_input_constructor: Option<ItemInstanceId>,
@@ -375,8 +391,11 @@ pub(crate) fn build_extension_input(
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
-    let plain_operations = if managed { super::plain_storage::verify(ctx, text_constructor.map(|(_, layout)| layout))? } else { Default::default() };
-    let typed_operations = if managed { super::typed_storage::verify(ctx, text_constructor.map(|(_, layout)| layout))? } else { Default::default() };
+    let (plain_operations, typed_operations) = if managed {
+        verified_storage_operations(ctx, text_constructor.map(|(_, layout)| layout))?
+    } else {
+        Default::default()
+    };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
         text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
     })?;
@@ -619,7 +638,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert!(position("nyar_gc_v0_safepoint") < position("nyar_gc_v0_copy_byte_window_to_storage"));
                 }
                 assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), scalar_loads);
-                let plain = super::super::plain_storage::verify(&ctx, Some(layout))?;
+                let (plain, typed) = super::verified_storage_operations(&ctx, Some(layout))?;
                 if !plain.is_empty() {
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect"))).unwrap();
                     let inspect = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
@@ -645,6 +664,18 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), 2);
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_safepoint"] {
                         assert_eq!(calls(symbol), 0);
+                    }
+                    for (function, plain_word) in [("read_kept_word", true), ("get_text", false)] {
+                        let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with(function))).expect(function);
+                        let body = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                            platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &typed, Some((instances[0], layout)))?;
+                        let calls = |symbol| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+                        assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), usize::from(plain_word));
+                        assert_eq!(calls("nyar_gc_v0_storage_read_view"), usize::from(!plain_word));
+                        assert_eq!(calls("nyar_gc_v0_storage_read"), 0);
+                        assert_eq!(calls("nyar_gc_v0_safepoint"), 0);
+                        assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 8, signed: true })).count(),
+                            usize::from(plain_word));
                     }
                     for (function, materializes) in [("load_fixup", true), ("store_fixup", false), ("copy_adjacent", false)] {
                         let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with(function))).expect(function);
@@ -849,8 +880,12 @@ private micro keep_typed<T>(owner: Reservation<T>, start: u64, end: u64) -> Reta
 private micro typed_length<T>(view: RetainedView<T>) -> u64
 [runtime("typed-storage/v0", "truncate")]
 private micro truncate_typed<T>(mut owner: Reservation<T>, size: u64) -> unit
-[runtime("fixed-plain-storage/v0", "load")]
-private micro load_retained_word(view: RetainedView<i64>, index: u64) -> i64
+[runtime("typed-storage/v0", "load_view")]
+private micro read_retained<T>(view: RetainedView<T>, index: u64) -> T
+[runtime("typed-storage/v0", "replace_view")]
+private micro replace_retained<T>(mut view: RetainedView<T>, index: u64, value: T) -> unit
+[runtime("typed-storage/v0", "view_mut")]
+private micro keep_writable<T>(mut owner: Reservation<T>, start: u64, end: u64) -> RetainedView<T>
 private micro add_typed<T>(mut owner: Reservation<T>, index: u64, value: T) { append_typed(owner, index, value) }
 private micro keep_second<T>(owner: Reservation<T>) -> RetainedView<T> { return keep_typed(owner, 1_u64, 2_u64) }
 private micro clear_typed<T>(mut owner: Reservation<T>) { truncate_typed(owner, 0_u64) }
@@ -859,19 +894,21 @@ private micro keep_words(value: i64) -> RetainedView<i64> {
     let mut owner: Reservation<i64> = reserve_typed::<i64>(9_u64)
     add_typed(owner, 0_u64, 10_i64)
     add_typed(owner, 1_u64, value)
-    let view: RetainedView<i64> = keep_second(owner)
+    let view: RetainedView<i64> = second_writable_word(owner)
     clear_typed(owner)
     return view
 }
-private micro read_kept_word(view: RetainedView<i64>) -> i64 { return load_retained_word(view, 0_u64) }
+private micro second_writable_word(mut owner: Reservation<i64>) -> RetainedView<i64> { return keep_writable(owner, 1_u64, 2_u64) }
+private micro read_kept_word(view: RetainedView<i64>) -> i64 { return read_retained(view, 0_u64) }
+private micro replace_kept_word(mut view: RetainedView<i64>, value: i64) { replace_retained(view, 0_u64, value) }
 [export] micro retained_word(value: i64, stress: bool) -> i64 {
-    let view: RetainedView<i64> = keep_words(value)
+    let mut view: RetainedView<i64> = keep_words(value)
+    let earlier: i64 = read_kept_word(view)
+    replace_kept_word(view, add_word(earlier, 6_i64))
     if stress { churn_15(41_i64) }
     return add_word(read_kept_word(view), retained_count(view))
 }
-[runtime("typed-storage/v0", "load")]
-private micro load_text(view: RetainedView<utf8>, index: u64) -> utf8
-private micro get_text(view: RetainedView<utf8>) -> utf8 { return load_text(view, 0_u64) }
+private micro get_text(view: RetainedView<utf8>) -> utf8 { return read_retained(view, 0_u64) }
 private micro hold_text(text: utf8) -> RetainedView<utf8> {
     let mut reservation: Reservation<utf8> = reserve_typed::<utf8>(2_u64)
     add_typed(reservation, 0_u64, text)
@@ -1040,10 +1077,6 @@ private micro truncate_callbacks(mut owner: Reservation<Callback>, count: u64) -
 private micro readonly_callbacks(owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
 [runtime("typed-storage/v0", "view_mut")]
 private micro writable_callbacks(mut owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
-[runtime("typed-storage/v0", "load")]
-private micro load_callback(view: RetainedView<Callback>, index: u64) -> Callback
-[runtime("typed-storage/v0", "replace")]
-private micro replace_callback(mut view: RetainedView<Callback>, index: u64, item: Callback) -> unit
 private micro captured(value: i64) -> Callback {
     let cell: CapturedValue = CapturedValue { value: value }
     return micro() -> i64 { return cell.value }
@@ -1053,10 +1086,10 @@ private micro truncate_items(mut owner: Reservation<Callback>) { truncate_callba
 private micro left_items(owner: Reservation<Callback>, end: u64) -> RetainedView<Callback> { return readonly_callbacks(owner, 1_u64, end) }
 private micro right_items(mut owner: Reservation<Callback>) -> RetainedView<Callback> { return writable_callbacks(owner, 3_u64, 4_u64) }
 private micro read_item(view: RetainedView<Callback>) -> i64 {
-    let call: Callback = load_callback(view, 0_u64)
+    let call: Callback = read_retained(view, 0_u64)
     return call()
 }
-private micro replace_item(mut view: RetainedView<Callback>, value: i64) { replace_callback(view, 0_u64, captured(value)) }
+private micro replace_item(mut view: RetainedView<Callback>, value: i64) { replace_retained(view, 0_u64, captured(value)) }
 private micro old_items(seed: i64, end: u64) -> (RetainedView<Callback>, RetainedView<Callback>) {
     let mut owner: Reservation<Callback> = reserve_callbacks(4_u64)
     append_item(owner, 0_u64, 101_i64)
@@ -1194,9 +1227,9 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
             (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
             (bulk_source.replace("copy_word_ranges(mut destination:", "copy_word_ranges(destination:"), "fixed storage write requires a mutable entry view"),
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
-            (bulk_source.replace("load_callback(view, 0_u64)", "load_callback(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
-            (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid typed storage operation signature"),
-            (bulk_source.replace("[runtime(\"fixed-plain-storage/v0\", \"load\")]\nprivate micro load_retained_word", "[runtime(\"typed-storage/v0\", \"load\")]\nprivate micro load_retained_word"),
+            (bulk_source.replace("let call: Callback = read_retained(view, 0_u64)", "let call: Callback = read_retained(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
+            (bulk_source.replace("private micro replace_retained<T>(mut view:", "private micro replace_retained<T>(view:"), "invalid typed storage operation signature"),
+            (bulk_source.replace("[runtime(\"typed-storage/v0\", \"load_view\")]", "[runtime(\"typed-storage/v0\", \"load\")]"),
                 "invalid typed storage operation signature"),
             (bulk_source.replace("filled_fixups(2_u64, initial)", "allocate_scalar::<Fixup>(2_u64)"), "invalid fixed storage operation signature"),
             (bulk_source.replace("section: u32 }", "section: u32, cell: CapturedValue }")
@@ -1237,7 +1270,7 @@ for (const [count, index] of [[0n, 0n], [5n, 5n], [5n, -1n], [-1n, 0n]]) {
     assert.equal(addon.checkedFixup(5n, 4n), 23n);
 }
 for (const stress of [false, true]) {
-    assert.equal(addon.retainedWord(4294967307n, stress), 4294967308n);
+    assert.equal(addon.retainedWord(4294967307n, stress), 4294967314n);
     for (const seed of [73n, 4294967307n, -1n]) {
         assert.equal(addon.adjacentFixups(seed, stress), BigInt.asUintN(32, seed) + 48n);
     }

@@ -21,8 +21,8 @@ pub(super) enum Access {
     Truncate,
     Capacity,
     Length,
-    Load,
-    Replace,
+    Load { fixed: bool },
+    Replace { fixed: bool },
     Append,
 }
 
@@ -31,8 +31,8 @@ impl Access {
         match self {
             Self::Reserve(_) => None,
             Self::View { writable, .. } => Some(writable),
-            Self::Capacity | Self::Length | Self::Load => Some(false),
-            Self::Truncate | Self::Replace | Self::Append => Some(true),
+            Self::Capacity | Self::Length | Self::Load { .. } => Some(false),
+            Self::Truncate | Self::Replace { .. } | Self::Append => Some(true),
         }
     }
 }
@@ -46,7 +46,23 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
-            || (matches!(self.access, Access::Load) && matches!(self.element, Element::Record { .. } | Element::Sum { .. }))
+            || (matches!(self.access, Access::Load { .. }) && matches!(self.element, Element::Record { .. } | Element::Sum { .. }))
+    }
+
+    /// Only fixed holders can cache an address and bound across safepoints.
+    /// The verifier below has already checked the equivalent entry SSA proof.
+    pub(super) fn direct_window_access(self) -> Option<plain_storage::Operation> {
+        let access = match self.access {
+            Access::Load { fixed: true } => plain_storage::Access::Load,
+            Access::Replace { fixed: true } => plain_storage::Access::Store,
+            _ => return None,
+        };
+        let element = match self.element {
+            Element::Scalar { .. } | Element::Record { has_references: false, .. } | Element::Sum { has_references: false, .. } => self.element,
+            Element::RawPointer => Element::Scalar { width: 8, signed: false },
+            _ => return None,
+        };
+        Some(plain_storage::Operation { access, element })
     }
 }
 
@@ -87,9 +103,17 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
             ("capacity", [_], [false]) if import.return_type == size => Access::Capacity,
             ("length", [_], [false]) if import.return_type == size => Access::Length,
             ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Access::Truncate,
-            ("load", [_, _], [false, false]) if admits_slot_access && argument_is_size(1) && signature.return_type == element => Access::Load,
-            ("replace" | "append", [_, _, value], [true, false, false]) if unit && argument_is_size(1) && *value == element =>
-                if role == "append" { Access::Append } else if admits_slot_access { Access::Replace } else { return Err(invalid()); },
+            ("load" | "load_view", [_, _], [false, false])
+                if (role == "load_view" || admits_slot_access) && argument_is_size(1) && signature.return_type == element =>
+                Access::Load { fixed: role == "load_view" },
+            ("replace" | "replace_view" | "append", [_, _, value], [true, false, false])
+                if unit && argument_is_size(1) && *value == element =>
+                match role.as_str() {
+                    "append" => Access::Append,
+                    "replace_view" => Access::Replace { fixed: true },
+                    _ if admits_slot_access => Access::Replace { fixed: false },
+                    _ => return Err(invalid()),
+                },
             _ => return Err(invalid()),
         };
         operations.insert(instance, Operation { access: operation, element: element_type });
@@ -113,9 +137,9 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                     let operation = operations[instance];
                     let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
                     let result_ok = match (operation.access, instruction.results.as_slice()) {
-                        (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Length | Access::Load, [value]) =>
+                        (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Length | Access::Load { .. }, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
-                        (Access::Truncate | Access::Replace | Access::Append, []) => true,
+                        (Access::Truncate | Access::Replace { .. } | Access::Append, []) => true,
                         _ => false,
                     };
                     let invalid = || format!("reference storage access requires the exact entry holder and permission: operation={instance:?}, function={:?}", function.instance);

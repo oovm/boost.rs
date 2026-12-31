@@ -1768,7 +1768,7 @@ impl FunctionLowerer<'_> {
             return self.finish_storage_call(runtime, symbol);
         }
 
-        let output = matches!(access, Access::Load).then(|| self.require_output_local(instruction)).transpose()?;
+        let output = matches!(access, Access::Load { .. }).then(|| self.require_output_local(instruction)).transpose()?;
         let value = output.unwrap_or_else(|| locals[2]);
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
@@ -1797,7 +1797,11 @@ impl FunctionLowerer<'_> {
         }
         self.instructions.extend([Lir::StoreSlot(address), Lir::LoadI64(i64::from(bytes)), Lir::StoreSlot(width)]);
         if output.is_some() {
-            let symbol = "nyar_gc_v0_storage_read";
+            let symbol = if matches!(access, Access::Load { fixed: true }) { "nyar_gc_v0_storage_read_view" } else { "nyar_gc_v0_storage_read" };
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
+            self.finish_storage_call(runtime, symbol)
+        } else if matches!(access, Access::Replace { fixed: true }) {
+            let symbol = "nyar_gc_v0_storage_replace_view";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], address, width])?;
             self.finish_storage_call(runtime, symbol)
         } else {

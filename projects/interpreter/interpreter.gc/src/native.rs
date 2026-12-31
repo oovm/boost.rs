@@ -697,10 +697,22 @@ impl NativeHeap {
 
     /// Copies one visible element, never an address into the backing store.
     pub fn read_storage(&self, holder: usize, index: usize, out: &mut [MaybeUninit<u8>]) -> Result<(), NativeHeapError> {
+        self.copy_storage_element(holder, index, out, false)
+    }
+
+    /// Copies from a fixed view whose elements need tracing. An owner with a
+    /// changing range is not a fixed view, even if it has the same guest type.
+    pub fn read_reference_storage_view(&self, holder: usize, index: usize, out: &mut [MaybeUninit<u8>]) -> Result<(), NativeHeapError> {
+        self.copy_storage_element(holder, index, out, true)
+    }
+
+    fn copy_storage_element(&self, holder: usize, index: usize, out: &mut [MaybeUninit<u8>], fixed: bool) -> Result<(), NativeHeapError> {
         let window = self.storage_window(holder)?;
         let backing = self.objects[window.storage].as_ref().expect("live storage edge");
         let (element, _) = backing.elements.as_ref().expect("typed storage layout");
-        if index >= window.elements.len() || out.len() != element.bytes {
+        if (fixed && (window.access == WindowAccess::StorageOwner || !element.has_references()))
+            || index >= window.elements.len() || out.len() != element.bytes
+        {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         let offset = (window.elements.start + index) * element.bytes;
@@ -714,11 +726,21 @@ impl NativeHeap {
     /// Replaces an already visible element or appends to the owner. Active
     /// references are validated before any bytes or the visible range change.
     pub fn write_storage(&mut self, holder: usize, index: usize, value: &[u8], append: bool) -> Result<(), NativeHeapError> {
+        self.update_storage_element(holder, index, value, append, false)
+    }
+
+    /// Replaces a slot of a writable fixed view with traced elements.
+    pub fn replace_reference_storage_view(&mut self, holder: usize, index: usize, value: &[u8]) -> Result<(), NativeHeapError> {
+        self.update_storage_element(holder, index, value, false, true)
+    }
+
+    fn update_storage_element(&mut self, holder: usize, index: usize, value: &[u8], append: bool, fixed: bool) -> Result<(), NativeHeapError> {
         let window = self.storage_window(holder)?;
         let backing = self.objects[window.storage].as_ref().expect("live storage edge");
         let (element, capacity) = backing.elements.as_ref().expect("typed storage layout");
         let len = window.elements.len();
-        if value.len() != element.bytes || if append {
+        if (fixed && (window.access != WindowAccess::StorageWrite || !element.has_references()))
+            || value.len() != element.bytes || if append {
             window.access != WindowAccess::StorageOwner || index != len || index >= *capacity
         } else {
             window.access == WindowAccess::StorageRead || index >= len

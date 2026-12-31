@@ -567,11 +567,28 @@ pub unsafe extern "C" fn nyar_gc_v0_borrow_plain_storage_view(
 pub unsafe extern "C" fn nyar_gc_v0_storage_read(
     heap: *mut Heap, holder: *const u8, index: usize, out: *mut u8, len: usize,
 ) -> Status {
+    unsafe { read_storage_element(heap, holder, index, out, len, false) }
+}
+
+/// Materializes a traced element from a fixed read or write view. Does not collect.
+///
+/// # Safety
+/// Same as `nyar_gc_v0_storage_read`; the caller must use the verified view element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_read_view(
+    heap: *mut Heap, holder: *const u8, index: usize, out: *mut u8, len: usize,
+) -> Status {
+    unsafe { read_storage_element(heap, holder, index, out, len, true) }
+}
+
+unsafe fn read_storage_element(heap: *mut Heap, holder: *const u8, index: usize, out: *mut u8, len: usize, fixed: bool) -> Status {
     if out.is_null() || len == 0 || len > isize::MAX as usize { return Status::InvalidArgument; }
     let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument };
     // The out slot may be uninitialized. Do not create an initialized slice of it.
     let out = unsafe { slice::from_raw_parts_mut(out.cast::<core::mem::MaybeUninit<u8>>(), len) };
-    heap.0.read_storage(holder.addr(), index, out).map_or_else(Status::from, |()| Status::Ok)
+    let result = if fixed { heap.0.read_reference_storage_view(holder.addr(), index, out) }
+        else { heap.0.read_storage(holder.addr(), index, out) };
+    result.map_or_else(Status::from, |()| Status::Ok)
 }
 
 /// Copies an element into a writable slot, or publishes the next owner slot.
@@ -588,6 +605,20 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_write(
     let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
     let data = match unsafe { descriptor_slice(data, len) } { Ok(data) => data, Err(status) => return status };
     heap.0.write_storage(holder.addr(), index, data, append != 0).map_or_else(Status::from, |()| Status::Ok)
+}
+
+/// Replaces a traced element of a fixed writable view. Does not collect.
+///
+/// # Safety
+/// Same as `nyar_gc_v0_storage_write`; the caller must use the verified view element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_replace_view(
+    heap: *mut Heap, holder: *const u8, index: usize, data: *const u8, len: usize,
+) -> Status {
+    if len == 0 { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    let data = match unsafe { descriptor_slice(data, len) } { Ok(data) => data, Err(status) => return status };
+    heap.0.replace_reference_storage_view(holder.addr(), index, data).map_or_else(Status::from, |()| Status::Ok)
 }
 
 /// Seals fresh backing bytes and grants the backing holder read-only access
