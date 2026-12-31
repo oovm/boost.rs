@@ -329,12 +329,14 @@ fn managed_reference(ctx: &LaneContext<'_>, ty: &SemanticType) -> Result<bool, S
 }
 
 pub(super) fn managed_value_reference(ctx: &LaneContext<'_>, ty: compiler_types::TypeId, carrier: &SemanticType, text_layout: Option<LayoutId>) -> Result<bool, String> {
-    // A field layout can still describe the language array while an SSA
-    // value carries its selected nominal layout. Both use the exact TypeId.
+    // Field layout descriptions may retain an unsettled semantic carrier.
+    // A closed object reference is already proven by its exact TypeId.
+    if !matches!(carrier, SemanticType::Utf8) && ctx.has_object_reference(ty) {
+        return Ok(true);
+    }
     if matches!(carrier, SemanticType::Array(_))
         || matches!(ctx.linked().types.get(&ty).map(|row| &row.kind), Some(CanonicalTypeKind::Array { length: None, .. }))
     {
-        if ctx.has_object_reference(ty) { return Ok(true); }
         let selected = ctx.linked().closed_host_representations.get(&ty);
         let layout = ctx.layout_for_type(ty);
         return Err(format!("managed Win64 object reference is not established for {carrier}: type={ty:?}, selected={selected:?}, layout={layout:?}"));

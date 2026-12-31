@@ -613,13 +613,16 @@ pub(crate) fn build_lane_context_with_private_callables<'a>(
     // array must not validate the private fields of a different representation.
     let mut array_layout_by_element = BTreeMap::new();
     let mut declared_array_references = BTreeSet::new();
+    let reference_layouts = aggregate_layouts.layouts.iter().filter_map(|layout| {
+        layout.storage.is_reference().then_some(layout.id)
+    }).collect::<BTreeSet<_>>();
     let mut nominal_object_references = BTreeSet::new();
     let mut declared_array_layouts = BTreeSet::new();
     for (instance, item) in &canonical.linked.nominal_instances {
         if item.semantics != NominalValueSemantics::Reference { continue; }
         let Some(&layout) = canonical.linked.aggregate_layout_by_nominal.get(instance) else { continue };
         if canonical.linked.aggregate_layout_by_type.get(&item.ty) != Some(&layout)
-            || !aggregate_layouts.layout(layout).is_some_and(|layout| layout.storage.is_reference())
+            || !reference_layouts.contains(&layout)
         {
             continue;
         }
