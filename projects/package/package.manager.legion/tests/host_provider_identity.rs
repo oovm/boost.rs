@@ -328,6 +328,65 @@ layout_alignment:
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
+fn fixed_native_array_provider_owns_construction_and_access() {
+    use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
+    let folder = boost_fs::temp::create_folder().unwrap();
+    let root = folder.path().to_owned();
+    fs::write(root.join("legions.von"), r#"{ members: ["core", "adapter", "app"] }"#).unwrap();
+    let contract = r#"namespace std.collection;
+[host_contract] class Array<T> { stride: u64, capacity: u64, fallback: T }
+[host_contract] micro allocate(count: u64) -> [i64]
+[host_contract] micro observe(mut value: [i64], index: u64, replacement: i64) -> i64
+"#;
+    let provider = r#"namespace adapter;
+[host_provider(std::collection::Array)] class Representation<T> {}
+[runtime("fixed-plain-storage/v0", "allocate_zeroed")]
+private micro allocate_words(count: u64) -> Representation<i64>
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_word(view: Representation<i64>, index: u64) -> i64
+[runtime("fixed-plain-storage/v0", "store")]
+private micro store_word(view: Representation<i64>, index: u64, value: i64) -> unit
+[host_provider(std::collection::allocate)] micro allocate(count: u64) -> Representation<i64> {
+    return allocate_words(count)
+}
+[host_provider(std::collection::observe)] micro observe(mut view: Representation<i64>, index: u64, replacement: i64) -> i64 {
+    store_word(view, index, replacement)
+    return load_word(view, index)
+}
+"#;
+    let source = r#"namespace app;
+[export] micro probe(index: i64, seed: i64) -> i64 {
+    let mut array: [i64] = std::collection::allocate(3_u64)
+    return std::collection::observe(array, index as u64, seed)
+}
+"#;
+    let target = "x86_64-pc-windows-msvc";
+    write_member_for_target(&root, "core", "core", &[], &[("core.v", contract)], target, Some("library"));
+    write_member_for_target(&root, "adapter", "adapter", &["core"], &[("provider.v", provider)], target, Some("library"));
+    write_member_for_target(&root, "app", "app", &["core", "adapter"], &[("main.v", source)], target, Some("library"));
+    for (name, declarations) in [("original", contract.to_owned()), ("reordered", contract.replace("stride: u64, capacity: u64", "capacity: u64, stride: u64"))] {
+        fs::write(root.join("core/source/core.v"), declarations).unwrap();
+        let mut request = plan(PlanRequest {
+            project_dir: root.join("app"), output_dir: Some(root.join(name)), resolved: resolve_platform_target("node").unwrap(),
+        }).unwrap();
+        request.win64_managed_extension = Some(selected_test_heap());
+        let outcome = compile(&request, CompileOptions::default()).unwrap();
+        assert!(outcome.success, "{name}: {:?}", outcome.diagnostics);
+        let artifact = outcome.artifacts.iter().find(|artifact| artifact.ends_with(".node")).expect("Node addon");
+        let run = Command::new("node").args(["-e", r#"
+            const assert = require('node:assert/strict');
+            const addon = require(process.argv[1]);
+            assert.throws(() => addon.probe(3n, 0n), /native runtime .* failed/);
+            assert.equal(addon.probe(2n, -98765432101n), -98765432101n);
+            assert.equal(addon.probe(0n, 12345678901n), 12345678901n);
+        "#, artifact.as_str()]).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a selected GC archive, MSVC linker and librarian, Windows SDK, and Node"]
 fn selected_array_provider_carries_values_without_the_default_storage() {
     use package_manager_legion::legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target};
     let folder = boost_fs::temp::create_folder().unwrap();
