@@ -3,10 +3,18 @@
 //! 这些类型只描述规划与编译执行的选项和结果，
 //! 不依赖任何宿主绑定。复合语言的测试与 Asgard 静态交付入口在 `package.manager.asgard::product`。
 
-use std::{path::PathBuf, thread};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
 
-use crate::legion::{
-    CompileOptions, LegionError, PlanRequest, ResolvedTarget, compile_project, plan, resolve_platform_target,
+use compiler_emitter::emitter_backend_machine::{Win64ManagedExtensionDelivery, Win64ManagedExtensionTools, Win64ManagedRuntimeArchive};
+use data_encoding::representation::Hex;
+
+use crate::{
+    execution::{Freshness, check_artifact_fresh_for_delivery},
+    legion::{CompileOptions, LegionError, PlanRequest, ResolvedTarget, compile, plan, resolve_platform_target},
 };
 
 /// 栈大小为产品编译线程预留的深度，避免深递归 lowering 打穿默认线程栈。
@@ -66,6 +74,55 @@ pub struct BuildOptions {
     pub output_dir: Option<PathBuf>,
 }
 
+/// Explicit request for the independent tracing heap in a Win64 Node delivery.
+/// This is never inferred from the Node host contract.
+#[derive(Debug, Clone)]
+pub struct Win64NodeDeliveryRequest {
+    /// Absolute path to the selected runtime archive.
+    pub runtime_archive: PathBuf,
+    /// Expected SHA-256 of the runtime archive as 64 hexadecimal digits.
+    pub runtime_sha256: String,
+    /// Absolute path to the selected linker.
+    pub linker: PathBuf,
+    /// Absolute path to the selected librarian.
+    pub librarian: PathBuf,
+    /// Absolute path to the selected x64 Kernel32 import library.
+    pub kernel32: PathBuf,
+}
+
+/// Checked runtime shared by product build and verification.
+#[derive(Debug, Clone)]
+pub struct Win64NodeDelivery(Win64ManagedExtensionDelivery);
+
+impl Win64NodeDelivery {
+    /// Read and verify the selected runtime. Source bindings belong to the
+    /// selected representation, not to this host request.
+    pub fn verify(request: Win64NodeDeliveryRequest) -> Result<Self, String> {
+        let invalid_digest = "Win64 runtime SHA-256 must contain 64 hexadecimal digits";
+        if request.runtime_sha256.len() != 64 {
+            return Err(invalid_digest.into());
+        }
+        let decoded = Hex::strict().decode(request.runtime_sha256.as_bytes()).map_err(|_| invalid_digest)?;
+        let expected = decoded.value.try_into().map_err(|_| invalid_digest)?;
+        if !request.runtime_archive.is_absolute() {
+            return Err("Win64 runtime archive path must be absolute".into());
+        }
+        let bytes = fs::read(&request.runtime_archive)
+            .map_err(|error| format!("read Win64 runtime archive {}: {error}", request.runtime_archive.display()))?;
+        let archive = Win64ManagedRuntimeArchive::verify(bytes, expected)?;
+        let managed = Win64ManagedExtensionDelivery::new(archive, Win64ManagedExtensionTools {
+            linker: &request.linker, librarian: &request.librarian, kernel32: &request.kernel32,
+        })?;
+        Ok(Self(managed))
+    }
+
+    /// Verify against current project inputs and the same delivery used to build.
+    #[must_use]
+    pub fn check_artifact_fresh(&self, output_dir: &Path, target: &str, project_dir: Option<&Path>) -> Freshness {
+        check_artifact_fresh_for_delivery(output_dir, target, project_dir, Some(&self.0))
+    }
+}
+
 /// 构建结果。
 #[derive(Debug, Clone)]
 pub struct BuildOutcome {
@@ -122,16 +179,29 @@ pub fn plan_project(options: &PlanOptions) -> PlanOutcome {
 /// 编译项目并落盘产物。
 #[must_use]
 pub fn build_project(options: &BuildOptions) -> BuildOutcome {
+    build_project_with_delivery(options, None)
+}
+
+/// Compile through the standard product path with an optional checked runtime delivery.
+#[must_use]
+pub fn build_project_with_delivery(options: &BuildOptions, delivery: Option<&Win64NodeDelivery>) -> BuildOutcome {
     let resolved = match parse_target(options.target.as_deref()) {
         Ok(resolved) => resolved,
         Err(error) => return BuildOutcome::failed(error),
     };
     let project_dir = options.project_dir.clone();
     let output_dir = options.output_dir.clone();
+    let delivery = delivery.cloned();
     let worker = thread::Builder::new()
         .name("legion-build".into())
         .stack_size(WORKER_STACK_SIZE)
-        .spawn(move || compile_project(project_dir, resolved, output_dir, CompileOptions::default()))
+        .spawn(move || {
+            let mut build_plan = plan(PlanRequest { project_dir, resolved, output_dir }).map_err(LegionError::Planner)?;
+            if let Some(delivery) = delivery {
+                build_plan.win64_managed_extension = Some(delivery.0);
+            }
+            compile(&build_plan, CompileOptions::default())
+        })
         .expect("failed to spawn legion build thread");
     match worker.join().expect("legion build thread panicked") {
         Ok(report) => {

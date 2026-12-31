@@ -11,6 +11,7 @@ use language_valkyrie::compiler::emitter::pipeline::CompilerNativeGuestBindings;
 use package_manager_legion::{
     execution::{check_artifact_fresh, check_artifact_fresh_for_delivery, check_artifact_fresh_for_native_guest, read_manifest},
     legion::{CompileOptions, PlanRequest, compile, plan, resolve_platform_target},
+    product::{BuildOptions, Win64NodeDelivery, Win64NodeDeliveryRequest, build_project_with_delivery},
 };
 
 #[test]
@@ -60,6 +61,34 @@ micro make(seed: i64) -> Pair { return Pair { cell: Cell { value: seed }, number
         compile(&plan, CompileOptions::default()).unwrap()
     };
     fs::write(root.join("source/main.v"), source).unwrap();
+    let request = Win64NodeDeliveryRequest {
+        runtime_archive: path("NYAR_GC_STATIC_ARCHIVE"),
+        runtime_sha256: delivery.runtime_sha256().to_string(),
+        linker: link.clone(), librarian: librarian.clone(), kernel32: kernel32.clone(),
+    };
+    let checked_delivery = Win64NodeDelivery::verify(request.clone()).unwrap();
+    let product_output = root.join("product-managed");
+    let product = build_project_with_delivery(&BuildOptions {
+        project_dir: root.to_owned(), target: Some("node".into()), output_dir: Some(product_output.clone()),
+    }, Some(&checked_delivery));
+    assert!(product.ok, "{:?}", product.error);
+    let artifact = product.artifacts.iter().find(|file| file.ends_with(".node")).unwrap();
+    assert!(Command::new("node").args(["-e", "require('node:assert/strict').equal(require(process.argv[1]).probe(17n, true), 5n);", artifact]).status().unwrap().success());
+    let current = checked_delivery.check_artifact_fresh(&product_output, "node", Some(root));
+    assert_eq!(current.level, "fully-verified", "{current:?}");
+    let omitted = check_artifact_fresh(&product_output, "node", Some(root));
+    assert!(!omitted.fresh && omitted.reason.unwrap().contains("managed runtime"));
+    let other_path = root.join("other-runtime.lib");
+    let mut other_bytes = fs::read(&request.runtime_archive).unwrap();
+    other_bytes.push(0); // Verify freshness only; never link a modified runtime.
+    fs::write(&other_path, &other_bytes).unwrap();
+    let other = Win64NodeDeliveryRequest { runtime_archive: other_path, ..request };
+    assert!(Win64NodeDelivery::verify(other.clone()).unwrap_err().contains("does not match"));
+    let other = Win64NodeDelivery::verify(Win64NodeDeliveryRequest {
+        runtime_sha256: Sha256::digest(&other_bytes).iter().map(|byte| format!("{byte:02x}")).collect(), ..other
+    }).unwrap();
+    let stale = other.check_artifact_fresh(&product_output, "node", Some(root));
+    assert!(!stale.fresh && stale.reason.unwrap().contains("managed runtime"));
     let output = root.join("managed");
     let built = build(root, &output, "node");
     assert!(built.success, "{:?}", built.diagnostics);
