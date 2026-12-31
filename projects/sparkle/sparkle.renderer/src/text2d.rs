@@ -326,6 +326,11 @@ fn next_power_of_two(value: u32) -> u32 {
     if value <= 1 { 1 } else { value.next_power_of_two() }
 }
 
+/// 将一行真实系统字形栅格化为白底透明背景的 RGBA8 图块，供 GPU 纹理上传与共享离屏核验使用。
+pub fn rasterize_text_run(text: &str, pixel_height: i32, wide: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    rasterize_run(text, pixel_height, wide)
+}
+
 pub(crate) fn rasterize_run(text: &str, pixel_height: i32, wide: bool) -> Result<(u32, u32, Vec<u8>), String> {
     let normalized: String = text
         .chars()

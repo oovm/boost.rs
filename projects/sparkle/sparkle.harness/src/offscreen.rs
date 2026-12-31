@@ -17,8 +17,19 @@ use crate::{
     scenario::{FramePlan, HarnessError, Need, Scenario, TestMode},
 };
 
-/// 离屏场景中的一个纯色四边形，使用像素坐标（左上原点）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// 一张按全幅 `0..=1` UV 采样的 RGBA8 纹理，随离屏四边形提交到 GPU。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffscreenTexture {
+    /// 纹理宽度（像素），必须大于 0。
+    pub width: u32,
+    /// 纹理高度（像素），必须大于 0。
+    pub height: u32,
+    /// 左上原点紧致 RGBA8 字节，长度必须为 `width * height * 4`。
+    pub rgba: Vec<u8>,
+}
+
+/// 离屏场景中的一个四边形，使用像素坐标（左上原点）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct OffscreenQuad {
     /// 左上角 `[x, y]`（像素）。
     pub min: [f32; 2],
@@ -26,12 +37,19 @@ pub struct OffscreenQuad {
     pub max: [f32; 2],
     /// straight RGBA，范围 0..=1。
     pub color: [f32; 4],
+    /// 可选纹理；存在时 GPU 采样纹理并乘以 `color`，否则为纯色四边形。
+    pub texture: Option<OffscreenTexture>,
 }
 
 impl OffscreenQuad {
-    /// 构造一个四边形。
+    /// 构造一个纯色四边形。
     pub const fn new(min: [f32; 2], max: [f32; 2], color: [f32; 4]) -> Self {
-        Self { min, max, color }
+        Self { min, max, color, texture: None }
+    }
+
+    /// 构造一个带纹理的四边形（全幅 UV `0..=1`）。
+    pub const fn textured(min: [f32; 2], max: [f32; 2], color: [f32; 4], texture: OffscreenTexture) -> Self {
+        Self { min, max, color, texture: Some(texture) }
     }
 }
 
@@ -73,6 +91,23 @@ impl OffscreenScene {
             }
             if quad.max[0] <= quad.min[0] || quad.max[1] <= quad.min[1] {
                 return Err(OffscreenError::InvalidScene("quad must have positive width and height".to_string()));
+            }
+            if let Some(texture) = &quad.texture {
+                if texture.width == 0 || texture.height == 0 {
+                    return Err(OffscreenError::InvalidScene("texture dimensions must be positive".to_string()));
+                }
+                let expected = (texture.width as usize)
+                    .checked_mul(texture.height as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| OffscreenError::InvalidScene("texture size overflow".to_string()))?;
+                if texture.rgba.len() != expected {
+                    return Err(OffscreenError::InvalidScene(format!(
+                        "texture RGBA length {} does not match {}x{}",
+                        texture.rgba.len(),
+                        texture.width,
+                        texture.height
+                    )));
+                }
             }
         }
         self.width
@@ -241,7 +276,7 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
         let geometries = vec![SceneGeometry {
             id: 1,
             positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
-            uvs: Vec::new(),
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
             colors: Vec::new(),
             lightmap_uvs: Vec::new(),
             indices: vec![0, 1, 2, 3, 4, 5],
@@ -261,7 +296,12 @@ impl OffscreenRenderer for Dx12OffscreenRenderer {
             let ty = 1.0 - (quad.min[1] + quad.max[1]) / h;
             // Later draw-list quads sit closer to the camera (D3D LESS depth).
             let z = if count <= 1 { 0.5 } else { 0.9 - 0.8 * (index as f32 / (count - 1) as f32) };
-            materials.push(SceneMaterial { id: material, rgba: quad.color, texture: None, lightmap: None, alpha_cutoff: None, blend: hardware_backend_dx12::SceneBlendMode::Alpha });
+            let texture = quad.texture.as_ref().map(|texture| hardware_backend_dx12::SceneTexture {
+                width: texture.width,
+                height: texture.height,
+                rgba: texture.rgba.clone(),
+            });
+            materials.push(SceneMaterial { id: material, rgba: quad.color, texture, lightmap: None, alpha_cutoff: None, blend: hardware_backend_dx12::SceneBlendMode::Alpha });
             instances.push(ResidentInstance {
                 object,
                 geometry: 1,

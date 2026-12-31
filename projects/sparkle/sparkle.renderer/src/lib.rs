@@ -35,6 +35,8 @@ pub use draw3d::{
 pub use error::OffscreenError;
 #[cfg(windows)]
 pub use offscreen2d::{OffscreenImage2d, render_2d_offscreen, render_2d_offscreen_summary};
+#[cfg(windows)]
+pub use text2d::rasterize_text_run;
 pub use frustum::{CullParams, Frustum};
 pub use hud_canvas::HudCanvas;
 pub use particles::{Particle2d, ParticlePool2d};
