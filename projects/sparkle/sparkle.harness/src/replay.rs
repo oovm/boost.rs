@@ -282,6 +282,36 @@ pub fn recording_from_report_json(report_json: &str) -> Result<SessionRecording,
         observations
             .push(Observation::from_value(item).map_err(|err| HarnessError::InvalidSpec(format!("invalid failure observation: {err}")))?);
     }
+    let version = failure
+        .get("recording_version")
+        .and_then(json::Value::as_u64)
+        .ok_or_else(|| HarnessError::InvalidSpec("failure bundle `recording_version` is missing".to_string()))?;
+    if version != u64::from(crate::report::RECORDING_VERSION) {
+        return Err(HarnessError::InvalidSpec(format!(
+            "unsupported recording version `{version}` (expected {})",
+            crate::report::RECORDING_VERSION
+        )));
+    }
+    let dependency = failure
+        .get("dependency_identity")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| HarnessError::InvalidSpec("failure bundle `dependency_identity` is missing".to_string()))?;
+    let expected_dependency = crate::report::recording_dependency_identity();
+    if dependency != expected_dependency.as_str() {
+        return Err(HarnessError::InvalidSpec(format!(
+            "recording dependency identity `{dependency}` does not match current `{expected_dependency}`"
+        )));
+    }
+    let fingerprint = failure
+        .get("fixture_fingerprint")
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| HarnessError::InvalidSpec("failure bundle `fixture_fingerprint` is missing".to_string()))?;
+    let expected_fingerprint = crate::report::fixture_fingerprint(&spec, &events, &observations);
+    if fingerprint != expected_fingerprint {
+        return Err(HarnessError::InvalidSpec(format!(
+            "fixture fingerprint `{fingerprint}` does not match recomputed `{expected_fingerprint}`"
+        )));
+    }
     Ok(SessionRecording { spec, events, observations })
 }
 

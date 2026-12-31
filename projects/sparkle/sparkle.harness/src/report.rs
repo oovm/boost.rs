@@ -171,7 +171,7 @@ impl TestReport {
             .join(",");
         let failure = match &self.failure {
             Some(f) => format!(
-                "{{\"spec\":{},\"inputs\":{},\"observations\":{},\"scenario\":{},\"seed\":{},\"last_committed_step\":{},\"last_phase\":{},\"first_diff\":{},\"timeline_tail\":{},\"rerun_command\":{},\"reason\":{}}}",
+                "{{\"spec\":{},\"inputs\":{},\"observations\":{},\"scenario\":{},\"seed\":{},\"last_committed_step\":{},\"last_phase\":{},\"first_diff\":{},\"timeline_tail\":{},\"rerun_command\":{},\"reason\":{},\"recording_version\":{},\"dependency_identity\":{},\"fixture_fingerprint\":{}}}",
                 f.spec.to_json(),
                 recorded_inputs_json(&f.inputs),
                 observations_json(&f.observations),
@@ -182,7 +182,10 @@ impl TestReport {
                 f.first_diff.as_ref().map_or_else(|| "null".to_string(), first_diff_json),
                 json::string_array(&f.timeline_tail),
                 json::escape(&f.rerun_command),
-                json::opt_string(f.reason.as_deref())
+                json::opt_string(f.reason.as_deref()),
+                RECORDING_VERSION,
+                json::escape(&recording_dependency_identity()),
+                json::escape(&fixture_fingerprint(&f.spec, &f.inputs, &f.observations))
             ),
             None => "null".to_string(),
         };
@@ -206,6 +209,31 @@ impl TestReport {
             json::opt_string(self.runtime_error.as_deref())
         )
     }
+}
+
+/// 失败现场录制格式版本；`replay` 只接受完全一致版本。
+pub const RECORDING_VERSION: u32 = 2;
+
+/// 录制所依赖的 Harness 包版本与目标平台身份。
+pub fn recording_dependency_identity() -> String {
+    format!(
+        "{}/{} {}/{}",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+/// 对完整用例规格、实际输入和录制观测计算 FNV-1a 指纹，回放前用于发现夹具被改写。
+pub fn fixture_fingerprint(spec: &ScenarioSpec, inputs: &[RecordedInput], observations: &[Observation]) -> String {
+    let material = format!("{}\n{}\n{}", spec.to_json(), recorded_inputs_json(inputs), observations_json(observations));
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in material.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a64:{hash:016x}")
 }
 
 fn recorded_inputs_json(inputs: &[RecordedInput]) -> String {

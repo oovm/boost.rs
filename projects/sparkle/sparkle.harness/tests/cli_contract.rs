@@ -177,6 +177,28 @@ fn debug_replay_and_diff_from_failure_reports() {
         clock_override: None,
     };
     let baseline = failure_report(&dir, "baseline.json", &baseline_scenario);
+    let raw_report = fs::read_to_string(&baseline).expect("read baseline report");
+    assert!(raw_report.contains("\"recording_version\":2"), "report must record schema version");
+    assert!(raw_report.contains("\"dependency_identity\":"), "report must record dependency identity");
+    assert!(raw_report.contains("\"fixture_fingerprint\":\"fnv1a64:"), "report must record fixture fingerprint");
+    let fingerprint_marker = "\"fixture_fingerprint\":\"fnv1a64:";
+    let start = raw_report.find(fingerprint_marker).expect("fingerprint offset") + fingerprint_marker.len();
+    let mut tampered = raw_report.clone();
+    let original = tampered.as_bytes()[start] as char;
+    let replacement = if original == '0' { '1' } else { '0' };
+    tampered.replace_range(start..start + 1, &replacement.to_string());
+    let tampered_path = dir.join("tampered.json");
+    fs::write(&tampered_path, tampered).expect("write tampered report");
+    let tampered_resolver = CounterResolver;
+    let tampered_context = CliContext { resolver: Some(&tampered_resolver), launcher: None, work_dir: &dir };
+    let tampered_result = execute_cli(
+        CliCommand::parse(&args(&["replay", "--from", tampered_path.to_str().expect("utf8"), "--json"])).expect("parse tampered replay"),
+        &tampered_context,
+    );
+    assert!(
+        matches!(tampered_result, Err(HarnessError::InvalidSpec(ref message)) if message.contains("fingerprint")),
+        "tampered fixture must be rejected: {tampered_result:?}"
+    );
     let drift_spec = press_release_spec("cli-drift");
     let drift_scenario =
         DriftingCounterScenario { spec: drift_spec.clone(), expectations: vec![field_at_end("pressed_edges", ProbeValue::Int(99))] };
