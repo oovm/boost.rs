@@ -1458,27 +1458,31 @@ impl FunctionLowerer<'_> {
                     Lir::LoadMemoryAtRax { width: 1, signed: false },
                 ]);
             }
-            WindowOperation::CopyToFreshStorage(layout) => {
+            WindowOperation::CopyToFreshStorage(layout) | WindowOperation::TransferToFreshStorage(layout) => {
                 let holder = self.layouts.layout(layout).ok_or("missing physical layout for fresh storage holder")?;
                 let (size, alignment) = (holder.size, holder.align);
-                let runtime = self.managed.as_ref().ok_or("copying a host window requires the selected tracing heap")?.runtime;
+                let runtime = self.managed.as_ref().ok_or("owning a host window requires the selected tracing heap")?.runtime;
                 let scratch = self.reserve_temps(7);
                 let ready = self.fresh_label();
                 // The frame publishes roots and allows collection before this operation.
                 // Neither of the following ABI calls can collect. The source has a
-                // host root and the result becomes visible only after the copy succeeds.
+                // root and the result becomes visible only after the backing is attached.
                 self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
                     runtime, self.heap_slot(), size, alignment, &[], scratch, ready, self.failure_label,
                 )?);
                 self.push(Lir::StoreSlot(output));
-                let symbol = "nyar_gc_v0_copy_byte_window_to_storage";
+                let symbol = if matches!(operation, WindowOperation::TransferToFreshStorage(_)) {
+                    "nyar_gc_v0_transfer_byte_window_to_storage"
+                } else {
+                    "nyar_gc_v0_copy_byte_window_to_storage"
+                };
                 self.emit_integer_call_slots(symbol, &[
                     self.heap_slot(), output, self.value_local(arguments[0])?, self.value_local(arguments[1])?, self.value_local(arguments[2])?,
                 ])?;
-                let copied = self.fresh_label();
+                let attached = self.fresh_label();
                 self.instructions.extend([
-                    runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(copied), Lir::Jump(self.failure_label),
-                    Lir::Label(copied), Lir::LoadSlot(output),
+                    runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(attached), Lir::Jump(self.failure_label),
+                    Lir::Label(attached), Lir::LoadSlot(output),
                 ]);
                 self.uses_failure_exit = true;
             }

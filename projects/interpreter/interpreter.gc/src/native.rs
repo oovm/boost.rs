@@ -136,9 +136,9 @@ struct Allocation {
 #[derive(Clone, Copy)]
 enum ElementTrace {
     Prefix(usize),
-    Windows,
+    Windows { shared: bool },
     TypedStorage,
-    ReadOnlyBytes,
+    ReadOnlyBytes { shared: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -452,7 +452,7 @@ impl NativeHeap {
         element: TraceRegion,
         count: usize,
     ) -> Result<*mut u8, NativeHeapError> {
-        self.allocate_object(alignment, prefix, Some((element, count)), ElementTrace::Windows)
+        self.allocate_object(alignment, prefix, Some((element, count)), ElementTrace::Windows { shared: false })
     }
 
     /// Attaches an empty, writable typed storage range to an unpublished holder.
@@ -577,7 +577,7 @@ impl NativeHeap {
         let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
         let storage = *self.by_address.get(&base).ok_or(NativeHeapError::UnknownReference(base))?;
         let object = self.objects[storage].as_ref().expect("mapped native slot must be live");
-        if !matches!(object.element_trace, ElementTrace::Windows) || elements.start > elements.end
+        if !matches!(object.element_trace, ElementTrace::Windows { .. }) || elements.start > elements.end
             || !object.elements.as_ref().is_some_and(|(_, count)| elements.end <= *count)
         {
             return Err(NativeHeapError::InvalidElementExtent);
@@ -589,6 +589,16 @@ impl NativeHeap {
     fn replace_window(&mut self, holder: usize, window: TraceWindow) -> Result<(), NativeHeapError> {
         if self.windows.get(&holder).is_some_and(|edge| edge.access != WindowAccess::TraceOnly) {
             return Err(NativeHeapError::InvalidElementExtent);
+        }
+        // Do not attempt to recover exclusive access when an alias drops.
+        // A successful publication permanently rules out transferring this
+        // allocation, including aliases made before sealing.
+        if holder != window.storage {
+            let backing = self.objects[window.storage].as_mut().expect("live window backing");
+            match &mut backing.element_trace {
+                ElementTrace::Windows { shared } | ElementTrace::ReadOnlyBytes { shared } => *shared = true,
+                _ => {}
+            }
         }
         self.windows.insert(holder, window);
         Ok(())
@@ -741,8 +751,10 @@ impl NativeHeap {
     pub fn seal_byte_window(&mut self, backing: usize, elements: Range<usize>) -> Result<(), NativeHeapError> {
         let storage = *self.by_address.get(&backing).ok_or(NativeHeapError::UnknownReference(backing))?;
         let object = self.objects[storage].as_mut().expect("mapped native slot must be live");
-        if !matches!(object.element_trace, ElementTrace::Windows) || self.windows.contains_key(&storage)
-            || elements.start > elements.end
+        let ElementTrace::Windows { shared } = object.element_trace else {
+            return Err(NativeHeapError::InvalidElementExtent);
+        };
+        if self.windows.contains_key(&storage) || elements.start > elements.end
             || !object.elements.as_ref().is_some_and(|(element, count)| {
                 element.bytes == 1 && !element.has_references() && elements.end <= *count
             })
@@ -750,7 +762,7 @@ impl NativeHeap {
             return Err(NativeHeapError::InvalidElementExtent);
         }
         self.windows.insert(storage, TraceWindow { storage, elements, access: WindowAccess::ReadOnlyBytes });
-        object.element_trace = ElementTrace::ReadOnlyBytes;
+        object.element_trace = ElementTrace::ReadOnlyBytes { shared };
         Ok(())
     }
 
@@ -782,7 +794,7 @@ impl NativeHeap {
         let slot = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
         let window = self.windows.get(&slot).filter(|edge| edge.access == WindowAccess::ReadOnlyBytes).ok_or(NativeHeapError::InvalidElementExtent)?;
         let backing = self.objects[window.storage].as_ref().expect("live window must refer to live storage");
-        debug_assert!(matches!(backing.element_trace, ElementTrace::ReadOnlyBytes));
+        debug_assert!(matches!(backing.element_trace, ElementTrace::ReadOnlyBytes { .. }));
         Ok((backing, &window.elements))
     }
 
@@ -797,6 +809,30 @@ impl NativeHeap {
         let (backing, range) = self.byte_window(holder)?;
         let base = backing.storage.as_ptr().wrapping_add(backing.start).cast::<u8>();
         Ok((base.wrapping_add(backing.prefix.bytes + range.start), range.len()))
+    }
+
+    /// Consumes the sealed grant of a fresh, exclusive host input and makes
+    /// only the selected bytes available through an unpublished fixed holder.
+    /// No data is allocated or copied. A retained window, including a
+    /// trace-only alias, never gains write access this way. The caller must
+    /// have ended every temporary borrow of the source before transferring.
+    pub fn transfer_byte_window_to_storage(&mut self, holder: usize, source: usize, range: Range<usize>) -> Result<(), NativeHeapError> {
+        let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;
+        let source = *self.by_address.get(&source).ok_or(NativeHeapError::UnknownReference(source))?;
+        let window = self.windows.get(&source).ok_or(NativeHeapError::InvalidElementExtent)?;
+        let backing = self.objects[source].as_mut().expect("live source");
+        if window.access != WindowAccess::ReadOnlyBytes || window.storage != source
+            || !matches!(backing.element_trace, ElementTrace::ReadOnlyBytes { shared: false })
+            || backing.prefix.bytes != 0 || self.windows.contains_key(&holder)
+            || range.start > range.end || range.end > window.elements.len()
+        {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        let elements = (window.elements.start + range.start)..(window.elements.start + range.end);
+        backing.element_trace = ElementTrace::TypedStorage;
+        self.windows.remove(&source);
+        self.windows.insert(holder, TraceWindow { storage: source, elements, access: WindowAccess::StorageWrite });
+        Ok(())
     }
 
     /// Copies a verified subrange into independent, writable storage of fixed extent.

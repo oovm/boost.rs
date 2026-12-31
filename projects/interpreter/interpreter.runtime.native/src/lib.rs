@@ -319,6 +319,71 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_host_window_handoff_preserves_only_the_selected_range() {
+        let heap = Domain(nyar_gc_v0_create());
+        let scalar = |bytes| GuardedRegionV0 {
+            fixed: RegionV0 { bytes, reference_offsets: ptr::null(), reference_count: 0 },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        unsafe {
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            for alias in [None, Some(false), Some(true)] {
+                let (mut source, mut destination, mut retained) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+                assert_eq!(nyar_gc_v0_allocate_windowed(heap.0, 1, &scalar(0), &scalar(1), 7, &mut source), Status::Ok);
+                ptr::copy_nonoverlapping(b"!x\xc3\xa9\0y?".as_ptr(), source, 7);
+                assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(0).fixed, ptr::null(), 0, &mut destination), Status::Ok);
+                if alias.is_some() {
+                    assert_eq!(nyar_gc_v0_allocate(heap.0, 1, &scalar(0).fixed, ptr::null(), 0, &mut retained), Status::Ok);
+                }
+                if alias == Some(false) {
+                    // Removing a pre-seal trace edge must not restore exclusivity.
+                    assert_eq!(nyar_gc_v0_set_trace_window(heap.0, retained, source, 1, 4), Status::Ok);
+                    assert_eq!(nyar_gc_v0_clear_trace_window(heap.0, retained), Status::Ok);
+                }
+                assert_eq!(nyar_gc_v0_seal_byte_window(heap.0, source, 1, 6), Status::Ok);
+                if alias == Some(true) {
+                    assert_eq!(nyar_gc_v0_retain_byte_window(heap.0, retained, source, 1, 4), Status::Ok);
+                }
+                assert_eq!(nyar_gc_v0_transfer_byte_window_to_storage(heap.0, destination, source, 1, 6), Status::InvalidArgument);
+                let (mut length, mut first) = (0, 0);
+                assert_eq!(nyar_gc_v0_byte_window_len(heap.0, source, &mut length), Status::Ok);
+                assert_eq!(length, 5);
+                assert_eq!(nyar_gc_v0_read_window_byte(heap.0, source, 0, &mut first), Status::Ok);
+                assert_eq!(first, b'x');
+                let mut swept = 0;
+                if alias.is_some() {
+                    assert_eq!(nyar_gc_v0_transfer_byte_window_to_storage(heap.0, destination, source, 1, 4), Status::InvalidArgument);
+                    assert_eq!(nyar_gc_v0_byte_window_len(heap.0, source, &mut length), Status::Ok);
+                    assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                    assert_eq!(swept, 3);
+                    continue;
+                }
+                let (mut before, mut after) = (HeapStatsV0::default(), HeapStatsV0::default());
+                assert_eq!(nyar_gc_v0_stats(heap.0, &mut before), Status::Ok);
+                assert_eq!(nyar_gc_v0_transfer_byte_window_to_storage(heap.0, destination, source, 1, 4), Status::Ok);
+                assert_eq!(nyar_gc_v0_stats(heap.0, &mut after), Status::Ok);
+                assert_eq!(after.allocations, before.allocations);
+                assert_eq!(after.live_backing_bytes, before.live_backing_bytes);
+                assert_eq!(nyar_gc_v0_byte_window_len(heap.0, source, &mut length), Status::InvalidArgument);
+                assert_eq!(nyar_gc_v0_transfer_byte_window_to_storage(heap.0, destination, source, 1, 4), Status::InvalidArgument);
+                let mut bytes = ptr::null_mut();
+                assert_eq!(nyar_gc_v0_borrow_plain_storage_view(heap.0, destination, 1, 1, &mut bytes, &mut length), Status::Ok);
+                assert_eq!(bytes, source.add(2), "reuse the original backing");
+                assert_eq!(slice::from_raw_parts(bytes, length), b"\xc3\xa9\0");
+                assert_eq!(nyar_gc_v0_storage_truncate(heap.0, destination, 2), Status::InvalidArgument);
+                assert_eq!(nyar_gc_v0_set_root(heap.0, 0, destination), Status::Ok);
+                assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                assert_eq!(swept, 0);
+                assert_eq!(slice::from_raw_parts(bytes, length), b"\xc3\xa9\0");
+                assert_eq!(nyar_gc_v0_set_root(heap.0, 0, ptr::null()), Status::Ok);
+                assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+                assert_eq!(swept, 2);
+            }
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+        }
+    }
+
+    #[test]
     fn reachable_holders_keep_only_their_visible_storage_ranges() {
         let heap = Domain(nyar_gc_v0_create());
         let word = size_of::<usize>();

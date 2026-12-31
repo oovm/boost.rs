@@ -265,7 +265,7 @@ fn verify_managed_text_constructor(ctx: &LaneContext, instance: ItemInstanceId, 
             }
         }
     }
-    Ok((result_layout, super::byte_window::verify_copy_input(ctx, instance)?))
+    Ok((result_layout, super::byte_window::verify_input_operations(ctx, instance)?))
 }
 
 fn verify_literal_constructor_closure(ctx: &LaneContext, constructor: ItemInstanceId) -> Result<()> {
@@ -581,7 +581,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let child = depth - 1;
             source.push_str(&format!("private micro churn_{depth}(marker: i64) {{ churn_{child}(marker); churn_{child}(marker) }}\n"));
         }
-        let build = |source: &str, expected_codegen: Option<(usize, usize, usize, usize)>| {
+        let build = |source: &str, expected_codegen: Option<(usize, usize, usize, usize, usize)>| {
             let group = CompilerSourceGroup::from_source_files("app", "app", vec![
                 CompilerSourceFile { path: "primitive.v".into(), source: format!("namespace std.primitive;\n{}", primitives.join("\n")) },
                 CompilerSourceFile { path: "text.v".into(), source: source.into() },
@@ -597,7 +597,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
             let roots = canonical.linked.fragments[fragment].export_names.keys().copied().collect::<Vec<_>>();
             let ctx = build_lane_context_with_private_callables(&program, fragment, &roots, &instances).map_err(|err| err.to_string())?;
             let target = ResolvedTarget { request: TargetRequest::Node, platform: "x86_64-pc-windows-msvc".parse().unwrap(), contract: ArtifactContract::NodeApi };
-            if let Some((borrows, scalar_loads, copies, safepoints)) = expected_codegen {
+            if let Some((borrows, scalar_loads, copies, transfers, safepoints)) = expected_codegen {
                 let product = X64ProductTarget::from_resolved(&target).map_err(|error| error.to_string())?;
                 let X64ProductTarget::Extension { platform, .. } = product else { unreachable!() };
                 let exports = frozen_host_methods(&ctx, &product, target.contract.export_naming().unwrap(), ctx.reachable())?;
@@ -612,6 +612,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                 assert_eq!(count_call("nyar_gc_v0_read_window_byte"), 0);
                 assert_eq!(count_call("nyar_gc_v0_byte_window_len"), 0);
                 assert_eq!(count_call("nyar_gc_v0_copy_byte_window_to_storage"), copies);
+                assert_eq!(count_call("nyar_gc_v0_transfer_byte_window_to_storage"), transfers);
                 assert_eq!(count_call("nyar_gc_v0_safepoint"), safepoints);
                 if copies == 1 {
                     let position = |symbol: &str| body.instructions.iter().position(|op| *op == NativeRuntimeLink::InImage.call(symbol)).unwrap();
@@ -662,7 +663,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
         };
 
         // Two record constructions; the scalar window reads add no safepoints.
-        let input = build(&source, Some((1, 2, 0, 2))).expect("verified text constructor");
+        let input = build(&source, Some((1, 2, 0, 0, 2))).expect("verified text constructor");
         let marker = "[win64_node_utf8_input(std::text::Utf8Text)]\n";
         let missing = source.replace(marker, "");
         assert!(build(&missing, None).err().unwrap().contains("missing source-owned UTF-8 role"));
@@ -1147,7 +1148,24 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
 }
 "#);
         // One for the call to the allocating copy helper and one for the resulting record.
-        let bulk = build(&bulk_source, Some((0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
+        let bulk = build(&bulk_source, Some((0, 0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
+        let old_body = "let storage: OwnedBytes = copy_owned_bytes(1_u64, input, 4_u64)";
+        let handoff = "let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)";
+        let transfer_source = bulk_source.replace("copy_to_fresh_storage", "transfer_to_fresh_storage");
+        let transfer = transfer_source.replace(old_body, handoff);
+        for (rejected, expected) in [
+            (transfer_source, "must consume the constructor's own input grant"),
+            (transfer.replace(handoff, &format!("{handoff}\n    let remaining: u64 = window_length(input)")),
+                "requires the final use of the input grant"),
+            (transfer.replace(handoff, &format!("{handoff}\n    let again: OwnedBytes = copy_window(input, 1_u64, 4_u64)")),
+                "requires the final use of the input grant"),
+            (transfer.replace(handoff, "let mut storage: OwnedBytes = FixedBytes::<u8> {}\n    let mut step: i64 = 0_i64\n    while less_word(step, 1_i64) {\n        storage = copy_window(input, 1_u64, 4_u64)\n        step = add_word(step, 1_i64)\n    }"),
+                "requires the final use of the input grant"),
+        ] {
+            let Err(error) = build(&rejected, None) else { panic!("accepted a nonexclusive handoff") };
+            assert!(error.contains(expected), "expected {expected}: {error}");
+        }
+        let transfer = build(&transfer, Some((0, 0, 0, 1, 2))).expect("verified final-use transfer to fresh storage");
         for (rejected, reason) in [
             (bulk_source.replace("store_byte(mut view:", "store_byte(view:"), "invalid fixed storage operation signature"),
             (bulk_source.replace("inspect(mut view:", "inspect(view:"), "fixed storage write requires a mutable entry view"),
@@ -1186,10 +1204,7 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
         let Err(error) = build(&recursive, None) else { panic!("accepted a recursive literal constructor") };
         assert!(error.contains("would invoke the constructor again"), "{error}");
         assert!(error.contains("std::text::convert -> std::text::empty_literal"), "{error}");
-        let image = assemble_win64_managed_extension_image(&bulk, &archive, link_tools(), &folder.path().join("bulk-link")).expect("build bulk copy image");
-        let addon = folder.path().join("bulk.node");
-        std::fs::write(&addon, image.executable).unwrap();
-        let output = std::process::Command::new("node.exe").args(["-e", r#"
+        let probe = r#"
 const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
 for (const [count, index] of [[0n, 0n], [5n, 5n], [5n, -1n], [-1n, 0n]]) {
@@ -1272,10 +1287,17 @@ for (let turn = 0; turn < 256; turn++) {
     }
 }
 console.log('Fixed 12-byte records: bounded direct copies, adjacent slots and value isolation after collection');
-console.log('Managed source storage: shared constructor for host input and literals, independent copies, checked direct reads and writes, live across collection');
-"#]).arg(addon).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+console.log('Managed source storage: host input and literals, checked native reads and writes, live across collection');
+"#;
+        for (kind, program) in [("bulk-copy", bulk), ("exclusive-transfer", transfer)] {
+            let image = assemble_win64_managed_extension_image(&program, &archive, link_tools(), &folder.path().join(kind))
+                .expect("build managed byte window image");
+            let addon = folder.path().join(format!("{kind}.node"));
+            std::fs::write(&addon, image.executable).unwrap();
+            let output = std::process::Command::new("node.exe").args(["-e", probe]).arg(addon).output().unwrap();
+            assert!(output.status.success(), "{kind}: {}", String::from_utf8_lossy(&output.stderr));
+            eprint!("{kind}: {}", String::from_utf8_lossy(&output.stdout));
+        }
     }
 
     fn instance(index: u32) -> ItemInstanceId {

@@ -1,11 +1,11 @@
 //! Win64 guest access to a rooted, sealed host input window.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId, semantic_ids::MirValueId};
 
 use super::super::lane::LaneContext;
-use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation};
+use crate::compiler::valkyrie_mir::{ValkyrieMirBlockId, ValkyrieMirCallee, ValkyrieMirFunction, ValkyrieMirOperation};
 use crate::compiler::valkyrie_mir::linked::NominalValueSemantics;
 use crate::compiler::valkyrie_mir::types::SemanticType;
 
@@ -16,11 +16,12 @@ pub(super) enum WindowOperation {
     Length,
     ReadByte,
     CopyToFreshStorage(LayoutId),
+    TransferToFreshStorage(LayoutId),
 }
 
 impl WindowOperation {
     pub(super) fn allocates(self) -> bool {
-        matches!(self, Self::CopyToFreshStorage(_))
+        matches!(self, Self::CopyToFreshStorage(_) | Self::TransferToFreshStorage(_))
     }
 }
 
@@ -43,7 +44,7 @@ impl VerifiedWindowOperations {
 /// A direct guest call may reborrow that exact SSA value into a read-only
 /// entry parameter. Every incoming call to such a helper must carry the
 /// grant, and neither the helper nor its input can escape as a value.
-pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstanceId) -> Result<VerifiedWindowOperations, String> {
+pub(super) fn verify_input_operations(ctx: &LaneContext<'_>, constructor: ItemInstanceId) -> Result<VerifiedWindowOperations, String> {
     let body = ctx.function(&constructor).ok_or("managed UTF-8 input constructor has no guest body")?;
     let &[(window, window_type)] = body.parameters.as_slice() else {
         return Err("managed UTF-8 input constructor requires one rooted byte window parameter".into());
@@ -71,7 +72,7 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
             ([_, role], [receiver], result) if role == "length" && *receiver == window_type && *result == size => WindowOperation::Length,
             ([_, role], [receiver, _], SemanticType::Integer8 { signed: false })
                 if role == "read_byte" && *receiver == window_type && import.parameter_types.get(1) == Some(&size) => WindowOperation::ReadByte,
-            ([_, role], [receiver, _, _], _) if role == "copy_to_fresh_storage" => {
+            ([_, role], [receiver, _, _], _) if matches!(role.as_str(), "copy_to_fresh_storage" | "transfer_to_fresh_storage") => {
                 if *receiver != window_type || import.parameter_types.get(1..) != Some(&[size.clone(), size]) || signature.return_type == window_type {
                     return Err(format!("invalid rooted byte window operation signature: {link}"));
                 }
@@ -84,9 +85,13 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
                         && element.is_some_and(|element| ctx.lower_type(element).ok() == Some(SemanticType::Integer8 { signed: false }))
                 });
                 let Some(holder_layout) = supported else {
-                    return Err(format!("invalid rooted byte window operation signature: {link}: copy requires a fresh fixed byte holder; result={ty:?}, selected={selected:?}, layout={layout:?}, element={element:?}, carrier={}", import.return_type));
+                    return Err(format!("invalid rooted byte window operation signature: {link}: operation requires a fresh fixed byte holder; result={ty:?}, selected={selected:?}, layout={layout:?}, element={element:?}, carrier={}", import.return_type));
                 };
-                WindowOperation::CopyToFreshStorage(holder_layout)
+                if role == "transfer_to_fresh_storage" {
+                    WindowOperation::TransferToFreshStorage(holder_layout)
+                } else {
+                    WindowOperation::CopyToFreshStorage(holder_layout)
+                }
             }
             _ => return Err(format!("invalid rooted byte window operation signature: {link}")),
         };
@@ -141,7 +146,7 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
         let function = ctx.function(instance).ok_or("missing reachable native guest body")?;
         let grant = grants.get(instance).map(|&(_, value)| value);
         for block in function.blocks.values() {
-            for instruction in &block.instructions {
+            for (index, instruction) in block.instructions.iter().enumerate() {
                 let operation = &instruction.operation;
                 match operation {
                     ValkyrieMirOperation::Invoke { callee: ValkyrieMirCallee::Item(callee), .. }
@@ -172,6 +177,12 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
                         {
                             return Err("byte window operation requires the constructor's rooted input and the exact bound signature".into());
                         }
+                        if matches!(operations.get(callee), Some(WindowOperation::TransferToFreshStorage(_))) {
+                            if *instance != constructor {
+                                return Err("byte window transfer must consume the constructor's own input grant".into());
+                            }
+                            check_final_grant_use(function, block.id, index, arguments[0])?;
+                        }
                         if matches!(operations.get(callee), Some(WindowOperation::Length | WindowOperation::ReadByte)) {
                             operations.direct_borrows.insert(*instance, grant.expect("checked byte window grant"));
                         }
@@ -195,6 +206,28 @@ pub(super) fn verify_copy_input(ctx: &LaneContext<'_>, constructor: ItemInstance
     }
     if !used_operation { return Err("managed UTF-8 input constructor does not consume a verified rooted byte window".into()); }
     Ok(operations)
+}
+
+/// The grant never enters a block parameter or an ordinary value under the
+/// checks above. Use the CFG rather than textual order: a branch can end the
+/// loan on either arm, while a loop can reenter a transfer or an earlier read.
+fn check_final_grant_use(function: &ValkyrieMirFunction, origin: ValkyrieMirBlockId, index: usize, grant: MirValueId) -> Result<(), String> {
+    let mut pending = vec![(origin, index + 1)];
+    let mut checked = BTreeSet::new();
+    while let Some((id, start)) = pending.pop() {
+        if !checked.insert((id, start)) { continue; }
+        let block = &function.blocks[&id];
+        let mut reused = false;
+        for instruction in &block.instructions[start..] {
+            instruction.operation.visit_inputs(|argument| reused |= argument == grant);
+        }
+        block.terminator.visit_inputs(|argument| reused |= argument == grant);
+        if reused {
+            return Err("byte window transfer requires the final use of the input grant on every continuation".into());
+        }
+        block.terminator.visit_successors(|next| pending.push((next, 0)));
+    }
+    Ok(())
 }
 
 fn is_empty_reference_slot(ctx: &LaneContext<'_>, ty: TypeId) -> bool {

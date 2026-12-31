@@ -656,6 +656,21 @@ pub unsafe extern "C" fn nyar_gc_v0_copy_byte_window_to_storage(
     heap.0.copy_byte_window_to_storage(holder.addr(), source.addr(), start..end).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Transfers the selected bytes of an exclusive sealed input to a fresh holder.
+///
+/// # Safety
+/// The caller must prove this is the last use of the input grant on every
+/// continuation and that no borrow of its address survives. Both holders
+/// must be live, the destination must be unpublished, and the heap must be
+/// accessed exclusively. Success invalidates the source grant.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_transfer_byte_window_to_storage(
+    heap: *mut Heap, holder: *const u8, source: *const u8, start: usize, end: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.transfer_byte_window_to_storage(holder.addr(), source.addr(), start..end).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Reads one scalar byte relative to the receiver's published byte window.
 ///
 /// # Safety
