@@ -16,6 +16,7 @@ mod byte_window;
 mod legacy_array;
 mod plain_storage;
 mod runtime;
+mod storage_element;
 mod typed_storage;
 /// x86-64 语言 × 目标适配器：链接分类、槽载体判定与 operator 冻结裁决。
 pub(crate) mod operator;

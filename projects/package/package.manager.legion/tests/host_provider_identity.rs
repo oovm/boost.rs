@@ -312,6 +312,30 @@ private micro number(choice: Choice) -> i64 {
     if size { return core::query::<Cell>() as i64 }
     return core::measure::<Cell>() as i64
 }
+structure PlainFixup { location: u32, length: u32, section: u32 }
+class FixedSlots<T> {}
+[runtime("fixed-plain-storage/v0", "allocate_filled")]
+private micro filled_fixups(capacity: usize, initial: PlainFixup) -> FixedSlots<PlainFixup>
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_fixup(holder: FixedSlots<PlainFixup>, index: usize) -> PlainFixup
+[runtime("fixed-plain-storage/v0", "store")]
+private micro store_fixup(mut holder: FixedSlots<PlainFixup>, index: usize, value: PlainFixup) -> unit
+private micro replace_second_fixup(mut holder: FixedSlots<PlainFixup>, value: PlainFixup) {
+    store_fixup(holder, 1_usize, value)
+}
+private micro load_index(holder: FixedSlots<PlainFixup>, index: usize) -> PlainFixup { return load_fixup(holder, index) }
+[export] micro fixup_extent(size: bool) -> i64 {
+    if size { return core::query::<PlainFixup>() as i64 }
+    return core::measure::<PlainFixup>() as i64
+}
+[export] micro adjacent_fixups(seed: i64, first_slot: bool) -> i64 {
+    let first: PlainFixup = PlainFixup { location: seed as u32, length: 19_u32, section: 4_u32 }
+    let second: PlainFixup = PlainFixup { location: 29_u32, length: 41_u32, section: 11_u32 }
+    let mut fixups: FixedSlots<PlainFixup> = filled_fixups(2_usize, first)
+    replace_second_fixup(fixups, second)
+    if first_slot { return load_index(fixups, 0_usize).location as i64 }
+    return load_index(fixups, 1_usize).section as i64
+}
 [export] micro adjacent_slots(seed: i64, record: bool, first_slot: bool) -> i64 {
     let first: Cell = Cell { number: seed }
     let second: Cell = Cell { number: 7_i64 }
@@ -366,7 +390,11 @@ layout_alignment:
                 assert.equal(extent(true), bytes);
                 assert.equal(extent(false), 8n);
             }
+            assert.equal(addon.fixupExtent(true), 12n);
+            assert.equal(addon.fixupExtent(false), 4n);
             for (const seed of [42n, -70000n]) {
+                assert.equal(addon.adjacentFixups(seed, true), BigInt.asUintN(32, seed));
+                assert.equal(addon.adjacentFixups(seed, false), 11n);
                 assert.equal(addon.adjacentSlots(seed, true, true), 19n);
                 assert.equal(addon.adjacentSlots(seed, true, false), 29n);
                 assert.equal(addon.adjacentSlots(seed, false, true), seed);

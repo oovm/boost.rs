@@ -7,11 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use compiler_emitter::emitter_backend_machine::{ResolvedLayoutPlan, SUM_CARRIER_BYTES};
-use compiler_types::{ItemInstanceId, LayoutId, NominalInstanceId, StorageKind, TypeId};
+use compiler_types::{ItemInstanceId, LayoutId};
 
-use super::{super::lane::LaneContext, plain_storage};
-use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
+use super::{super::lane::LaneContext, plain_storage, storage_element::Element};
+use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, types::SemanticType};
 
 const REFERENCE_ABI: &str = "reference-storage/v0";
 const VALUE_ABI: &str = "value-storage/v0";
@@ -44,28 +43,6 @@ pub(super) struct Operation {
     pub(super) element: Element,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Element {
-    Reference,
-    // A value box is never itself the element. Copy its checked physical
-    // layout, and use its own reference graph for the stored bytes.
-    Record(LayoutId),
-    Sum(NominalInstanceId),
-}
-
-impl Element {
-    pub(super) fn physical_extent(self, layouts: &ResolvedLayoutPlan) -> Result<(u32, u32), String> {
-        match self {
-            Self::Reference => Ok((8, 8)),
-            Self::Record(id) => {
-                let layout = layouts.layout(id).ok_or_else(|| format!("storage element lacks physical layout {id:?}"))?;
-                Ok((layout.size, layout.align))
-            }
-            Self::Sum(_) => Ok((SUM_CARRIER_BYTES as u32, 8)),
-        }
-    }
-}
-
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
@@ -74,74 +51,6 @@ impl Operation {
 }
 
 pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
-
-pub(super) fn is_reference_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> bool {
-    // A word with language reference identity is already the complete slot
-    // representation. Boxed value records need separate copy semantics and
-    // must not be admitted simply because their SSA carrier is also a word.
-    let linked = ctx.linked();
-    if matches!(ctx.lower_type(ty), Ok(SemanticType::Utf8)) {
-        return matches!(super::lowerer::managed_value_reference(ctx, ty, &SemanticType::Utf8, utf8), Ok(true));
-    }
-    if matches!(linked.types.get(&ty).map(|row| &row.kind), Some(CanonicalTypeKind::Function { .. })) {
-        return true;
-    }
-    let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
-    ctx.has_declared_array_reference(ty) || (
-        linked.nominal_instances.values().any(|item| item.ty == selected && item.semantics == NominalValueSemantics::Reference)
-        && ctx.layout_for_type(ty).and_then(|id| ctx.aggregate_layouts().layout(id))
-            .is_some_and(|layout| layout.storage == StorageKind::Reference)
-    )
-}
-
-fn record_value_layout(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<LayoutId> {
-    let linked = ctx.linked();
-    let selected = linked.closed_host_representations.get(&ty).copied().unwrap_or(ty);
-    let layout = ctx.layout_for_type(ty)?;
-    let record = linked.nominal_instances.values().find(|item| item.ty == selected && item.semantics == NominalValueSemantics::Value)?;
-    let shape = ctx.aggregate_layouts().layout(layout)?;
-    // A field stored as a reference may share its target. A field that is
-    // itself a boxed value would need recursive value materialization and
-    // must remain rejected until that copy plan exists.
-    if shape.storage != StorageKind::Value || shape.fields.is_empty() || shape.fields.len() != record.fields.len() {
-        return None;
-    }
-    let mut has_references = false;
-    for index in 0..shape.fields.len() {
-        let field = ctx.field_type_for_layout_slot(layout, u32::try_from(index).ok()?)?;
-        if is_reference_element(ctx, field, utf8) {
-            has_references = true;
-        } else {
-            super::operator::scalar_memory_shape(&ctx.lower_type(field).ok()?)?;
-        }
-    }
-    // Reference-free records need the direct-access plan, not this path.
-    has_references.then_some(layout)
-}
-
-fn sum_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<NominalInstanceId> {
-    let linked = ctx.linked();
-    // The carrier and its variant tags must be those of this exact closed
-    // sum. A representation replacement needs its own copy proof.
-    if linked.closed_host_representations.contains_key(&ty) { return None; }
-    let (&id, _) = linked.nominal_instances.iter().find(|(_, item)| item.ty == ty && item.semantics == NominalValueSemantics::Value)?;
-    let sum = ctx.sum_representations().get(&id)?;
-    let mut has_references = false;
-    for variant in sum.variants.values() {
-        if let Some(payload) = variant.payload_type {
-            if is_reference_element(ctx, payload, utf8) {
-                has_references = true;
-            } else {
-                super::operator::scalar_memory_shape(&ctx.lower_type(payload).ok()?)?;
-            }
-        }
-    }
-    has_references.then_some(id)
-}
-
-pub(super) fn value_element(ctx: &LaneContext<'_>, ty: TypeId, utf8: Option<LayoutId>) -> Option<Element> {
-    record_value_layout(ctx, ty, utf8).map(Element::Record).or_else(|| sum_element(ctx, ty, utf8).map(Element::Sum))
-}
 
 pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
@@ -160,10 +69,10 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
         let holder = if role == "reserve" { signature.return_type } else { *params.first().ok_or_else(invalid)? };
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
-        let element_type = match abi.as_str() {
-            REFERENCE_ABI if is_reference_element(ctx, element, utf8) => Element::Reference,
-            VALUE_ABI => value_element(ctx, element, utf8)
-                .ok_or_else(|| format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots"))?,
+        let element_type = match (abi.as_str(), Element::classify(ctx, element, utf8)?) {
+            (REFERENCE_ABI, Some(Element::Reference)) => Element::Reference,
+            (VALUE_ABI, Some(plan @ (Element::Record { has_references: true, .. } | Element::Sum { has_references: true, .. }))) => plan,
+            (VALUE_ABI, _) => return Err(format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots")),
             _ => return Err(invalid()),
         };
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);

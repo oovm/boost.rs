@@ -375,7 +375,7 @@ pub(crate) fn build_extension_input(
     let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
     let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64)
         .map_err(|reason| format!("宿主扩展降低：物理布局解析失败：{reason}"))?;
-    let plain_operations = if managed { super::plain_storage::verify(ctx)? } else { Default::default() };
+    let plain_operations = if managed { super::plain_storage::verify(ctx, text_constructor.map(|(_, layout)| layout))? } else { Default::default() };
     let typed_operations = if managed { super::typed_storage::verify(ctx, text_constructor.map(|(_, layout)| layout))? } else { Default::default() };
     let mut functions = super::runtime::link_with_guest_operations(ctx, &mut names, |id| {
         text_window_operations.get(&id).is_some() || plain_operations.contains_key(&id) || typed_operations.contains_key(&id)
@@ -503,7 +503,7 @@ mod tests {
         use crate::compiler::semantic::closure::source_group_closure_for_delivery;
         use data_checksum::sha2::Sha256;
 
-        let primitives = ["i64", "u64", "u8", "f32", "f64"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
+        let primitives = ["i64", "u64", "u32", "u8", "f32", "f64"].map(|ty| format!("[primitive(std::primitive::{ty})] structure {ty} {{}}"));
         let source = r#"namespace std.text;
 using std.primitive;
 [primitive(std::text::utf8)] class Utf8Text { count: u64, byte: u64 }
@@ -618,7 +618,7 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert!(position("nyar_gc_v0_safepoint") < position("nyar_gc_v0_copy_byte_window_to_storage"));
                 }
                 assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 1, signed: false })).count(), scalar_loads);
-                let plain = super::super::plain_storage::verify(&ctx)?;
+                let plain = super::super::plain_storage::verify(&ctx, Some(layout))?;
                 if !plain.is_empty() {
                     let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("inspect"))).unwrap();
                     let inspect = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
@@ -644,6 +644,17 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                     assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), 2);
                     for symbol in ["nyar_gc_v0_storage_read", "nyar_gc_v0_storage_write", "nyar_gc_v0_safepoint"] {
                         assert_eq!(calls(symbol), 0);
+                    }
+                    for (function, materializes) in [("load_fixup", true), ("store_fixup", false), ("copy_adjacent", false)] {
+                        let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with(function))).expect(function);
+                        let body = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                            platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &Default::default(), Some((instances[0], layout)))?;
+                        assert_eq!(body.instructions.iter().filter(|op| **op == Lir::CopyBytes).count(), 1);
+                        let calls = |symbol| body.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+                        assert_eq!(calls("nyar_gc_v0_borrow_plain_storage_view"), if function == "copy_adjacent" { 2 } else { 1 });
+                        assert_eq!(calls("nyar_gc_v0_storage_read"), 0);
+                        assert_eq!(calls("nyar_gc_v0_storage_write"), 0);
+                        assert_eq!(calls("nyar_gc_v0_safepoint"), usize::from(materializes));
                     }
                 }
             }
@@ -1093,6 +1104,48 @@ private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(vie
     return 105_i64
 }
 "#);
+        bulk_source.push_str(r#"
+structure Fixup { address: u32, length: u32, section: u32 }
+[runtime("fixed-plain-storage/v0", "allocate_filled")]
+private micro filled_fixups(count: u64, initial: Fixup) -> FixedBytes<Fixup>
+private micro load_fixup(view: FixedBytes<Fixup>, index: u64) -> Fixup { return load_scalar(view, index) }
+private micro store_fixup(mut view: FixedBytes<Fixup>, index: u64, value: Fixup) { store_scalar(view, index, value) }
+[runtime("fixed-plain-storage/v0", "copy_disjoint")]
+private micro copy_fixups(mut destination: FixedBytes<Fixup>, offset: u64, source: FixedBytes<Fixup>, start: u64, count: u64) -> unit
+private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedBytes<Fixup>) {
+    copy_fixups(destination, 1_u64, source, 0_u64, 2_u64)
+}
+[export] micro checked_fixup(count: i64, index: i64) -> i64 {
+    let initial: Fixup = Fixup { address: 31_u32, length: 17_u32, section: 23_u32 }
+    let storage: FixedBytes<Fixup> = filled_fixups(count as u64, initial)
+    return load_fixup(storage, index as u64).section as i64
+}
+[export] micro adjacent_fixups(seed: i64, stress: bool) -> i64 {
+    let initial: Fixup = Fixup { address: 31_u32, length: 17_u32, section: 23_u32 }
+    let source: FixedBytes<Fixup> = filled_fixups(2_u64, initial)
+    let destination: FixedBytes<Fixup> = filled_fixups(3_u64, initial)
+    store_fixup(source, 0_u64, Fixup { address: seed as u32, length: 19_u32, section: 4_u32 })
+    store_fixup(source, 1_u64, Fixup { address: 11_u32, length: 29_u32, section: 7_u32 })
+    copy_adjacent(destination, source)
+    let mut copy: Fixup = load_fixup(destination, 1_u64)
+    copy.length = 99_u32
+    if stress { churn_15(91_i64) }
+    if equal_word(copy.length as i64, 99_i64) {} else { return 102_i64 }
+    let untouched: Fixup = load_fixup(destination, 0_u64)
+    let first: Fixup = load_fixup(destination, 1_u64)
+    let second: Fixup = load_fixup(destination, 2_u64)
+    if equal_word(untouched.section as i64, 23_i64) {
+        if equal_word(first.section as i64, 4_i64) {
+            if equal_word(second.section as i64, 7_i64) {
+                if equal_word(second.address as i64, 11_i64) {
+                    return add_word(first.address as i64, add_word(first.length as i64, second.length as i64))
+                }
+            }
+        }
+    }
+    return 101_i64
+}
+"#);
         // One for the call to the allocating copy helper and one for the resulting record.
         let bulk = build(&bulk_source, Some((0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
         for (rejected, reason) in [
@@ -1102,6 +1155,11 @@ private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(vie
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
             (bulk_source.replace("load_callback(view, 0_u64)", "load_callback(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
             (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid reference storage operation signature"),
+            (bulk_source.replace("filled_fixups(2_u64, initial)", "allocate_scalar::<Fixup>(2_u64)"), "invalid fixed storage operation signature"),
+            (bulk_source.replace("section: u32 }", "section: u32, cell: CapturedValue }")
+                .replace("section: 23_u32 }", "section: 23_u32, cell: CapturedValue { value: 0_i64 } }")
+                .replace("section: 4_u32 }", "section: 4_u32, cell: CapturedValue { value: 0_i64 } }")
+                .replace("section: 7_u32 }", "section: 7_u32, cell: CapturedValue { value: 0_i64 } }"), "fixed storage has no reference-free element binding"),
             (bulk_source.replace(r#"[runtime("value-storage/v0", "append")]"#, r#"[runtime("reference-storage/v0", "append")]"#), "invalid reference storage operation signature"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
@@ -1134,7 +1192,14 @@ private micro first_scalar<T>(view: FixedBytes<T>) -> T { return load_scalar(vie
         let output = std::process::Command::new("node.exe").args(["-e", r#"
 const assert = require('node:assert/strict');
 const addon = require(process.argv[1]);
+for (const [count, index] of [[0n, 0n], [5n, 5n], [5n, -1n], [-1n, 0n]]) {
+    assert.throws(() => addon.checkedFixup(count, index), /native runtime .* failed/);
+    assert.equal(addon.checkedFixup(5n, 4n), 23n);
+}
 for (const stress of [false, true]) {
+    for (const seed of [73n, 4294967307n, -1n]) {
+        assert.equal(addon.adjacentFixups(seed, stress), BigInt.asUintN(32, seed) + 48n);
+    }
     for (const seed of [133n, -5000000000n]) {
         assert.equal(addon.retainedEntry(seed, stress), seed + 20n);
         assert.equal(addon.retainedChoice(seed, stress), seed + 3n);
@@ -1206,6 +1271,7 @@ for (let turn = 0; turn < 256; turn++) {
         }
     }
 }
+console.log('Fixed 12-byte records: bounded direct copies, adjacent slots and value isolation after collection');
 console.log('Managed source storage: shared constructor for host input and literals, independent copies, checked direct reads and writes, live across collection');
 "#]).arg(addon).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

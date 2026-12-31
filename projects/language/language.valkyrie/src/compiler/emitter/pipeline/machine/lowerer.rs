@@ -416,7 +416,7 @@ impl<'a> ManagedFrame<'a> {
                 let can_collect = match &instruction.operation {
                     Op::Invoke { callee: ValkyrieMirCallee::Item(instance), .. } => {
                         ctx.function(instance).is_some() || window_operations.get(instance).is_some_and(|operation| operation.allocates())
-                            || plain_operations.get(instance).is_some_and(|op| matches!(op.access, super::plain_storage::Access::AllocateZeroed(_)))
+                            || plain_operations.get(instance).is_some_and(|operation| operation.allocates())
                             || typed_operations.get(instance).is_some_and(|operation| operation.allocates())
                     }
                     Op::Invoke { .. } | Op::TupleNew { .. } | Op::SumNew { .. } | Op::StructNew { .. }
@@ -1559,41 +1559,66 @@ impl FunctionLowerer<'_> {
     fn emit_plain_storage_operation(
         &mut self, instruction: &ValkyrieMirInstruction, operation: super::plain_storage::Operation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::plain_storage::Access;
+        use super::{plain_storage::Access, storage_element::Element};
         use X64TextInstruction as Lir;
         let runtime = self.managed.as_ref().ok_or("fixed storage view requires the selected tracing heap")?.runtime;
-        if let Access::AllocateZeroed(layout) = operation.access {
+        let (stride, align) = operation.element.physical_extent(self.layouts)?;
+        if let Access::AllocateZeroed(layout) | Access::AllocateFilled(layout) = operation.access {
             let output = self.require_output_local(instruction)?;
             let count = self.value_local(arguments[0])?;
             let layout = self.layouts.layout(layout).ok_or("fixed storage lacks a physical holder layout")?;
-            let (size, align) = (layout.size, layout.align);
+            let (holder_size, holder_align) = (layout.size, layout.align);
             let scratch = self.reserve_temps(7);
             let allocated = self.fresh_label();
             // There is a safepoint before the two allocations; neither can
             // collect. A failed attach never publishes the fresh holder.
             self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
-                runtime, self.heap_slot(), size, align, &[], scratch, allocated, self.failure_label,
+                runtime, self.heap_slot(), holder_size, holder_align, &[], scratch, allocated, self.failure_label,
             )?);
-            self.instructions.extend([Lir::StoreSlot(output), Lir::LoadI64(i64::from(operation.width)), Lir::StoreSlot(scratch)]);
+            let alignment = self.temp_slot(scratch, 1)?;
+            self.instructions.extend([
+                Lir::StoreSlot(output), Lir::LoadI64(i64::from(stride)), Lir::StoreSlot(scratch),
+                Lir::LoadI64(i64::from(align)), Lir::StoreSlot(alignment),
+            ]);
             let symbol = "nyar_gc_v0_storage_allocate_plain_zeroed";
-            self.emit_integer_call_slots(symbol, &[self.heap_slot(), output, scratch, scratch, count])?;
+            self.emit_integer_call_slots(symbol, &[self.heap_slot(), output, scratch, alignment, count])?;
             let ready = self.fresh_label();
             self.instructions.extend([runtime.call(symbol), Lir::ZeroExtend32, Lir::JumpIfZero(ready), Lir::Jump(self.failure_label), Lir::Label(ready)]);
+            if matches!(operation.access, Access::AllocateFilled(_)) {
+                let initial = self.value_local(arguments[1])?;
+                let base = self.temp_slot(scratch, 1)?;
+                let remaining = self.temp_slot(scratch, 2)?;
+                let width = self.temp_slot(scratch, 3)?;
+                // The raw allocation starts zeroed, but the holder has not
+                // escaped and neither the borrow nor the fill may collect.
+                // Publish only after every slot contains a valid record.
+                let next = self.fresh_label();
+                let done = self.fresh_label();
+                self.instructions.extend([Lir::LoadSlot(count), Lir::JumpIfZero(done)]);
+                self.emit_plain_storage_borrow(runtime, output, true, stride, (base, remaining), scratch);
+                self.instructions.extend([
+                    Lir::LoadI64(i64::from(stride)), Lir::StoreSlot(width),
+                    Lir::Label(next), Lir::LoadSlot(base), Lir::LoadSlotToRcx(initial), Lir::LoadSlotToRdx(width), Lir::CopyBytes,
+                    Lir::LoadSlot(remaining), Lir::AddRaxImmediate(-1), Lir::StoreSlot(remaining), Lir::JumpIfZero(done),
+                    Lir::LoadSlot(base), Lir::LoadSlotToRcx(width), Lir::Operator(X86_64OperatorCode::I64Add), Lir::StoreSlot(base),
+                    Lir::Jump(next), Lir::Label(done),
+                ]);
+            }
             self.uses_failure_exit = true;
             return Ok(());
         }
         if matches!(operation.access, Access::CopyDisjoint) {
-            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, operation.width)?;
-            let source = self.acquire_plain_storage_view(runtime, arguments[2], false, operation.width)?;
+            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, stride)?;
+            let source = self.acquire_plain_storage_view(runtime, arguments[2], false, stride)?;
             let destination_start = self.value_local(arguments[1])?;
             let source_start = self.value_local(arguments[3])?;
             let count = self.value_local(arguments[4])?;
-            self.emit_plain_disjoint_copy(destination, source, destination_start, source_start, count, operation.width)?;
+            self.emit_plain_disjoint_copy(destination, source, destination_start, source_start, count, stride)?;
             self.uses_failure_exit = true;
             return Ok(());
         }
         if matches!(operation.access, Access::CopyFromRawDisjoint) {
-            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, operation.width)?;
+            let destination = self.acquire_plain_storage_view(runtime, arguments[0], true, stride)?;
             let destination_start = self.value_local(arguments[1])?;
             let from = self.value_local(arguments[2])?;
             let count = self.value_local(arguments[3])?;
@@ -1607,15 +1632,15 @@ impl FunctionLowerer<'_> {
             // obligation. The machine checks destination bounds, address overflow
             // and disjointness without exposing the destination's borrowed base.
             let to = self.reserve_temps(1);
-            self.emit_plain_storage_address(destination.0, destination_start, operation.width);
+            self.emit_plain_storage_address(destination.0, destination_start, stride);
             self.push(Lir::StoreSlot(to));
-            self.emit_plain_disjoint_bytes(to, from, count, operation.width)?;
+            self.emit_plain_disjoint_bytes(to, from, count, stride)?;
             self.push(Lir::Label(done));
             self.uses_failure_exit = true;
             return Ok(());
         }
         let writable = matches!(operation.access, Access::Store);
-        let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, operation.width)?;
+        let (base, len) = self.acquire_plain_storage_view(runtime, arguments[0], writable, stride)?;
         if matches!(operation.access, Access::Length) {
             self.push(Lir::LoadSlot(len));
         } else {
@@ -1624,14 +1649,42 @@ impl FunctionLowerer<'_> {
                 Lir::LoadSlot(index), Lir::LoadSlotToRcx(len),
                 Lir::Operator(X86_64OperatorCode::I64CompareLessThanUnsigned), Lir::JumpIfZero(self.failure_label),
             ]);
-            self.emit_plain_storage_address(base, index, operation.width);
-            match operation.access {
-                Access::Load => self.push(Lir::LoadMemoryAtRax { width: operation.width, signed: operation.signed }),
-                Access::Store => {
-                    self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
-                    self.push(Lir::StoreMemoryAtRaxFromRdx { width: operation.width });
+            match (operation.access, operation.element) {
+                (Access::Load, Element::Scalar { width, signed }) => {
+                    self.emit_plain_storage_address(base, index, stride);
+                    self.push(Lir::LoadMemoryAtRax { width, signed });
                 }
-                Access::AllocateZeroed(_) | Access::Length | Access::CopyDisjoint | Access::CopyFromRawDisjoint => unreachable!(),
+                (Access::Store, Element::Scalar { width, .. }) => {
+                    self.emit_plain_storage_address(base, index, stride);
+                    self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
+                    self.push(Lir::StoreMemoryAtRaxFromRdx { width });
+                }
+                (Access::Load, Element::Record { has_references: false, .. }) => {
+                    let output = self.require_output_local(instruction)?;
+                    let scratch = self.reserve_temps(7);
+                    let bytes = self.temp_slot(scratch, 1)?;
+                    let allocated = self.fresh_label();
+                    // A distinct value is materialized in a box; the window
+                    // remains rooted and the checked address never escapes.
+                    self.instructions.extend(compiler_emitter::emitter_backend_machine::allocate_traced_object_win64(
+                        runtime, self.heap_slot(), stride, align, &[], scratch, allocated, self.failure_label,
+                    )?);
+                    self.push(Lir::StoreSlot(output));
+                    self.emit_plain_storage_address(base, index, stride);
+                    self.instructions.extend([
+                        Lir::StoreSlot(scratch), Lir::LoadI64(i64::from(stride)), Lir::StoreSlot(bytes), Lir::LoadSlotToRdx(bytes),
+                        Lir::LoadSlotToRcx(scratch), Lir::LoadSlot(output), Lir::CopyBytes,
+                    ]);
+                    self.push(Lir::LoadSlot(output));
+                }
+                (Access::Store, Element::Record { has_references: false, .. }) => {
+                    let source = self.value_local(arguments[2])?;
+                    let scratch = self.reserve_temps(1);
+                    self.instructions.extend([Lir::LoadI64(i64::from(stride)), Lir::StoreSlot(scratch)]);
+                    self.emit_plain_storage_address(base, index, stride);
+                    self.instructions.extend([Lir::LoadSlotToRcx(source), Lir::LoadSlotToRdx(scratch), Lir::CopyBytes]);
+                }
+                _ => return Err("unverified fixed storage access".into()),
             }
         }
         if !writable { self.push(Lir::StoreSlot(self.require_output_local(instruction)?)); }
@@ -1642,7 +1695,7 @@ impl FunctionLowerer<'_> {
     fn emit_typed_storage_operation(
         &mut self, instruction: &ValkyrieMirInstruction, operation: super::typed_storage::Operation, arguments: &[MirValueId],
     ) -> Result<(), String> {
-        use super::typed_storage::{Access, Element, is_reference_element};
+        use super::{storage_element::{Element, is_reference_element}, typed_storage::Access};
         use X64TextInstruction as Lir;
         use compiler_emitter::emitter_backend_machine::{Win64ConditionalReference, Win64GuardedAllocation, Win64TagTest, Win64TraceRegion,
             allocate_guarded_win64, allocate_traced_object_win64, allocate_typed_storage_win64};
@@ -1658,17 +1711,18 @@ impl FunctionLowerer<'_> {
         let (bytes, alignment) = operation.element.physical_extent(self.layouts)?;
         let (references, tag_tests) = match operation.element {
             Element::Reference => (vec![0], Vec::new()),
-            Element::Record(layout) => {
+            Element::Record { layout, has_references: true } => {
                 let (_, fields) = self.aggregate_fields(layout, "value storage")?;
                 (self.traced_fields(layout, &fields)?, Vec::new())
             }
-            Element::Sum(id) => {
+            Element::Sum { nominal: id, has_references: true } => {
                 let variants = &self.ctx.sum_representations()[&id].variants;
                 let utf8 = self.text_constructor.map(|(_, layout)| layout);
                 let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty, utf8)))
                     .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
                 (Vec::new(), tags)
             }
+            _ => return Err("unverified traced storage element".into()),
         };
         let guarded = tag_tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
         let region = Win64TraceRegion { bytes, references: &references, conditional: &guarded };
@@ -1758,39 +1812,60 @@ impl FunctionLowerer<'_> {
     }
 
     fn acquire_plain_storage_view(
-        &mut self, runtime: NativeRuntimeLink<'_>, holder: MirValueId, writable: bool, width: u8,
+        &mut self, runtime: NativeRuntimeLink<'_>, holder: MirValueId, writable: bool, width: u32,
     ) -> Result<(u16, u16), String> {
         use X64TextInstruction as Lir;
         let &(base, len, acquired) = self.plain_borrows.get(&(holder, writable)).ok_or("missing fixed storage borrow slots")?;
         let holder_slot = self.value_local(holder)?;
         let borrow = self.fresh_label();
-        let finish = self.fresh_label();
         let use_view = self.fresh_label();
         // Acquire lazily: a view in a skipped branch must not be checked or
         // fail early. A fixed view cannot resize, revoke its grant, or move.
         self.instructions.extend([
             Lir::LoadSlot(acquired), Lir::JumpIfZero(borrow), Lir::Jump(use_view), Lir::Label(borrow),
-            Lir::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
-            Lir::LoadSlotToArg { slot: holder_slot, index: 1 },
         ]);
         let scratch = self.reserve_temps(1);
+        self.emit_plain_storage_borrow(runtime, holder_slot, writable, width, (base, len), scratch);
+        self.instructions.extend([Lir::LoadI64(1), Lir::StoreSlot(acquired), Lir::Label(use_view)]);
+        Ok((base, len))
+    }
+
+    fn emit_plain_storage_borrow(
+        &mut self, runtime: NativeRuntimeLink<'_>, holder: u16, writable: bool, width: u32, result: (u16, u16), scratch: u16,
+    ) {
+        use X64TextInstruction as Lir;
+        let (base, len) = result;
+        let finish = self.fresh_label();
         self.instructions.extend([
+            Lir::LoadSlotToArg { slot: self.heap_slot(), index: 0 },
+            Lir::LoadSlotToArg { slot: holder, index: 1 },
             Lir::LoadI64(i64::from(width)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 2 },
             Lir::LoadI64(i64::from(writable)), Lir::StoreSlot(scratch), Lir::LoadSlotToArg { slot: scratch, index: 3 },
             Lir::StoreSlotAddressToStackArg { slot: base, index: 0 }, Lir::StoreSlotAddressToStackArg { slot: len, index: 1 },
             runtime.call("nyar_gc_v0_borrow_plain_storage_view"), Lir::ZeroExtend32, Lir::JumpIfZero(finish), Lir::Jump(self.failure_label),
-            Lir::Label(finish), Lir::LoadI64(1), Lir::StoreSlot(acquired), Lir::Label(use_view),
+            Lir::Label(finish),
         ]);
-        Ok((base, len))
     }
 
-    fn emit_plain_storage_address(&mut self, base: u16, index: u16, width: u8) {
+    fn emit_plain_storage_address(&mut self, base: u16, index: u16, width: u32) {
         use X64TextInstruction as Lir;
-        self.push(Lir::LoadSlot(index));
-        if width != 1 {
-            self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8));
-        }
+        self.emit_plain_storage_scale(index, width);
         self.instructions.extend([Lir::LoadSlotToRcx(base), Lir::Operator(X86_64OperatorCode::I64Add)]);
+    }
+
+    fn emit_plain_storage_scale(&mut self, count: u16, width: u32) {
+        use X64TextInstruction as Lir;
+        if width.is_power_of_two() {
+            self.push(Lir::LoadSlot(count));
+            if width != 1 { self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8)); }
+        } else {
+            // The allocator checked capacity * stride. The caller has
+            // already checked the requested range against that capacity.
+            self.instructions.extend([
+                Lir::LoadI64(i64::from(width)), Lir::LoadSlotToRcx(count),
+                Lir::Operator(X86_64OperatorCode::I64Multiply),
+            ]);
+        }
     }
 
     fn emit_plain_copy_range_check(&mut self, length: u16, start: u16, count: u16) {
@@ -1807,7 +1882,7 @@ impl FunctionLowerer<'_> {
     }
 
     fn emit_plain_disjoint_copy(
-        &mut self, destination: (u16, u16), source: (u16, u16), destination_start: u16, source_start: u16, count: u16, width: u8,
+        &mut self, destination: (u16, u16), source: (u16, u16), destination_start: u16, source_start: u16, count: u16, width: u32,
     ) -> Result<(), String> {
         use X64TextInstruction as Lir;
         let scratch = self.reserve_temps(2);
@@ -1829,15 +1904,14 @@ impl FunctionLowerer<'_> {
     // Destination capacity and the layout width prove that count * width
     // fits. Check both ends before looking for a disjoint interval, including
     // when the source pointer came from outside the heap.
-    fn emit_plain_disjoint_bytes(&mut self, to: u16, from: u16, count: u16, width: u8) -> Result<(), String> {
+    fn emit_plain_disjoint_bytes(&mut self, to: u16, from: u16, count: u16, width: u32) -> Result<(), String> {
         use X64TextInstruction as Lir;
         // Slots 0 and 1 may already contain the two addresses.
         let temp = self.reserve_temps(5);
         let bytes = self.temp_slot(temp, 2)?;
         let to_end = self.temp_slot(temp, 3)?;
         let from_end = self.temp_slot(temp, 4)?;
-        self.push(Lir::LoadSlot(count));
-        if width != 1 { self.push(Lir::ShiftLeftRaxImmediate(width.trailing_zeros() as u8)); }
+        self.emit_plain_storage_scale(count, width);
         self.push(Lir::StoreSlot(bytes));
         for (start, end) in [(to, to_end), (from, from_end)] {
             let fits = self.fresh_label();
@@ -2386,21 +2460,12 @@ impl FunctionLowerer<'_> {
     }
 
     fn closed_storage_extent(&self, ty: compiler_types::TypeId) -> Result<(u64, u64), String> {
-        use super::typed_storage::{Element, is_reference_element, value_element};
-        let carrier = self.ctx.lower_type(ty)?;
         if self.managed.is_none() {
-            return self.storage_layout_shape(&carrier, 0);
-        }
-        if let Some((width, _)) = super::operator::scalar_memory_shape(&carrier) {
-            return Ok((u64::from(width), u64::from(width)));
+            return self.storage_layout_shape(&self.ctx.lower_type(ty)?, 0);
         }
         let utf8 = self.text_constructor.map(|(_, layout)| layout);
-        let element = if is_reference_element(self.ctx, ty, utf8) {
-            Element::Reference
-        } else if matches!(carrier, SemanticType::RawPointer { .. }) {
-            return Ok((8, 8));
-        } else {
-            value_element(self.ctx, ty, utf8).ok_or_else(|| format!("closed storage layout is not established for {ty:?} ({carrier})"))?
+        let Some(element) = super::storage_element::Element::classify(self.ctx, ty, utf8)? else {
+            return Err(format!("closed storage layout is not established for {ty:?} ({})", self.ctx.lower_type(ty)?));
         };
         let (size, align) = element.physical_extent(self.layouts)?;
         Ok((u64::from(size), u64::from(align)))
@@ -4755,7 +4820,7 @@ unite Reading {
         let entry_name = names.get(&entry).cloned().ok_or_else(|| "入口实例不在可达闭包内".to_string())?;
         let physical_plan = crate::compiler::emitter::pipeline::layout_shapes::machine_physical_layout_plan(&ctx.linked().aggregate_layouts);
         let layouts = resolve_physical_layouts(&physical_plan, LayoutPolicy::X64).map_err(|reason| format!("物理布局解析失败: {reason}"))?;
-        let plain = if runtime.is_some() { super::super::plain_storage::verify(&ctx)? } else { Default::default() };
+        let plain = if runtime.is_some() { super::super::plain_storage::verify(&ctx, None)? } else { Default::default() };
         let mut functions = super::super::runtime::link_with_guest_operations(&ctx, &mut names, |id| plain.contains_key(&id))?;
         for instance in &reachable {
             functions.push(lower_function_for_extension(

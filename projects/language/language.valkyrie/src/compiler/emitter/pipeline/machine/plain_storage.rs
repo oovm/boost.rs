@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use compiler_types::{ItemInstanceId, LayoutId, StorageKind, TypeId, semantic_ids::MirValueId};
 
-use super::super::lane::LaneContext;
+use super::{super::lane::LaneContext, storage_element::Element};
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, linked::{CanonicalTypeKind, NominalValueSemantics}, types::SemanticType};
 
 const ABI: &str = "fixed-plain-storage/v0";
@@ -12,6 +12,7 @@ const ABI: &str = "fixed-plain-storage/v0";
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     AllocateZeroed(LayoutId),
+    AllocateFilled(LayoutId),
     Length,
     Load,
     Store,
@@ -23,7 +24,7 @@ impl Access {
     /// Both the holder index and the access grant for each bounded borrow.
     pub(super) fn borrows(self) -> &'static [(usize, bool)] {
         match self {
-            Self::AllocateZeroed(_) => &[],
+            Self::AllocateZeroed(_) | Self::AllocateFilled(_) => &[],
             Self::Length | Self::Load => &[(0, false)],
             Self::Store | Self::CopyFromRawDisjoint => &[(0, true)],
             Self::CopyDisjoint => &[(0, true), (2, false)],
@@ -34,8 +35,14 @@ impl Access {
 #[derive(Clone, Copy)]
 pub(super) struct Operation {
     pub(super) access: Access,
-    pub(super) width: u8,
-    pub(super) signed: bool,
+    pub(super) element: Element,
+}
+
+impl Operation {
+    pub(super) fn allocates(self) -> bool {
+        matches!(self.access, Access::AllocateZeroed(_) | Access::AllocateFilled(_))
+            || (matches!(self.access, Access::Load) && matches!(self.element, Element::Record { .. }))
+    }
 }
 
 pub(super) type VerifiedOperations = BTreeMap<ItemInstanceId, Operation>;
@@ -73,7 +80,7 @@ pub(super) fn element(ctx: &LaneContext<'_>, view: TypeId) -> Option<TypeId> {
 /// in each access is what makes the cached address live across safepoints:
 /// ordinary SSA liveness will publish the holder until its last access. The
 /// address and length never enter guest SSA and cannot be saved or returned.
-pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String> {
+pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<VerifiedOperations, String> {
     let mut operations = VerifiedOperations::new();
     let mut unclassified = BTreeMap::new();
     let size = SemanticType::Integer64 { signed: false };
@@ -86,18 +93,23 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
         let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
         let modes = &ctx.linked().item_instances.get(&instance).ok_or_else(invalid)?.mutable_parameters;
         let (receiver, rest) = signature.parameter_types.split_first().ok_or_else(invalid)?;
-        let allocate = matches!(link.locator_segments(), [_, role] if role == "allocate_zeroed");
+        let allocate = matches!(link.locator_segments(), [_, role] if matches!(role.as_str(), "allocate_zeroed" | "allocate_filled"));
         let view = if allocate { signature.return_type } else { *receiver };
         let element = element(ctx, view).ok_or_else(|| format!("{}, {view:?} has no closed storage element", invalid()))?;
-        let carrier = ctx.lower_type(element)?;
-        let Some((width, signed)) = super::operator::scalar_memory_shape(&carrier) else {
-            let entry = unclassified.entry(element).or_insert_with(|| (carrier, 0usize));
+        let Some(plan @ (Element::Scalar { .. } | Element::Record { has_references: false, .. })) =
+            Element::classify(ctx, element, utf8)?
+        else {
+            let entry = unclassified.entry(element).or_insert((ctx.lower_type(element)?, 0usize));
             entry.1 += 1;
             continue;
         };
         let access = match (link.locator_segments(), rest, &import.return_type) {
-            ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size =>
+            ([_, role], [], _) if role == "allocate_zeroed" && import.parameter_types[0] == size
+                && modes.as_slice() == [false] && matches!(plan, Element::Scalar { .. }) =>
                 Access::AllocateZeroed(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
+            ([_, role], [initial], _) if role == "allocate_filled" && import.parameter_types[0] == size
+                && *initial == element && modes.as_slice() == [false, false] && matches!(plan, Element::Record { .. }) =>
+                Access::AllocateFilled(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
             ([_, role], [], ty) if role == "length" && *ty == size => Access::Length,
             ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
             ([_, role], [_, value], SemanticType::Unit) if role == "store" && import.parameter_types[1] == size && *value == element
@@ -105,14 +117,14 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
             ([_, role], [_, source, _, _], SemanticType::Unit) if role == "copy_disjoint" && source == receiver
                 && [1, 3, 4].into_iter().all(|index| import.parameter_types.get(index) == Some(&size))
                 && modes.as_slice() == [true, false, false, false, false] => Access::CopyDisjoint,
-            ([_, role], [_, source, _], SemanticType::Unit) if role == "copy_from_raw_disjoint"
+            ([_, role], [_, source, _], SemanticType::Unit) if role == "copy_from_raw_disjoint" && matches!(plan, Element::Scalar { .. })
                 && [1, 3].into_iter().all(|index| import.parameter_types.get(index) == Some(&size))
                 && matches!(ctx.linked().types.get(source).map(|record| &record.kind),
                     Some(CanonicalTypeKind::RawPointer { mutable: false, pointee }) if *pointee == element)
                 && modes.as_slice() == [true, false, false, false] => Access::CopyFromRawDisjoint,
             _ => return Err(invalid()),
         };
-        operations.insert(instance, Operation { access, width, signed });
+        operations.insert(instance, Operation { access, element: plan });
     }
     if !unclassified.is_empty() {
         let report = unclassified.into_iter().map(|(ty, (carrier, operations))|
@@ -141,7 +153,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>) -> Result<VerifiedOperations, String
                         let access = operations[instance].access;
                         let result_ok = match (access, instruction.results.as_slice()) {
                             (Access::Store | Access::CopyDisjoint | Access::CopyFromRawDisjoint, []) => true,
-                            (Access::AllocateZeroed(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
+                            (Access::AllocateZeroed(_) | Access::AllocateFilled(_) | Access::Load | Access::Length, [result]) => input_type(result) == Some(&signature.return_type),
                             _ => false,
                         };
                         if arguments.len() != signature.parameter_types.len()
