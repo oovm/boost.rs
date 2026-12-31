@@ -3,8 +3,8 @@
 #![cfg(feature = "dx12")]
 
 use sparkle_harness::{
-    Dx12Scene3dRenderer, Scene3d, Scene3dBlend, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRenderer, Scene3dSky,
-    Scene3dTexture, Scene3dView,
+    Dx12Scene3dRenderer, OffscreenError, Scene3d, Scene3dBlend, Scene3dGeometry, Scene3dInstance, Scene3dMaterial, Scene3dRenderer,
+    Scene3dSky, Scene3dTexture, Scene3dView,
 };
 
 type Vec3 = [f32; 3];
@@ -240,7 +240,14 @@ fn max_diff(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 #[test]
 fn sky_atlas_faces_edges_corners_and_filtering_match_public_contract() {
-    let mut renderer = Dx12Scene3dRenderer::new().expect("DX12 renderer");
+    let mut renderer = match Dx12Scene3dRenderer::new() {
+        Ok(renderer) => renderer,
+        Err(OffscreenError::NoAdapter(reason)) => {
+            eprintln!("skip sky fixture: no DX12 adapter ({reason})");
+            return;
+        }
+        Err(error) => panic!("unexpected DX12 renderer init error: {error}"),
+    };
     let (w, h) = (101u32, 57u32);
     let (cx, cy) = (w / 2, h / 2);
 
