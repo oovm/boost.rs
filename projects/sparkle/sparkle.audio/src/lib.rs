@@ -6,10 +6,14 @@
 
 #![forbid(missing_docs)]
 use std::{
+    cell::{Cell, RefCell},
     f32::consts::PI,
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -183,6 +187,7 @@ fn is_real_output_device(device: &cpal::Device) -> bool {
 pub struct AudioDevice {
     sink: MixerDeviceSink,
     info: AudioDeviceInfo,
+    lost: Arc<AtomicBool>,
 }
 
 impl AudioDevice {
@@ -191,14 +196,26 @@ impl AudioDevice {
         let host = cpal::default_host();
         let default_device = host.default_output_device().ok_or(AudioDeviceError::NoDevice)?;
         let default_name = describe_device(&default_device);
-        let (mut sink, name) = match DeviceSinkBuilder::from_device(default_device).and_then(|builder| builder.open_stream()) {
+        // 设备拔出或端点失效时，cpal 在音频线程报告流错误；仅置位，由拥有总线的一侧
+        // 在后续播放请求中重新打开默认设备。回调不接触 sink，避免跨线程析构。
+        let lost = Arc::new(AtomicBool::new(false));
+        let callback = {
+            let lost = Arc::clone(&lost);
+            move |error: cpal::StreamError| {
+                lost.store(true, Ordering::Release);
+                tracing::warn!(event = "spark.audio.device_error", error = %error);
+            }
+        };
+        let builder = DeviceSinkBuilder::from_device(default_device).map(|builder| builder.with_error_callback(callback.clone()));
+        let (mut sink, name) = match builder.and_then(|builder| builder.open_stream()) {
             Ok(sink) => (sink, default_name),
             Err(first_error) => {
                 let devices = host.output_devices().map_err(|error| AudioDeviceError::OpenFailed(format!("{first_error}; enumerate: {error}")))?;
                 let mut opened = None;
                 for device in devices.filter(is_real_output_device) {
                     let candidate_name = describe_device(&device);
-                    if let Ok(sink) = DeviceSinkBuilder::from_device(device).and_then(|builder| builder.open_sink_or_fallback()) {
+                    let builder = DeviceSinkBuilder::from_device(device).map(|builder| builder.with_error_callback(callback.clone()));
+                    if let Ok(sink) = builder.and_then(|builder| builder.open_sink_or_fallback()) {
                         opened = Some((sink, candidate_name));
                         break;
                     }
@@ -214,12 +231,16 @@ impl AudioDevice {
             sample_rate: config.sample_rate().get(),
             sample_format: format!("{:?}", config.sample_format()),
         };
-        Ok(Self { sink, info })
+        Ok(Self { sink, info, lost })
     }
 
     /// 已打开设备的实际混音描述。
     pub fn info(&self) -> &AudioDeviceInfo {
         &self.info
+    }
+
+    fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
     }
 
     /// 播放程序化正弦短音（非阻塞，设备必须已打开）。
@@ -257,41 +278,73 @@ impl AudioDevice {
 }
 
 /// 音频总线。创建设备失败时降级为静默（不崩游戏）。
+///
+/// 显式输出模式（[`AudioBus::try_open`]/[`AudioBus::open_default`]）在流报告设备失效后
+/// 丢弃旧设备，并在下一次播放或查询设备信息时重新打开系统默认输出。
 pub struct AudioBus {
-    device: Option<AudioDevice>,
+    device: RefCell<Option<AudioDevice>>,
     muted: bool,
+    output_enabled: bool,
+    open_count: Cell<u64>,
 }
 
 impl AudioBus {
     /// 无输出设备的静默总线（测试 / 无音频宿主）。
     pub fn silent() -> Self {
-        Self { device: None, muted: true }
+        Self { device: RefCell::new(None), muted: true, output_enabled: false, open_count: Cell::new(0) }
     }
 
     /// 尝试打开系统默认输出设备；失败时降级为静默总线（`device == None` 且视为静音）。
     ///
     /// 成功时 `muted == false`；设备不可用时不返回错误，便于游戏在无声卡环境继续跑。
     pub fn try_open() -> Self {
-        match AudioDevice::open_default() {
-            Ok(device) => {
-                tracing::info!(event = "spark.audio.output_ready", device = %device.info().name);
-                Self { device: Some(device), muted: false }
-            }
-            Err(err) => {
-                tracing::warn!(event = "spark.audio.output_unavailable", ?err);
-                Self { device: None, muted: true }
-            }
-        }
+        let bus = Self { device: RefCell::new(None), muted: false, output_enabled: true, open_count: Cell::new(0) };
+        bus.recover_if_lost();
+        bus
     }
 
     /// 显式打开系统默认输出设备，失败返回结构化错误而不是降级为静默。
     pub fn open_default() -> Result<Self, AudioDeviceError> {
-        Ok(Self { device: Some(AudioDevice::open_default()?), muted: false })
+        let device = AudioDevice::open_default()?;
+        Ok(Self { device: RefCell::new(Some(device)), muted: false, output_enabled: true, open_count: Cell::new(1) })
     }
 
-    /// 已打开输出设备的描述；静默总线返回 `None`。
-    pub fn device_info(&self) -> Option<&AudioDeviceInfo> {
-        self.device.as_ref().map(AudioDevice::info)
+    /// 成功打开输出设备的累计次数（含首次打开与设备失效后的重新打开）。
+    ///
+    /// 静默总线始终为 `0`；显式输出模式首次打开失败时为 `0`，之后恢复成功递增。
+    pub fn open_count(&self) -> u64 {
+        self.open_count.get()
+    }
+
+    /// 重新打开默认输出设备；只有显式输出模式且非用户静音时生效。
+    fn recover_if_lost(&self) {
+        if !self.output_enabled || self.muted {
+            return;
+        }
+        let lost = self.device.borrow().as_ref().is_some_and(AudioDevice::is_lost);
+        if lost {
+            tracing::warn!(event = "spark.audio.device_lost");
+            *self.device.borrow_mut() = None;
+        }
+        let missing = self.device.borrow().is_none();
+        if missing {
+            match AudioDevice::open_default() {
+                Ok(device) => {
+                    tracing::info!(event = "spark.audio.output_ready", device = %device.info().name, recovered = true);
+                    *self.device.borrow_mut() = Some(device);
+                    self.open_count.set(self.open_count.get().saturating_add(1));
+                }
+                Err(err) => {
+                    tracing::warn!(event = "spark.audio.output_unavailable", ?err, recovered = true);
+                }
+            }
+        }
+    }
+
+    /// 已打开输出设备的描述（副本）；静默总线或当前无设备时返回 `None`。
+    pub fn device_info(&self) -> Option<AudioDeviceInfo> {
+        self.recover_if_lost();
+        self.device.borrow().as_ref().map(|device| device.info().clone())
     }
 
     /// 设置用户静音开关；为真时 [`Self::play_tone`] / [`Self::play_file`] 等立即空操作。
@@ -303,22 +356,23 @@ impl AudioBus {
 
     /// 当前是否静音：显式静音，或尚无可用输出设备时均为真。
     pub fn is_muted(&self) -> bool {
-        self.muted || self.device.is_none()
+        self.muted || !self.output_enabled || self.device.borrow().is_none()
     }
 
     /// 播放程序化正弦短音（非阻塞）。
     pub fn play_tone(&self, tone: Tone) {
-        if self.is_muted() {
+        if self.muted {
             return;
         }
-        if let Some(device) = self.device.as_ref() {
+        self.recover_if_lost();
+        if let Some(device) = self.device.borrow().as_ref() {
             device.play_tone(tone);
         }
     }
 
     /// 用 Symphonia（`spark-media`）解码文件并播放。
     pub fn play_file(&self, path: impl AsRef<Path>) -> Result<(), SparkError> {
-        if self.is_muted() {
+        if self.muted || !self.desired_output_available() {
             return Ok(());
         }
         let pcm = AudioDecoder::decode_path(path, None)?;
@@ -327,10 +381,12 @@ impl AudioBus {
 
     /// 播放已解码 PCM。
     pub fn play_pcm(&self, pcm: &PcmAudio) -> Result<(), SparkError> {
-        if self.is_muted() {
+        if self.muted {
             return Ok(());
         }
-        let Some(device) = self.device.as_ref()
+        self.recover_if_lost();
+        let device = self.device.borrow();
+        let Some(device) = device.as_ref()
         else {
             return Ok(());
         };
@@ -341,14 +397,22 @@ impl AudioBus {
     ///
     /// `volume` 为 0..=1，`speed` 为 1.0 原速。`looping` 为真时循环到 [`Playback`] 停止。
     pub fn start_pcm(&self, pcm: &PcmAudio, volume: f32, speed: f32, looping: bool) -> Result<Option<Playback>, SparkError> {
-        if self.is_muted() {
+        if self.muted {
             return Ok(None);
         }
-        let Some(device) = self.device.as_ref()
+        self.recover_if_lost();
+        let device = self.device.borrow();
+        let Some(device) = device.as_ref()
         else {
             return Ok(None);
         };
         device.start_pcm(pcm, volume, speed, looping)
+    }
+
+    /// 播放前判断是否需要/能够解码文件：不用户静音且显式输出。
+    fn desired_output_available(&self) -> bool {
+        self.recover_if_lost();
+        self.device.borrow().is_some()
     }
 }
 
