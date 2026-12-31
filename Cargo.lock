@@ -6795,6 +6795,7 @@ dependencies = [
 name = "sparkle-ra3"
 version = "0.1.0"
 dependencies = [
+ "sparkle-audio",
  "sparkle-ecs",
  "sparkle-harness",
  "sparkle-input",
@@ -6802,6 +6803,7 @@ dependencies = [
  "sparkle-runtime",
  "sparkle-types",
  "sparkle-widget",
+ "windows",
 ]
 
 [[package]]

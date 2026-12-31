@@ -991,6 +991,7 @@ searcher-rank = { path = "projects/searcher/searcher.rank" }
 searcher-store = { path = "projects/searcher/searcher.store" }
 searcher-types = { path = "projects/searcher/searcher.types" }
 
+sparkle-audio = { path = "projects/sparkle/sparkle.audio" }
 sparkle-ecs = { path = "projects/sparkle/sparkle.ecs" }
 sparkle-geometry = { path = "projects/sparkle/sparkle.geometry" }
 sparkle-harness = { path = "projects/sparkle/sparkle.harness" }
@@ -1287,8 +1288,11 @@ windows = { version = "0.62.2", features = [
     "Win32_Media_MediaFoundation",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_Performance",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

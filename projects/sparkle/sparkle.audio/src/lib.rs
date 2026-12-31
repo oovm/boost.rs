@@ -13,7 +13,11 @@ use std::{
     time::Duration,
 };
 
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, buffer::SamplesBuffer, source::Source};
+use rodio::{
+    DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Player, buffer::SamplesBuffer,
+    cpal::{self, traits::HostTrait},
+    source::Source,
+};
 use spark_types::SparkError;
 
 /// 重新导出：游戏可预解码后缓存。
@@ -122,9 +126,139 @@ impl AudioQueue {
     }
 }
 
+/// 已打开的输出设备描述。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDeviceInfo {
+    /// 系统输出设备名（优先取 cpal 的结构化设备描述）。
+    pub name: String,
+    /// 混音声道数。
+    pub channels: u16,
+    /// 混音采样率（Hz）。
+    pub sample_rate: u32,
+    /// 混音样本格式（`Debug` 文本，例如 `F32`）。
+    pub sample_format: String,
+}
+
+/// 显式打开输出设备时的结构化错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioDeviceError {
+    /// 系统没有默认输出设备。
+    NoDevice,
+    /// 找到了候选设备但无法建立输出流。
+    OpenFailed(String),
+}
+
+impl std::fmt::Display for AudioDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoDevice => write!(f, "no default audio output device"),
+            Self::OpenFailed(message) => write!(f, "audio output device open failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for AudioDeviceError {}
+
+fn describe_device(device: &cpal::Device) -> String {
+    let name = device
+        .description()
+        .ok()
+        .map(|description| description.name().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "default-output".to_string());
+    name
+}
+
+fn is_real_output_device(device: &cpal::Device) -> bool {
+    device
+        .description()
+        .map(|description| description.driver().is_some_and(|driver| driver != "null"))
+        .unwrap_or(false)
+}
+
+/// 已显式打开并持有的系统音频输出设备。
+///
+/// 与 [`AudioBus`] 不同，本类型打开失败返回 [`AudioDeviceError`]，适合安装自检和
+/// 需要核对设备信息、重复创建与关闭释放的宿主。丢弃后输出流与后台播放停止。
+pub struct AudioDevice {
+    sink: MixerDeviceSink,
+    info: AudioDeviceInfo,
+}
+
+impl AudioDevice {
+    /// 打开系统默认输出设备；失败不降级，返回结构化错误。
+    pub fn open_default() -> Result<Self, AudioDeviceError> {
+        let host = cpal::default_host();
+        let default_device = host.default_output_device().ok_or(AudioDeviceError::NoDevice)?;
+        let default_name = describe_device(&default_device);
+        let (mut sink, name) = match DeviceSinkBuilder::from_device(default_device).and_then(|builder| builder.open_stream()) {
+            Ok(sink) => (sink, default_name),
+            Err(first_error) => {
+                let devices = host.output_devices().map_err(|error| AudioDeviceError::OpenFailed(format!("{first_error}; enumerate: {error}")))?;
+                let mut opened = None;
+                for device in devices.filter(is_real_output_device) {
+                    let candidate_name = describe_device(&device);
+                    if let Ok(sink) = DeviceSinkBuilder::from_device(device).and_then(|builder| builder.open_sink_or_fallback()) {
+                        opened = Some((sink, candidate_name));
+                        break;
+                    }
+                }
+                opened.ok_or_else(|| AudioDeviceError::OpenFailed(first_error.to_string()))?
+            }
+        };
+        sink.log_on_drop(false);
+        let config = sink.config();
+        let info = AudioDeviceInfo {
+            name,
+            channels: config.channel_count().get(),
+            sample_rate: config.sample_rate().get(),
+            sample_format: format!("{:?}", config.sample_format()),
+        };
+        Ok(Self { sink, info })
+    }
+
+    /// 已打开设备的实际混音描述。
+    pub fn info(&self) -> &AudioDeviceInfo {
+        &self.info
+    }
+
+    /// 播放程序化正弦短音（非阻塞，设备必须已打开）。
+    pub fn play_tone(&self, tone: Tone) {
+        let player = Player::connect_new(self.sink.mixer());
+        let vol = tone.volume.clamp(0.0, 1.0);
+        player.set_volume(vol);
+        player.append(SineWave::new(tone.freq_hz, tone.duration_ms));
+        player.detach();
+    }
+
+    /// 播放已解码 PCM（非阻塞）；空 PCM 直接忽略。
+    pub fn play_pcm(&self, pcm: &PcmAudio) -> Result<(), SparkError> {
+        if pcm.samples.is_empty() {
+            return Ok(());
+        }
+        let player = Player::connect_new(self.sink.mixer());
+        let buf = SamplesBuffer::new(nz_u16(pcm.channels), nz_u32(pcm.sample_rate), pcm.samples.clone());
+        player.append(buf);
+        player.detach();
+        Ok(())
+    }
+
+    /// 播放 PCM 并返回可停止句柄；空 PCM 返回 `Ok(None)`。
+    pub fn start_pcm(&self, pcm: &PcmAudio, volume: f32, speed: f32, looping: bool) -> Result<Option<Playback>, SparkError> {
+        if pcm.samples.is_empty() {
+            return Ok(None);
+        }
+        let player = Player::connect_new(self.sink.mixer());
+        player.set_volume(volume.clamp(0.0, 1.0));
+        player.set_speed(speed.clamp(0.05, 4.0));
+        player.append(PcmStream::new(pcm, looping));
+        Ok(Some(Playback { player }))
+    }
+}
+
 /// 音频总线。创建设备失败时降级为静默（不崩游戏）。
 pub struct AudioBus {
-    device: Option<MixerDeviceSink>,
+    device: Option<AudioDevice>,
     muted: bool,
 }
 
@@ -138,10 +272,9 @@ impl AudioBus {
     ///
     /// 成功时 `muted == false`；设备不可用时不返回错误，便于游戏在无声卡环境继续跑。
     pub fn try_open() -> Self {
-        match DeviceSinkBuilder::open_default_sink() {
-            Ok(mut device) => {
-                device.log_on_drop(false);
-                tracing::info!(event = "spark.audio.output_ready");
+        match AudioDevice::open_default() {
+            Ok(device) => {
+                tracing::info!(event = "spark.audio.output_ready", device = %device.info().name);
                 Self { device: Some(device), muted: false }
             }
             Err(err) => {
@@ -149,6 +282,16 @@ impl AudioBus {
                 Self { device: None, muted: true }
             }
         }
+    }
+
+    /// 显式打开系统默认输出设备，失败返回结构化错误而不是降级为静默。
+    pub fn open_default() -> Result<Self, AudioDeviceError> {
+        Ok(Self { device: Some(AudioDevice::open_default()?), muted: false })
+    }
+
+    /// 已打开输出设备的描述；静默总线返回 `None`。
+    pub fn device_info(&self) -> Option<&AudioDeviceInfo> {
+        self.device.as_ref().map(AudioDevice::info)
     }
 
     /// 设置用户静音开关；为真时 [`Self::play_tone`] / [`Self::play_file`] 等立即空操作。
@@ -168,16 +311,9 @@ impl AudioBus {
         if self.is_muted() {
             return;
         }
-        let Some(device) = self.device.as_ref()
-        else {
-            return;
-        };
-        let player = Player::connect_new(device.mixer());
-        let vol = tone.volume.clamp(0.0, 1.0);
-        player.set_volume(vol);
-        player.append(SineWave::new(tone.freq_hz, tone.duration_ms));
-        // 不变式：detach 后 rodio 在后台线程持有样本直到结束
-        player.detach();
+        if let Some(device) = self.device.as_ref() {
+            device.play_tone(tone);
+        }
     }
 
     /// 用 Symphonia（`spark-media`）解码文件并播放。
@@ -198,32 +334,21 @@ impl AudioBus {
         else {
             return Ok(());
         };
-        if pcm.samples.is_empty() {
-            return Ok(());
-        }
-        let player = Player::connect_new(device.mixer());
-        let buf = SamplesBuffer::new(nz_u16(pcm.channels), nz_u32(pcm.sample_rate), pcm.samples.clone());
-        player.append(buf);
-        player.detach();
-        Ok(())
+        device.play_pcm(pcm)
     }
 
     /// 播放 PCM 并返回可停止句柄。静音或无设备时返回 `Ok(None)`。
     ///
     /// `volume` 为 0..=1，`speed` 为 1.0 原速。`looping` 为真时循环到 [`Playback`] 停止。
     pub fn start_pcm(&self, pcm: &PcmAudio, volume: f32, speed: f32, looping: bool) -> Result<Option<Playback>, SparkError> {
-        if self.is_muted() || pcm.samples.is_empty() {
+        if self.is_muted() {
             return Ok(None);
         }
         let Some(device) = self.device.as_ref()
         else {
             return Ok(None);
         };
-        let player = Player::connect_new(device.mixer());
-        player.set_volume(volume.clamp(0.0, 1.0));
-        player.set_speed(speed.clamp(0.05, 4.0));
-        player.append(PcmStream::new(pcm, looping));
-        Ok(Some(Playback { player }))
+        device.start_pcm(pcm, volume, speed, looping)
     }
 }
 

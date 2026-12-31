@@ -10,10 +10,12 @@ publish.workspace = true
 [dependencies]
 sparkle-ecs = { workspace = true }
 sparkle-harness = { workspace = true, features = ["dx12"] }
-sparkle-renderer = { workspace = true }
+sparkle-audio = { workspace = true }
+sparkle-renderer = { workspace = true, features = ["dx12"] }
 sparkle-runtime = { workspace = true }
 sparkle-types = { workspace = true }
 
 [dev-dependencies]
 sparkle-input = { workspace = true }
+windows = { workspace = true }
 sparkle-widget = { path = "../sparkle.widget" }

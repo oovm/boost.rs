@@ -14,6 +14,7 @@ use sparkle_harness::{
 use sparkle_runtime::{InputSnapshot, KEY_ENTER, KEY_ESCAPE, Runtime, RuntimeCommand, StepContext, StepMailbox};
 
 mod scene;
+pub mod device;
 pub use scene::{
     MapExtent, Ra3Scene, SCENE_SCHEMA, SCENE_SCHEMA_V1, SCENE_SCHEMA_V2, SCENE_SCHEMA_V3, SCENE_SCHEMA_V4, SceneAxes, SceneGameplay, SceneObject,
 };
@@ -35,6 +36,10 @@ pub use gpu::{
 pub mod view;
 pub use view::{
     PointerRoute, UiPanel, VisualBlock, VisualCamera, VisualDrawOrder, VisualPick, VisualViewport, build_visual_scene, pick_visual,
+};
+pub use device::{
+    AudioCycleCheck, DEVICE_CHAIN, DeviceError, DeviceGateCounters, FaultOutcome, HostEvent, HostFault, HostStatus, InstalledSelfCheck, NATIVE_ABI, SceneRunCheck,
+    SparkleDeviceHost, VisualReadbackCheck, run_installed_audio_cycle, run_installed_self_check,
 };
 
 /// 光标移动键码（PC 常见扫描码兼容值，仅作为输入注入的键位）。
