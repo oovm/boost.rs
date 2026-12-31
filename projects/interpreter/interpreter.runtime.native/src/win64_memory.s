@@ -2,6 +2,23 @@
     .globl memcpy
     .globl memmove
     .globl memset
+    .globl memcmp
+
+memcmp:
+    xor eax, eax
+    test r8, r8
+    je .Lcompare_done
+.Lcompare_byte:
+    movzx eax, byte ptr [rcx]
+    movzx r9d, byte ptr [rdx]
+    sub eax, r9d
+    jne .Lcompare_done
+    add rcx, 1
+    add rdx, 1
+    sub r8, 1
+    jne .Lcompare_byte
+.Lcompare_done:
+    ret
 
 memmove:
     cmp rcx, rdx

@@ -1769,6 +1769,12 @@ impl FunctionLowerer<'_> {
             return self.finish_storage_call(runtime, symbol);
         }
 
+        if matches!(access, Access::AppendRange) {
+            let symbol = "nyar_gc_v0_storage_append_range";
+            self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1], locals[2], locals[3], locals[4]])?;
+            return self.finish_storage_call(runtime, symbol);
+        }
+
         if matches!(access, Access::Truncate) {
             let symbol = "nyar_gc_v0_storage_truncate";
             self.emit_integer_call_slots(symbol, &[heap, locals[0], locals[1]])?;

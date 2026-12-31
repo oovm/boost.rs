@@ -568,6 +568,87 @@ mod tests {
     }
 
     #[test]
+    fn append_range_checks_both_ranges_and_retains_copied_edges() {
+        let heap = Domain(nyar_gc_v0_create());
+        let word = size_of::<usize>();
+        let plain = RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 };
+        let refs = [0usize];
+        let element = GuardedRegionV0 {
+            fixed: RegionV0 { bytes: word, reference_offsets: refs.as_ptr(), reference_count: 1 },
+            conditional: ptr::null(), conditional_count: 0,
+        };
+        let no_references = GuardedRegionV0 { fixed: RegionV0 { bytes: word, reference_offsets: ptr::null(), reference_count: 0 }, ..element };
+        unsafe {
+            let fresh = || {
+                let mut address = ptr::null_mut();
+                assert_eq!(nyar_gc_v0_allocate(heap.0, word, &plain, ptr::null(), 0, &mut address), Status::Ok);
+                address
+            };
+            let (owner, range, destination, wrong_layout, first, second, third) =
+                (fresh(), fresh(), fresh(), fresh(), fresh(), fresh(), fresh());
+            for h in [owner, destination] {
+                assert_eq!(nyar_gc_v0_storage_allocate(heap.0, h, word, &element, 4), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, wrong_layout, word, &no_references, 1), Status::Ok);
+            for (i, value) in [first, second, third].into_iter().enumerate() {
+                assert_eq!(nyar_gc_v0_storage_write(heap.0, owner, i, (&raw const value).cast(), word, 1), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, range, owner, 1, 3, 0), Status::Ok);
+            for (dst, offset, start, count) in [
+                (destination, 1, 0, 1), (destination, 0, 0, 3),
+                (destination, 0, usize::MAX, 2), (range, 2, 0, 0),
+                (wrong_layout, 0, 0, 1),
+            ] {
+                assert_eq!(nyar_gc_v0_storage_append_range(heap.0, dst, offset, range, start, count), Status::InvalidArgument);
+            }
+            let mut length = 99;
+            assert_eq!(nyar_gc_v0_storage_length(heap.0, destination, &mut length), Status::Ok);
+            assert_eq!(length, 0);
+            assert_eq!(nyar_gc_v0_storage_append_range(heap.0, destination, 0, range, 0, 2), Status::Ok);
+
+            // Reopening a truncated owner may overlap an older live view.
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, owner, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_append_range(heap.0, owner, 0, range, 0, 2), Status::Ok);
+            let read = |holder, i| {
+                let mut output = 0usize;
+                assert_eq!(nyar_gc_v0_storage_read(heap.0, holder, i, (&raw mut output).cast(), word), Status::Ok);
+                output
+            };
+            assert_eq!([read(owner, 0), read(owner, 1)], [second.addr(), third.addr()]);
+            assert_eq!(nyar_gc_v0_push_frame(heap.0, 1), Status::Ok);
+            assert_eq!(nyar_gc_v0_set_root(heap.0, 0, destination), Status::Ok);
+            let mut swept = 0;
+            assert_eq!(nyar_gc_v0_collect(heap.0, &mut swept), Status::Ok);
+            assert!(swept >= 1);
+            assert_eq!([read(destination, 0), read(destination, 1)], [second.addr(), third.addr()]);
+            assert_eq!(nyar_gc_v0_storage_write(heap.0, destination, 1, (&raw const third).cast(), word, 0), Status::Ok,
+                "the copied active edge survived even after the source died");
+            assert_eq!(nyar_gc_v0_storage_write(heap.0, destination, 1, (&raw const first).cast(), word, 0), Status::UnknownReference);
+            assert_eq!(nyar_gc_v0_pop_frame(heap.0), Status::Ok);
+
+            // A non-word-aligned overlapping byte copy must run backwards
+            // when the retained slice starts before the append destination.
+            let (bytes_owner, bytes_view) = (fresh(), fresh());
+            let bytes = GuardedRegionV0 {
+                fixed: RegionV0 { bytes: 1, reference_offsets: ptr::null(), reference_count: 0 }, ..no_references
+            };
+            assert_eq!(nyar_gc_v0_storage_allocate(heap.0, bytes_owner, 1, &bytes, 32), Status::Ok);
+            for i in 0..19 {
+                let byte = 7 + i as u8;
+                assert_eq!(nyar_gc_v0_storage_write(heap.0, bytes_owner, i, &byte, 1, 1), Status::Ok);
+            }
+            assert_eq!(nyar_gc_v0_storage_view(heap.0, bytes_view, bytes_owner, 1, 18, 0), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_truncate(heap.0, bytes_owner, 3), Status::Ok);
+            assert_eq!(nyar_gc_v0_storage_append_range(heap.0, bytes_owner, 3, bytes_view, 0, 17), Status::Ok);
+            for i in 0..20 {
+                let mut byte = 0;
+                assert_eq!(nyar_gc_v0_storage_read(heap.0, bytes_owner, i, &mut byte, 1), Status::Ok);
+                assert_eq!(byte, if i < 3 { 7 + i as u8 } else { 8 + (i - 3) as u8 });
+            }
+        }
+    }
+
+    #[test]
     fn retained_subview_survives_truncate_refill_and_growth() {
         let heap = Domain(nyar_gc_v0_create());
         let word = size_of::<usize>();

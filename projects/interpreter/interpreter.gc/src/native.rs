@@ -55,7 +55,7 @@ struct PublishedFrame {
 }
 
 /// The physical extent and pointer positions of a fixed region.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct TraceRegion {
     bytes: usize,
     reference_offsets: Box<[usize]>,
@@ -63,7 +63,7 @@ pub struct TraceRegion {
 }
 
 /// An aligned reference word that exists only under the given discriminants.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionalReference {
     /// Byte offset of the managed object base pointer.
     pub offset: usize,
@@ -72,7 +72,7 @@ pub struct ConditionalReference {
 }
 
 /// Tests an integer tag at an offset aligned to its physical width.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscriminantTest {
     /// Byte offset of the tag, relative to the region.
     pub offset: usize,
@@ -81,7 +81,7 @@ pub struct DiscriminantTest {
 }
 
 /// Supported physical widths for discriminant tests.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discriminant {
     /// A tag stored as a native word.
     Word(usize),
@@ -693,6 +693,73 @@ impl NativeHeap {
         }
         let base = backing.storage.as_ptr().wrapping_add(backing.start).cast::<u8>();
         Ok((base.wrapping_add(view.elements.start * element.bytes).cast_mut(), view.elements.len()))
+    }
+
+    /// Appends an initialized source range as one operation. Validates both
+    /// holders, the physical descriptors and all bounds before modifying any
+    /// bytes. An overlapping retained source uses memmove semantics.
+    pub fn append_storage_range(
+        &mut self, holder: usize, offset: usize, source: usize, start: usize, count: usize,
+    ) -> Result<(), NativeHeapError> {
+        let destination = self.storage_window(holder)?;
+        let source = self.storage_window(source)?;
+        let destination_backing = self.objects[destination.storage].as_ref().expect("live storage edge");
+        let source_backing = self.objects[source.storage].as_ref().expect("live storage edge");
+        let (element, capacity) = destination_backing.elements.as_ref().expect("typed storage layout");
+        let (source_element, _) = source_backing.elements.as_ref().expect("typed storage layout");
+        let end = offset.checked_add(count).ok_or(NativeHeapError::InvalidElementExtent)?;
+        let source_end = start.checked_add(count).ok_or(NativeHeapError::InvalidElementExtent)?;
+        if destination.access != WindowAccess::StorageOwner || offset != destination.elements.len()
+            || end > *capacity || source_end > source.elements.len() || element != source_element
+        {
+            return Err(NativeHeapError::InvalidElementExtent);
+        }
+        if count == 0 { return Ok(()); }
+
+        let src_offset = (source.elements.start + start) * element.bytes;
+        let dst_offset = (destination.elements.start + offset) * element.bytes;
+        let bytes = count * element.bytes;
+        let src = &source_backing.storage[source_backing.start..];
+        let dst = &destination_backing.storage[destination_backing.start..];
+        // Copy by backing word inside the exclusive heap. The published
+        // source is already valid under this descriptor, and nothing can
+        // collect before the destination range is installed.
+        let copy_chunk = |from: usize, to: usize, len: usize| {
+            debug_assert!(len > 0 && len <= WORD - to % WORD);
+            if from % WORD == 0 && len == WORD {
+                dst[to / WORD].set(src[from / WORD].get());
+                return;
+            }
+            let first = src[from / WORD].get().to_ne_bytes();
+            let first_len = len.min(WORD - from % WORD);
+            let cell = &dst[to / WORD];
+            let target = to % WORD;
+            let mut out = if len == WORD { [0; WORD] } else { cell.get().to_ne_bytes() };
+            out[target..target + first_len].copy_from_slice(&first[from % WORD..from % WORD + first_len]);
+            if first_len < len {
+                let second = src[from / WORD + 1].get().to_ne_bytes();
+                out[target + first_len..target + len].copy_from_slice(&second[..len - first_len]);
+            }
+            cell.set(usize::from_ne_bytes(out));
+        };
+        if destination.storage == source.storage && dst_offset > src_offset && dst_offset - src_offset < bytes {
+            let mut end = bytes;
+            while end != 0 {
+                let len = ((dst_offset + end - 1) % WORD + 1).min(end);
+                end -= len;
+                copy_chunk(src_offset + end, dst_offset + end, len);
+            }
+        } else {
+            let mut copied = 0;
+            while copied < bytes {
+                let len = (WORD - (dst_offset + copied) % WORD).min(bytes - copied);
+                copy_chunk(src_offset + copied, dst_offset + copied, len);
+                copied += len;
+            }
+        }
+        let slot = self.by_address[&holder];
+        self.windows.get_mut(&slot).expect("active storage owner").elements.end = end;
+        Ok(())
     }
 
     /// Copies one visible element, never an address into the backing store.

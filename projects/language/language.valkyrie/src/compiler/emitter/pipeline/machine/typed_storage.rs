@@ -24,6 +24,7 @@ pub(super) enum Access {
     Load { fixed: bool },
     Replace { fixed: bool },
     Append,
+    AppendRange,
 }
 
 impl Access {
@@ -32,7 +33,7 @@ impl Access {
             Self::Reserve(_) => None,
             Self::View { writable, .. } => Some(writable),
             Self::Capacity | Self::Length | Self::Load { .. } => Some(false),
-            Self::Truncate | Self::Replace { .. } | Self::Append => Some(true),
+            Self::Truncate | Self::Replace { .. } | Self::Append | Self::AppendRange => Some(true),
         }
     }
 }
@@ -89,7 +90,6 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
             "typed storage operation {link} has no closed physical plan for {element:?} ({})",
             ctx.lower_type(element).map_or_else(|reason| reason, |ty| ty.to_string()),
         ))?;
-        let admits_slot_access = matches!(element_type, Element::Reference | Element::Record { has_references: true, .. } | Element::Sum { has_references: true, .. });
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);
         let unit = import.return_type == SemanticType::Unit;
         let operation = match (role.as_str(), params, modes.as_slice()) {
@@ -103,16 +103,19 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
             ("capacity", [_], [false]) if import.return_type == size => Access::Capacity,
             ("length", [_], [false]) if import.return_type == size => Access::Length,
             ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Access::Truncate,
+            ("append_range", [_, _, source, _, _], [true, false, false, false, false])
+                if unit && [1, 3, 4].into_iter().all(argument_is_size)
+                    && plain_storage::fresh_holder_layout(ctx, *source).is_some()
+                    && plain_storage::element(ctx, *source) == Some(element) => Access::AppendRange,
             ("load" | "load_view", [_, _], [false, false])
-                if (role == "load_view" || admits_slot_access) && argument_is_size(1) && signature.return_type == element =>
+                if argument_is_size(1) && signature.return_type == element =>
                 Access::Load { fixed: role == "load_view" },
             ("replace" | "replace_view" | "append", [_, _, value], [true, false, false])
                 if unit && argument_is_size(1) && *value == element =>
                 match role.as_str() {
                     "append" => Access::Append,
                     "replace_view" => Access::Replace { fixed: true },
-                    _ if admits_slot_access => Access::Replace { fixed: false },
-                    _ => return Err(invalid()),
+                    _ => Access::Replace { fixed: false },
                 },
             _ => return Err(invalid()),
         };
@@ -139,7 +142,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                     let result_ok = match (operation.access, instruction.results.as_slice()) {
                         (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Length | Access::Load { .. }, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
-                        (Access::Truncate | Access::Replace { .. } | Access::Append, []) => true,
+                        (Access::Truncate | Access::Replace { .. } | Access::Append | Access::AppendRange, []) => true,
                         _ => false,
                     };
                     let invalid = || format!("reference storage access requires the exact entry holder and permission: operation={instance:?}, function={:?}", function.instance);
@@ -148,8 +151,11 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                     {
                         return Err(invalid());
                     }
-                    if let Some(writable) = operation.access.receiver_access() {
-                        let receiver = (arguments[0], signature.parameter_types[0]);
+                    let mut receivers = [(0, operation.access.receiver_access()), (2, None)];
+                    if matches!(operation.access, Access::AppendRange) { receivers[1].1 = Some(false); }
+                    for (ordinal, access) in receivers {
+                        let Some(writable) = access else { continue };
+                        let receiver = (arguments[ordinal], signature.parameter_types[ordinal]);
                         let index = function.parameters.iter().position(|parameter| *parameter == receiver).ok_or_else(invalid)?;
                         let mut_entry = ctx.linked().item_instances.get(&function.instance)
                             .and_then(|item| item.mutable_parameters.get(index)) == Some(&true);

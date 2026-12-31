@@ -491,6 +491,21 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_view(
     heap.0.storage_view(holder.addr(), source.addr(), start..end, writable != 0).map_or_else(Status::from, |()| Status::Ok)
 }
 
+/// Copies an initialized source range and advances the destination owner
+/// only after the complete range has been copied. This cannot collect.
+///
+/// # Safety
+/// Both holders must remain live in the same exclusive heap. The caller
+/// must prove their exact closed element type and a mutable owner grant,
+/// and synchronize the guest-visible length before the next safepoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_append_range(
+    heap: *mut Heap, holder: *const u8, offset: usize, source: *const u8, start: usize, count: usize,
+) -> Status {
+    let Some(heap) = (unsafe { heap.as_mut() }) else { return Status::InvalidArgument };
+    heap.0.append_storage_range(holder.addr(), offset, source.addr(), start, count).map_or_else(Status::from, |()| Status::Ok)
+}
+
 /// Returns reserved capacity through an owner, without publishing any slots.
 ///
 /// # Safety

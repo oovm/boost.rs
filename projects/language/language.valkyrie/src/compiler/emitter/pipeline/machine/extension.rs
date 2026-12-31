@@ -677,6 +677,14 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
                         assert_eq!(body.instructions.iter().filter(|op| matches!(op, Lir::LoadMemoryAtRax { width: 8, signed: true })).count(),
                             usize::from(plain_word));
                     }
+                    let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with("append_entry_batch"))).unwrap();
+                    let batch = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
+                        platform, &layouts, Some(NativeRuntimeLink::InImage), &reads, &plain, &typed, Some((instances[0], layout)))?;
+                    let calls = |symbol| batch.instructions.iter().filter(|op| **op == NativeRuntimeLink::InImage.call(symbol)).count();
+                    assert_eq!(calls("nyar_gc_v0_storage_append_range"), 1);
+                    for symbol in ["nyar_gc_v0_storage_append", "nyar_gc_v0_storage_read", "nyar_gc_v0_safepoint"] {
+                        assert_eq!(calls(symbol), 0);
+                    }
                     for (function, materializes) in [("load_fixup", true), ("store_fixup", false), ("copy_adjacent", false)] {
                         let instance = ctx.reachable().iter().find(|id| ctx.view(id).is_some_and(|view| view.symbol.ends_with(function))).expect(function);
                         let body = lowerer::lower_function_for_extension(&ctx, instance, ctx.reachable(), &names,
@@ -983,6 +991,26 @@ private micro set_entry(mut view: RetainedView<StoredEntry>, entry: StoredEntry)
 private micro keep_entries(mut reservation: Reservation<StoredEntry>) -> RetainedView<StoredEntry> { return view_entries(reservation, 1_u64, 2_u64) }
 private micro truncate_all_entries(mut reservation: Reservation<StoredEntry>) { truncate_entries(reservation, 0_u64) }
 private micro get_entry(view: RetainedView<StoredEntry>) -> StoredEntry { return load_entry(view, 0_u64) }
+[runtime("typed-storage/v0", "append_range")]
+private micro append_entries(mut destination: Reservation<StoredEntry>, offset: u64, source: RetainedView<StoredEntry>, start: u64, count: u64) -> unit
+private micro append_entry_batch(mut destination: Reservation<StoredEntry>, source: RetainedView<StoredEntry>, count: u64) {
+    append_entries(destination, 0_u64, source, 0_u64, count)
+}
+private micro keep_copied_entries(mut destination: Reservation<StoredEntry>, count: u64) -> RetainedView<StoredEntry> {
+    return view_entries(destination, 0_u64, count)
+}
+private micro copy_entry_window(seed: i64, count: u64) -> RetainedView<StoredEntry> {
+    let source: RetainedView<StoredEntry> = hold_entry(seed)
+    let mut destination: Reservation<StoredEntry> = reserve_entries(2_u64)
+    append_entry_batch(destination, source, count)
+    return keep_copied_entries(destination, count)
+}
+[export] micro copied_entry(seed: i64, count: i64) -> i64 {
+    let kept: RetainedView<StoredEntry> = copy_entry_window(seed, count as u64)
+    churn_15(41_i64)
+    let copy: StoredEntry = get_entry(kept)
+    return add_word(copy.marker, copy.cell.value)
+}
 private micro hold_entry(seed: i64) -> RetainedView<StoredEntry> {
     let cell: CapturedValue = CapturedValue { value: seed }
     let mut item: StoredEntry = StoredEntry { cell: cell, marker: 17_i64 }
@@ -1205,6 +1233,13 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
 "#);
         // One for the call to the allocating copy helper and one for the resulting record.
         let bulk = build(&bulk_source, Some((0, 0, 0, 0, 2))).expect("verified bulk copy to fresh storage");
+        let wrong_element = bulk_source.replace(
+            "source: RetainedView<StoredEntry>, start: u64, count: u64) -> unit",
+            "source: RetainedView<StoredChoice>, start: u64, count: u64) -> unit",
+        ).replace("source: RetainedView<StoredEntry>, count: u64)", "source: RetainedView<StoredChoice>, count: u64)")
+          .replace("let source: RetainedView<StoredEntry> = hold_entry(seed)", "let source: RetainedView<StoredChoice> = hold_choice(seed)");
+        let Err(error) = build(&wrong_element, None) else { panic!("accepted mixed closed element identities") };
+        assert!(error.contains("invalid typed storage operation signature"), "{error}");
         let old_body = "let storage: OwnedBytes = copy_owned_bytes(1_u64, input, 4_u64)";
         let handoff = "let storage: OwnedBytes = copy_window(input, 1_u64, 4_u64)";
         let transfer_source = bulk_source.replace("copy_to_fresh_storage", "transfer_to_fresh_storage");
@@ -1229,7 +1264,7 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
             (bulk_source.replace("let call: Callback = read_retained(view, 0_u64)", "let call: Callback = read_retained(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
             (bulk_source.replace("private micro replace_retained<T>(mut view:", "private micro replace_retained<T>(view:"), "invalid typed storage operation signature"),
-            (bulk_source.replace("[runtime(\"typed-storage/v0\", \"load_view\")]", "[runtime(\"typed-storage/v0\", \"load\")]"),
+            (bulk_source.replace("private micro read_retained<T>(view:", "private micro read_retained<T>(mut view:"),
                 "invalid typed storage operation signature"),
             (bulk_source.replace("filled_fixups(2_u64, initial)", "allocate_scalar::<Fixup>(2_u64)"), "invalid fixed storage operation signature"),
             (bulk_source.replace("section: u32 }", "section: u32, cell: CapturedValue }")
@@ -1283,6 +1318,8 @@ for (const capacity of [0n, 1n, 47n]) {
     assert.equal(addon.entryReservation(capacity), capacity);
 }
 assert.throws(() => addon.invalidViewCapacity(), /native runtime .* failed/);
+assert.throws(() => addon.copiedEntry(11n, 2n), /native runtime .* failed/);
+assert.equal(addon.copiedEntry(4294967307n, 1n), 4294967324n);
 assert.equal(addon.justConstructed('\0中'), 123n);
 for (const [index, byte] of Buffer.from('中').entries()) {
     assert.equal(addon.retainedText(BigInt(index)), BigInt(byte));
