@@ -652,6 +652,12 @@ impl NativeHeap {
         Ok(*capacity)
     }
 
+    /// Reports the visible extent of this holder, including a retained view.
+    /// Reserved but unpublished elements never contribute to this length.
+    pub fn storage_length(&self, holder: usize) -> Result<usize, NativeHeapError> {
+        self.storage_window(holder).map(|window| window.elements.len())
+    }
+
     /// Shrinks the owner's visible range without changing its other holders.
     pub fn truncate_storage(&mut self, holder: usize, len: usize) -> Result<(), NativeHeapError> {
         let holder = *self.by_address.get(&holder).ok_or(NativeHeapError::UnknownReference(holder))?;

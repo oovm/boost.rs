@@ -506,6 +506,21 @@ pub unsafe extern "C" fn nyar_gc_v0_storage_capacity(heap: *const Heap, holder: 
     }
 }
 
+/// Reads only the initialized range visible through this holder.
+///
+/// # Safety
+/// The holder must remain live in the heap. The output must be writable,
+/// aligned and disjoint from the heap for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nyar_gc_v0_storage_length(heap: *const Heap, holder: *const u8, out: *mut usize) -> Status {
+    if out.is_null() || !out.is_aligned() { return Status::InvalidArgument; }
+    let Some(heap) = (unsafe { heap.as_ref() }) else { return Status::InvalidArgument; };
+    match heap.0.storage_length(holder.addr()) {
+        Ok(length) => { unsafe { out.write(length) }; Status::Ok }
+        Err(error) => Status::from(error),
+    }
+}
+
 /// Shrinks the owner's visible range. Other holders retain their ranges.
 ///
 /// # Safety

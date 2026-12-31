@@ -1663,7 +1663,7 @@ impl FunctionLowerer<'_> {
                     self.push(Lir::LoadSlotToRdx(self.value_local(arguments[2])?));
                     self.push(Lir::StoreMemoryAtRaxFromRdx { width });
                 }
-                (Access::Load, Element::Record { has_references: false, .. }) => {
+                (Access::Load, Element::Record { has_references: false, .. } | Element::Sum { has_references: false, .. }) => {
                     let output = self.require_output_local(instruction)?;
                     let scratch = self.reserve_temps(7);
                     let bytes = self.temp_slot(scratch, 1)?;
@@ -1681,7 +1681,7 @@ impl FunctionLowerer<'_> {
                     ]);
                     self.push(Lir::LoadSlot(output));
                 }
-                (Access::Store, Element::Record { has_references: false, .. }) => {
+                (Access::Store, Element::Record { has_references: false, .. } | Element::Sum { has_references: false, .. }) => {
                     let source = self.value_local(arguments[2])?;
                     let scratch = self.reserve_temps(1);
                     self.instructions.extend([Lir::LoadI64(i64::from(stride)), Lir::StoreSlot(scratch)]);
@@ -1715,18 +1715,18 @@ impl FunctionLowerer<'_> {
         let (bytes, alignment) = operation.element.physical_extent(self.layouts)?;
         let (references, tag_tests) = match operation.element {
             Element::Reference => (vec![0], Vec::new()),
-            Element::Record { layout, has_references: true } => {
+            Element::Record { layout, .. } => {
                 let (_, fields) = self.aggregate_fields(layout, "value storage")?;
                 (self.traced_fields(layout, &fields)?, Vec::new())
             }
-            Element::Sum { nominal: id, has_references: true } => {
+            Element::Sum { nominal: id, .. } => {
                 let variants = &self.ctx.sum_representations()[&id].variants;
                 let utf8 = self.text_constructor.map(|(_, layout)| layout);
                 let tags = variants.values().filter(|variant| variant.payload_type.is_some_and(|ty| is_reference_element(self.ctx, ty, utf8)))
                     .map(|variant| [Win64TagTest::U32 { offset: 0, expected: variant.tag }]).collect();
                 (Vec::new(), tags)
             }
-            _ => return Err("unverified traced storage element".into()),
+            Element::Scalar { .. } | Element::RawPointer => (Vec::new(), Vec::new()),
         };
         let guarded = tag_tests.iter().map(|tests| Win64ConditionalReference { offset: SUM_PAYLOAD_OFFSET as u32, tests }).collect::<Vec<_>>();
         let region = Win64TraceRegion { bytes, references: &references, conditional: &guarded };
@@ -1754,10 +1754,10 @@ impl FunctionLowerer<'_> {
             return self.finish_storage_call(runtime, symbol);
         }
 
-        if matches!(access, Access::Capacity) {
+        if matches!(access, Access::Capacity | Access::Length) {
             let output = self.require_output_local(instruction)?;
             self.instructions.extend([Lir::LoadSlotAddress(output), Lir::StoreSlot(scratch)]);
-            let symbol = "nyar_gc_v0_storage_capacity";
+            let symbol = if matches!(access, Access::Capacity) { "nyar_gc_v0_storage_capacity" } else { "nyar_gc_v0_storage_length" };
             self.emit_integer_call_slots(symbol, &[heap, locals[0], scratch])?;
             return self.finish_storage_call(runtime, symbol);
         }
@@ -1773,7 +1773,7 @@ impl FunctionLowerer<'_> {
         let address = self.temp_slot(scratch, 0)?;
         let width = self.temp_slot(scratch, 1)?;
         let append = self.temp_slot(scratch, 2)?;
-        if matches!(operation.element, Element::Reference) {
+        if matches!(operation.element, Element::Reference | Element::RawPointer | Element::Scalar { .. }) {
             self.push(Lir::LoadSlotAddress(value));
         } else {
             if let Some(output) = output {

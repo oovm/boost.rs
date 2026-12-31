@@ -283,11 +283,11 @@ unite Choice {
     Number { value: i64 }
 }
 class Slots<T> {}
-[runtime("value-storage/v0", "reserve")]
+[runtime("typed-storage/v0", "reserve")]
 private micro reserve<T>(capacity: usize) -> Slots<T>
-[runtime("value-storage/v0", "append")]
+[runtime("typed-storage/v0", "append")]
 private micro append<T>(mut holder: Slots<T>, index: usize, value: T) -> unit
-[runtime("value-storage/v0", "load")]
+[runtime("typed-storage/v0", "load")]
 private micro load<T>(holder: Slots<T>, index: usize) -> T
 private micro fill<T>(mut holder: Slots<T>, first: T, second: T) {
     append(holder, 0_usize, first)

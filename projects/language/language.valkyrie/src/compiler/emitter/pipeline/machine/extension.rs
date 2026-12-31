@@ -839,21 +839,44 @@ private micro make_garbage(marker: i64) -> (i64, i64) { return (marker, 17_i64) 
 class Reservation<T> {}
 class RetainedView<T> {}
 class CapturedValue { value: i64 }
-[runtime("reference-storage/v0", "reserve")]
-private micro reserve_text(capacity: u64) -> Reservation<utf8>
-[runtime("reference-storage/v0", "append")]
-private micro append_text(mut reservation: Reservation<utf8>, index: u64, value: utf8) -> unit
-[runtime("reference-storage/v0", "view")]
-private micro view_text(reservation: Reservation<utf8>, start: u64, end: u64) -> RetainedView<utf8>
-[runtime("reference-storage/v0", "load")]
+[runtime("typed-storage/v0", "reserve")]
+private micro reserve_typed<T>(capacity: u64) -> Reservation<T>
+[runtime("typed-storage/v0", "append")]
+private micro append_typed<T>(mut owner: Reservation<T>, index: u64, value: T) -> unit
+[runtime("typed-storage/v0", "view")]
+private micro keep_typed<T>(owner: Reservation<T>, start: u64, end: u64) -> RetainedView<T>
+[runtime("typed-storage/v0", "length")]
+private micro typed_length<T>(view: RetainedView<T>) -> u64
+[runtime("typed-storage/v0", "truncate")]
+private micro truncate_typed<T>(mut owner: Reservation<T>, size: u64) -> unit
+[runtime("fixed-plain-storage/v0", "load")]
+private micro load_retained_word(view: RetainedView<i64>, index: u64) -> i64
+private micro add_typed<T>(mut owner: Reservation<T>, index: u64, value: T) { append_typed(owner, index, value) }
+private micro keep_second<T>(owner: Reservation<T>) -> RetainedView<T> { return keep_typed(owner, 1_u64, 2_u64) }
+private micro clear_typed<T>(mut owner: Reservation<T>) { truncate_typed(owner, 0_u64) }
+private micro retained_count<T>(view: RetainedView<T>) -> i64 { return typed_length(view) as i64 }
+private micro keep_words(value: i64) -> RetainedView<i64> {
+    let mut owner: Reservation<i64> = reserve_typed::<i64>(9_u64)
+    add_typed(owner, 0_u64, 10_i64)
+    add_typed(owner, 1_u64, value)
+    let view: RetainedView<i64> = keep_second(owner)
+    clear_typed(owner)
+    return view
+}
+private micro read_kept_word(view: RetainedView<i64>) -> i64 { return load_retained_word(view, 0_u64) }
+[export] micro retained_word(value: i64, stress: bool) -> i64 {
+    let view: RetainedView<i64> = keep_words(value)
+    if stress { churn_15(41_i64) }
+    return add_word(read_kept_word(view), retained_count(view))
+}
+[runtime("typed-storage/v0", "load")]
 private micro load_text(view: RetainedView<utf8>, index: u64) -> utf8
-private micro add_text(mut reservation: Reservation<utf8>, text: utf8) { append_text(reservation, 0_u64, text) }
-private micro keep_text(reservation: Reservation<utf8>) -> RetainedView<utf8> { return view_text(reservation, 0_u64, 1_u64) }
 private micro get_text(view: RetainedView<utf8>) -> utf8 { return load_text(view, 0_u64) }
 private micro hold_text(text: utf8) -> RetainedView<utf8> {
-    let mut reservation: Reservation<utf8> = reserve_text(1_u64)
-    add_text(reservation, text)
-    return keep_text(reservation)
+    let mut reservation: Reservation<utf8> = reserve_typed::<utf8>(2_u64)
+    add_typed(reservation, 0_u64, text)
+    add_typed(reservation, 1_u64, text)
+    return keep_second(reservation)
 }
 private micro literal_text_view() -> RetainedView<utf8> {
     let text: utf8 = "!中"
@@ -866,13 +889,13 @@ private micro literal_text_view() -> RetainedView<utf8> {
     return inspect(kept.storage, index as u64, false)
 }
 structure TextPair { first: utf8, second: utf8 }
-[runtime("value-storage/v0", "reserve")]
+[runtime("typed-storage/v0", "reserve")]
 private micro reserve_text_pairs(capacity: u64) -> Reservation<TextPair>
-[runtime("value-storage/v0", "append")]
+[runtime("typed-storage/v0", "append")]
 private micro append_text_pair(mut reservation: Reservation<TextPair>, index: u64, value: TextPair) -> unit
-[runtime("value-storage/v0", "view")]
+[runtime("typed-storage/v0", "view")]
 private micro text_pair_view(reservation: Reservation<TextPair>, start: u64, end: u64) -> RetainedView<TextPair>
-[runtime("value-storage/v0", "load")]
+[runtime("typed-storage/v0", "load")]
 private micro load_text_pair(view: RetainedView<TextPair>, index: u64) -> TextPair
 private micro add_text_pair(mut owner: Reservation<TextPair>, first: utf8, second: utf8) {
     append_text_pair(owner, 0_u64, TextPair { first: second, second: first })
@@ -893,11 +916,11 @@ private micro hold_text_pair(first: utf8) -> RetainedView<TextPair> {
     return inspect(pair.second.storage, index as u64, false)
 }
 structure StoredEntry { cell: CapturedValue, marker: i64 }
-[runtime("value-storage/v0", "reserve")]
+[runtime("typed-storage/v0", "reserve")]
 private micro reserve_entries(capacity: u64) -> Reservation<StoredEntry>
-[runtime("value-storage/v0", "capacity")]
+[runtime("typed-storage/v0", "capacity")]
 private micro entry_capacity(reservation: Reservation<StoredEntry>) -> u64
-[runtime("value-storage/v0", "capacity")]
+[runtime("typed-storage/v0", "capacity")]
 private micro entry_view_capacity(view: RetainedView<StoredEntry>) -> u64
 private micro reserved_entries(reservation: Reservation<StoredEntry>) -> u64 { return entry_capacity(reservation) }
 private micro reserved_view(view: RetainedView<StoredEntry>) -> u64 { return entry_view_capacity(view) }
@@ -908,15 +931,15 @@ private micro reserved_view(view: RetainedView<StoredEntry>) -> u64 { return ent
 [export] micro invalid_view_capacity() -> i64 {
     return reserved_view(hold_entry(0_i64)) as i64
 }
-[runtime("value-storage/v0", "append")]
+[runtime("typed-storage/v0", "append")]
 private micro append_entry(mut reservation: Reservation<StoredEntry>, index: u64, entry: StoredEntry) -> unit
-[runtime("value-storage/v0", "replace")]
+[runtime("typed-storage/v0", "replace")]
 private micro replace_entry(mut view: RetainedView<StoredEntry>, index: u64, entry: StoredEntry) -> unit
-[runtime("value-storage/v0", "view_mut")]
+[runtime("typed-storage/v0", "view_mut")]
 private micro view_entries(mut reservation: Reservation<StoredEntry>, start: u64, end: u64) -> RetainedView<StoredEntry>
-[runtime("value-storage/v0", "truncate")]
+[runtime("typed-storage/v0", "truncate")]
 private micro truncate_entries(mut reservation: Reservation<StoredEntry>, count: u64) -> unit
-[runtime("value-storage/v0", "load")]
+[runtime("typed-storage/v0", "load")]
 private micro load_entry(view: RetainedView<StoredEntry>, index: u64) -> StoredEntry
 private micro add_entry(mut reservation: Reservation<StoredEntry>, index: u64, entry: StoredEntry) { append_entry(reservation, index, entry) }
 private micro set_entry(mut view: RetainedView<StoredEntry>, entry: StoredEntry) { replace_entry(view, 0_u64, entry) }
@@ -963,15 +986,15 @@ unite StoredChoice {
     Marker { value: i64 }
     Absent
 }
-[runtime("value-storage/v0", "reserve")]
+[runtime("typed-storage/v0", "reserve")]
 private micro reserve_choices(capacity: u64) -> Reservation<StoredChoice>
-[runtime("value-storage/v0", "append")]
+[runtime("typed-storage/v0", "append")]
 private micro append_choice(mut owner: Reservation<StoredChoice>, index: u64, value: StoredChoice) -> unit
-[runtime("value-storage/v0", "view_mut")]
+[runtime("typed-storage/v0", "view_mut")]
 private micro view_choices(mut owner: Reservation<StoredChoice>, start: u64, end: u64) -> RetainedView<StoredChoice>
-[runtime("value-storage/v0", "replace")]
+[runtime("typed-storage/v0", "replace")]
 private micro replace_choice(mut view: RetainedView<StoredChoice>, index: u64, value: StoredChoice) -> unit
-[runtime("value-storage/v0", "load")]
+[runtime("typed-storage/v0", "load")]
 private micro load_choice(view: RetainedView<StoredChoice>, index: u64) -> StoredChoice
 private micro add_choice(mut owner: Reservation<StoredChoice>, index: u64, value: StoredChoice) { append_choice(owner, index, value) }
 private micro set_choice(mut view: RetainedView<StoredChoice>, value: StoredChoice) { replace_choice(view, 0_u64, value) }
@@ -1007,19 +1030,19 @@ private micro inspect_choice(choice: StoredChoice) -> i64 {
     return 0_i64
 }
 type Callback = micro() -> i64;
-[runtime("reference-storage/v0", "reserve")]
+[runtime("typed-storage/v0", "reserve")]
 private micro reserve_callbacks(capacity: u64) -> Reservation<Callback>
-[runtime("reference-storage/v0", "append")]
+[runtime("typed-storage/v0", "append")]
 private micro append_callback(mut owner: Reservation<Callback>, index: u64, item: Callback) -> unit
-[runtime("reference-storage/v0", "truncate")]
+[runtime("typed-storage/v0", "truncate")]
 private micro truncate_callbacks(mut owner: Reservation<Callback>, count: u64) -> unit
-[runtime("reference-storage/v0", "view")]
+[runtime("typed-storage/v0", "view")]
 private micro readonly_callbacks(owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
-[runtime("reference-storage/v0", "view_mut")]
+[runtime("typed-storage/v0", "view_mut")]
 private micro writable_callbacks(mut owner: Reservation<Callback>, start: u64, end: u64) -> RetainedView<Callback>
-[runtime("reference-storage/v0", "load")]
+[runtime("typed-storage/v0", "load")]
 private micro load_callback(view: RetainedView<Callback>, index: u64) -> Callback
-[runtime("reference-storage/v0", "replace")]
+[runtime("typed-storage/v0", "replace")]
 private micro replace_callback(mut view: RetainedView<Callback>, index: u64, item: Callback) -> unit
 private micro captured(value: i64) -> Callback {
     let cell: CapturedValue = CapturedValue { value: value }
@@ -1172,13 +1195,15 @@ private micro copy_adjacent(mut destination: FixedBytes<Fixup>, source: FixedByt
             (bulk_source.replace("copy_word_ranges(mut destination:", "copy_word_ranges(destination:"), "fixed storage write requires a mutable entry view"),
             (bulk_source.replace("copy_words(destination, offset, source, start, count)", "copy_words(destination, offset, FixedBytes::<i64> {}, start, count)"), "requires the exact entry view"),
             (bulk_source.replace("load_callback(view, 0_u64)", "load_callback(RetainedView::<Callback> {}, 0_u64)"), "requires the exact entry holder"),
-            (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid reference storage operation signature"),
+            (bulk_source.replace("private micro replace_callback(mut view:", "private micro replace_callback(view:"), "invalid typed storage operation signature"),
+            (bulk_source.replace("[runtime(\"fixed-plain-storage/v0\", \"load\")]\nprivate micro load_retained_word", "[runtime(\"typed-storage/v0\", \"load\")]\nprivate micro load_retained_word"),
+                "invalid typed storage operation signature"),
             (bulk_source.replace("filled_fixups(2_u64, initial)", "allocate_scalar::<Fixup>(2_u64)"), "invalid fixed storage operation signature"),
             (bulk_source.replace("section: u32 }", "section: u32, cell: CapturedValue }")
                 .replace("section: 23_u32 }", "section: 23_u32, cell: CapturedValue { value: 0_i64 } }")
                 .replace("section: 4_u32 }", "section: 4_u32, cell: CapturedValue { value: 0_i64 } }")
                 .replace("section: 7_u32 }", "section: 7_u32, cell: CapturedValue { value: 0_i64 } }"), "fixed storage has no reference-free element binding"),
-            (bulk_source.replace(r#"[runtime("value-storage/v0", "append")]"#, r#"[runtime("reference-storage/v0", "append")]"#), "invalid reference storage operation signature"),
+            (bulk_source.replace("private micro load_entry(view: RetainedView<StoredEntry>, index: u64) -> StoredEntry", "private micro load_entry(view: RetainedView<StoredEntry>, index: u64) -> i64").replace("return load_entry(view, 0_u64)", "return StoredEntry { cell: CapturedValue { value: 0_i64 }, marker: load_entry(view, 0_u64) }"), "invalid typed storage operation signature"),
         ] {
             let Err(error) = build(&rejected, None) else { panic!("accepted {rejected}") };
             assert!(error.contains(reason), "{error}");
@@ -1212,6 +1237,7 @@ for (const [count, index] of [[0n, 0n], [5n, 5n], [5n, -1n], [-1n, 0n]]) {
     assert.equal(addon.checkedFixup(5n, 4n), 23n);
 }
 for (const stress of [false, true]) {
+    assert.equal(addon.retainedWord(4294967307n, stress), 4294967308n);
     for (const seed of [73n, 4294967307n, -1n]) {
         assert.equal(addon.adjacentFixups(seed, stress), BigInt.asUintN(32, seed) + 48n);
     }

@@ -1,4 +1,4 @@
-//! Checked access to reference and value slots in a selected Win64 tracing domain.
+//! Checked reservation and published ranges in a selected Win64 tracing domain.
 //!
 //! A reservation owns a mutable visible range. Each retained view owns its
 //! own range, so resizing the reservation never changes what a view traces.
@@ -12,8 +12,7 @@ use compiler_types::{ItemInstanceId, LayoutId};
 use super::{super::lane::LaneContext, plain_storage, storage_element::Element};
 use crate::compiler::valkyrie_mir::{ValkyrieMirCallee, ValkyrieMirOperation, types::SemanticType};
 
-const REFERENCE_ABI: &str = "reference-storage/v0";
-const VALUE_ABI: &str = "value-storage/v0";
+const ABI: &str = "typed-storage/v0";
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -21,6 +20,7 @@ pub(super) enum Access {
     View { layout: LayoutId, writable: bool },
     Truncate,
     Capacity,
+    Length,
     Load,
     Replace,
     Append,
@@ -31,7 +31,7 @@ impl Access {
         match self {
             Self::Reserve(_) => None,
             Self::View { writable, .. } => Some(writable),
-            Self::Capacity | Self::Load => Some(false),
+            Self::Capacity | Self::Length | Self::Load => Some(false),
             Self::Truncate | Self::Replace | Self::Append => Some(true),
         }
     }
@@ -46,7 +46,7 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::Reserve(_) | Access::View { .. })
-            || (matches!(self.access, Access::Load) && !matches!(self.element, Element::Reference))
+            || (matches!(self.access, Access::Load) && matches!(self.element, Element::Record { .. } | Element::Sum { .. }))
     }
 }
 
@@ -57,24 +57,23 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
     let size = SemanticType::Integer64 { signed: false };
     for (&instance, import) in ctx.imports() {
         let matches_abi = |link: &compiler_types::ExternalImportLink| {
-            link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| matches!(abi.as_str(), REFERENCE_ABI | VALUE_ABI))
+            link.matches_host_platform("runtime") && link.locator_segments().first().is_some_and(|abi| abi == ABI)
         };
         if !import.links.iter().any(matches_abi) { continue; }
         let [link] = import.links.as_slice() else { return Err("a reference storage operation requires exactly one binding".into()) };
-        let invalid = || format!("invalid reference storage operation signature: {link}");
-        let [abi, role] = link.locator_segments() else { return Err(invalid()) };
+        let invalid = || format!("invalid typed storage operation signature: {link}");
+        let [_, role] = link.locator_segments() else { return Err(invalid()) };
         let signature = ctx.linked().imports.get(&import.index).ok_or_else(invalid)?;
         let modes = &ctx.linked().item_instances.get(&instance).ok_or_else(invalid)?.mutable_parameters;
         let params = signature.parameter_types.as_slice();
         let holder = if role == "reserve" { signature.return_type } else { *params.first().ok_or_else(invalid)? };
         let layout = plain_storage::fresh_holder_layout(ctx, holder).ok_or_else(invalid)?;
         let element = plain_storage::element(ctx, holder).ok_or_else(invalid)?;
-        let element_type = match (abi.as_str(), Element::classify(ctx, element, utf8)?) {
-            (REFERENCE_ABI, Some(Element::Reference)) => Element::Reference,
-            (VALUE_ABI, Some(plan @ (Element::Record { has_references: true, .. } | Element::Sum { has_references: true, .. }))) => plan,
-            (VALUE_ABI, _) => return Err(format!("invalid value storage element {element:?}: requires a frozen record or sum with scalar and reference slots, at least one reference, and no boxed value slots")),
-            _ => return Err(invalid()),
-        };
+        let element_type = Element::classify(ctx, element, utf8)?.ok_or_else(|| format!(
+            "typed storage operation {link} has no closed physical plan for {element:?} ({})",
+            ctx.lower_type(element).map_or_else(|reason| reason, |ty| ty.to_string()),
+        ))?;
+        let admits_slot_access = matches!(element_type, Element::Reference | Element::Record { has_references: true, .. } | Element::Sum { has_references: true, .. });
         let argument_is_size = |index| import.parameter_types.get(index) == Some(&size);
         let unit = import.return_type == SemanticType::Unit;
         let operation = match (role.as_str(), params, modes.as_slice()) {
@@ -86,10 +85,11 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                 Access::View { layout: plain_storage::fresh_holder_layout(ctx, signature.return_type).ok_or_else(invalid)?, writable: *writable }
             }
             ("capacity", [_], [false]) if import.return_type == size => Access::Capacity,
+            ("length", [_], [false]) if import.return_type == size => Access::Length,
             ("truncate", [_, _], [true, false]) if unit && argument_is_size(1) => Access::Truncate,
-            ("load", [_, _], [false, false]) if argument_is_size(1) && signature.return_type == element => Access::Load,
+            ("load", [_, _], [false, false]) if admits_slot_access && argument_is_size(1) && signature.return_type == element => Access::Load,
             ("replace" | "append", [_, _, value], [true, false, false]) if unit && argument_is_size(1) && *value == element =>
-                if role == "append" { Access::Append } else { Access::Replace },
+                if role == "append" { Access::Append } else if admits_slot_access { Access::Replace } else { return Err(invalid()); },
             _ => return Err(invalid()),
         };
         operations.insert(instance, Operation { access: operation, element: element_type });
@@ -113,7 +113,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                     let operation = operations[instance];
                     let signature = &ctx.linked().imports[&ctx.imports()[instance].index];
                     let result_ok = match (operation.access, instruction.results.as_slice()) {
-                        (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Load, [value]) =>
+                        (Access::Reserve(_) | Access::View { .. } | Access::Capacity | Access::Length | Access::Load, [value]) =>
                             function.value_types.get(value) == Some(&signature.return_type),
                         (Access::Truncate | Access::Replace | Access::Append, []) => true,
                         _ => false,

@@ -41,7 +41,7 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn allocates(self) -> bool {
         matches!(self.access, Access::AllocateZeroed(_) | Access::AllocateFilled(_))
-            || (matches!(self.access, Access::Load) && matches!(self.element, Element::Record { .. }))
+            || (matches!(self.access, Access::Load) && matches!(self.element, Element::Record { .. } | Element::Sum { .. }))
     }
 }
 
@@ -96,7 +96,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
         let allocate = matches!(link.locator_segments(), [_, role] if matches!(role.as_str(), "allocate_zeroed" | "allocate_filled"));
         let view = if allocate { signature.return_type } else { *receiver };
         let element = element(ctx, view).ok_or_else(|| format!("{}, {view:?} has no closed storage element", invalid()))?;
-        let Some(plan @ (Element::Scalar { .. } | Element::Record { has_references: false, .. })) =
+        let Some(plan @ (Element::Scalar { .. } | Element::Record { has_references: false, .. } | Element::Sum { has_references: false, .. })) =
             Element::classify(ctx, element, utf8)?
         else {
             let entry = unclassified.entry(element).or_insert((ctx.lower_type(element)?, 0usize));
@@ -108,7 +108,7 @@ pub(super) fn verify(ctx: &LaneContext<'_>, utf8: Option<LayoutId>) -> Result<Ve
                 && modes.as_slice() == [false] && matches!(plan, Element::Scalar { .. }) =>
                 Access::AllocateZeroed(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
             ([_, role], [initial], _) if role == "allocate_filled" && import.parameter_types[0] == size
-                && *initial == element && modes.as_slice() == [false, false] && matches!(plan, Element::Record { .. }) =>
+                && *initial == element && modes.as_slice() == [false, false] && matches!(plan, Element::Record { .. } | Element::Sum { .. }) =>
                 Access::AllocateFilled(fresh_holder_layout(ctx, view).ok_or_else(invalid)?),
             ([_, role], [], ty) if role == "length" && *ty == size => Access::Length,
             ([_, role], [_], _) if role == "load" && import.parameter_types[1] == size && signature.return_type == element => Access::Load,
