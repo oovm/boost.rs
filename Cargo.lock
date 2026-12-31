@@ -6797,7 +6797,11 @@ version = "0.1.0"
 dependencies = [
  "sparkle-ecs",
  "sparkle-harness",
+ "sparkle-input",
+ "sparkle-renderer",
  "sparkle-runtime",
+ "sparkle-types",
+ "sparkle-widget",
 ]
 
 [[package]]

@@ -32,6 +32,11 @@ pub use gpu::{
     GPU_PROXY_SCHEMA, PROXY_COLOR, PROXY_FAR_DEPTH, PROXY_HALF_EXTENT, PROXY_NEAR_DEPTH, build_gpu_proxy_scene, proxy_depth, world_z_range,
 };
 
+pub mod view;
+pub use view::{
+    PointerRoute, UiPanel, VisualBlock, VisualCamera, VisualDrawOrder, VisualPick, VisualViewport, build_visual_scene, pick_visual,
+};
+
 /// 光标移动键码（PC 常见扫描码兼容值，仅作为输入注入的键位）。
 pub const RA3_KEY_LEFT: u32 = 37;
 /// 向上移动光标。
@@ -175,6 +180,8 @@ pub struct Ra3State {
     pub last_command: String,
     /// 当前玩家控制的所有者名称。
     pub player_owner: String,
+    /// 指针当前是否被 UI 面板消费。
+    pub pointer_over_ui: bool,
     /// 是否已请求退出。
     pub exit_requested: bool,
 }
@@ -206,6 +213,7 @@ impl Default for Ra3State {
             selected_path_blocked_cells: 0,
             last_command: String::new(),
             player_owner: String::new(),
+            pointer_over_ui: false,
             exit_requested: false,
         }
     }
@@ -476,14 +484,44 @@ pub fn ra3_system(world: &mut World) {
     if snapshot.is_held(RA3_KEY_DOWN) {
         cursor_y += delta;
     }
-    if snapshot.pointer_moved && snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite() {
-        cursor_x = snapshot.pointer_x;
-        cursor_y = snapshot.pointer_y;
+    let viewport = world.resources.get::<VisualViewport>().cloned();
+    let pointer_finite = snapshot.pointer_x.is_finite() && snapshot.pointer_y.is_finite();
+    let pointer_route = if pointer_finite {
+        viewport.as_ref().map(|viewport| viewport.pointer_route(snapshot.pointer_x, snapshot.pointer_y))
+    }
+    else {
+        None
+    };
+    let pointer_over_ui = matches!(pointer_route, Some(PointerRoute::Ui));
+    if snapshot.pointer_moved && pointer_finite {
+        match pointer_route {
+            Some(PointerRoute::Ui) => {}
+            Some(PointerRoute::World { image_x, image_y }) => {
+                cursor_x = image_x;
+                cursor_y = image_y;
+            }
+            Some(PointerRoute::Invalid) | None => {
+                cursor_x = snapshot.pointer_x;
+                cursor_y = snapshot.pointer_y;
+            }
+        }
     }
     cursor_x = cursor_x.clamp(0.0, scene.map.width as f32);
     cursor_y = cursor_y.clamp(0.0, scene.map.height as f32);
 
-    let left_down = snapshot.pointer_down.contains(&0);
+    if pointer_over_ui {
+        if selection.pointer0_held {
+            selection.pointer0_held = false;
+            selection.drag_candidate = false;
+        }
+        if snapshot.pointer_down.contains(&0)
+            || snapshot.pointer_down.contains(&2)
+            || snapshot.pressed.contains(&KEY_ENTER)
+        {
+            last_command = "ui_consumed".to_string();
+        }
+    }
+    let left_down = !pointer_over_ui && snapshot.pointer_down.contains(&0);
     let drag_started = left_down && !selection.pointer0_held;
     if drag_started {
         selection.pointer0_held = true;
@@ -492,7 +530,7 @@ pub fn ra3_system(world: &mut World) {
         selection.drag_candidate = true;
     }
     let drag_released = !left_down && selection.pointer0_held;
-    if drag_started || snapshot.pressed.contains(&KEY_ENTER) {
+    if !pointer_over_ui && (drag_started || snapshot.pressed.contains(&KEY_ENTER)) {
         match pick_owned_entity(world, &scene, &rules.player_owner, cursor_x, cursor_y) {
             Some(entity) => {
                 selected_entity = Some(entity);
@@ -533,7 +571,7 @@ pub fn ra3_system(world: &mut World) {
         selection.pointer0_held = false;
         selection.drag_candidate = false;
     }
-    if snapshot.pointer_down.contains(&2) {
+    if !pointer_over_ui && snapshot.pointer_down.contains(&2) {
         last_command = issue_move_order(world, &scene, &rules, &selection.group, cursor_x, cursor_y);
     }
     if snapshot.pressed.contains(&RA3_KEY_STOP) {
@@ -645,6 +683,7 @@ pub fn ra3_system(world: &mut World) {
         }
         state.last_command = last_command;
         state.player_owner = rules.player_owner.clone();
+        state.pointer_over_ui = pointer_over_ui;
         state.exit_requested = request_exit;
     }
     if let Some(resource) = world.resources.get_mut::<SelectionRuntime>() {
@@ -672,6 +711,15 @@ pub fn build_runtime_with_rules(
     runtime.world_mut().resources.insert(entity_map);
     runtime.world_mut().resources.insert(state);
     runtime.world_mut().resources.insert(SelectionRuntime::default());
+    let viewport = VisualViewport::new(
+        scene.map.width,
+        scene.map.height,
+        1.0,
+        scene.map.width as f32,
+        scene.map.height as f32,
+    )
+    .expect("scene map dimensions must be positive");
+    runtime.world_mut().resources.insert(viewport);
     runtime.add_system_fn("ra3-scene", ra3_system);
     Ok(runtime)
 }
@@ -706,6 +754,7 @@ pub fn register_probes(inspectors: &mut Inspectors) {
     inspectors.insert("selected_path_blocked_cells", |world| ProbeValue::Int(state_of(world).selected_path_blocked_cells));
     inspectors.insert("last_command", |world| ProbeValue::Text(state_of(world).last_command));
     inspectors.insert("player_owner", |world| ProbeValue::Text(state_of(world).player_owner));
+    inspectors.insert("pointer_over_ui", |world| ProbeValue::Bool(state_of(world).pointer_over_ui));
     inspectors.insert("exit_requested", |world| ProbeValue::Bool(state_of(world).exit_requested));
 }
 
