@@ -352,8 +352,8 @@ pub struct NativeHeap {
     host_roots: BTreeMap<NativeHostRoot, usize>,
     stats: NativeHeapStats,
     collections: NativeCollectionStats,
-    allocation_debt_bytes: usize,
-    post_collection_bytes: usize,
+    allocation_debt: usize,
+    survivor_weight: usize,
     backing_limit: Option<usize>,
 }
 
@@ -592,7 +592,7 @@ impl NativeHeap {
         self.collections.peak_backing_bytes = self.collections.peak_backing_bytes.max(self.stats.live_backing_bytes);
         self.collections.peak_objects = self.collections.peak_objects.max(self.by_address.len());
         self.collections.peak_object_slots = self.collections.peak_object_slots.max(self.objects.len());
-        self.allocation_debt_bytes = self.allocation_debt_bytes.saturating_add(backing_bytes);
+        self.allocation_debt = self.allocation_debt.saturating_add(Self::collection_weight(backing_bytes, 1));
         Ok(pointer)
     }
 
@@ -1016,12 +1016,21 @@ impl NativeHeap {
         self.collections
     }
 
-    /// At a safepoint, collects after allocating at least as many backing
-    /// bytes as survived the last collection, subject to a minimum interval.
+    // Include the per-object slot in the pacing estimate so tiny objects
+    // accumulate debt even when their payloads are almost empty. Charge the
+    // same weight to survivors to amortize tracing large live graphs. This
+    // does not measure metadata allocations or change the backing quota.
+    fn collection_weight(backing_bytes: usize, objects: usize) -> usize {
+        backing_bytes.saturating_add(objects.saturating_mul(size_of::<Option<Allocation>>()))
+    }
+
+    /// At a safepoint, collects after new objects reach the estimated weight
+    /// of the last live set, subject to a minimum interval. The estimate
+    /// includes object backing bytes and one collector slot per object.
     /// All live objects must be reachable from the published roots.
     /// Allocation itself never triggers collection.
     pub fn collect_if_due(&mut self) -> Result<Option<usize>, NativeHeapError> {
-        if self.allocation_debt_bytes < self.post_collection_bytes.max(MIN_COLLECTION_DEBT_BYTES) {
+        if self.allocation_debt < self.survivor_weight.max(MIN_COLLECTION_DEBT_BYTES) {
             return Ok(None);
         }
         let swept = self.collect()?;
@@ -1104,8 +1113,8 @@ impl NativeHeap {
         self.collections.last_after_objects = before - swept;
         self.collections.peak_surviving_backing_bytes = self.collections.peak_surviving_backing_bytes.max(self.stats.live_backing_bytes);
         self.collections.peak_surviving_objects = self.collections.peak_surviving_objects.max(before - swept);
-        self.allocation_debt_bytes = 0;
-        self.post_collection_bytes = self.stats.live_backing_bytes;
+        self.allocation_debt = 0;
+        self.survivor_weight = Self::collection_weight(self.stats.live_backing_bytes, before - swept);
         if self.by_address.is_empty() && self.objects.capacity() > MAX_IDLE_SLOT_CAPACITY {
             // No window or root can refer to a swept object. The active frame
             // stack and its (now null) root slots remain valid across the trim.
@@ -1131,6 +1140,28 @@ mod tests {
 
     fn region(words: usize, refs: &[usize]) -> TraceRegion {
         TraceRegion::new(words * WORD, refs.iter().map(|index| index * WORD).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn small_temporaries_collect_before_filling_a_large_slot_table() {
+        let mut heap = NativeHeap::default();
+        let owner = heap.allocate(WORD, region(1, &[0]), None).unwrap();
+        let child = heap.allocate(WORD, region(1, &[]), None).unwrap();
+        heap.word(owner, 0).set(child.addr());
+        heap.word(child, 0).set(42);
+        let root = heap.hold_host_root(owner.addr()).unwrap();
+
+        for _ in 0..8192 {
+            heap.allocate(WORD, region(1, &[]), None).unwrap();
+            if heap.collect_if_due().unwrap().is_some() {
+                assert_eq!(heap.live_count(), 2);
+                assert_eq!(heap.word(child, 0).get(), 42);
+                assert!(heap.release_host_root(root));
+                assert_eq!(heap.collect(), Ok(2));
+                return;
+            }
+        }
+        panic!("one-word garbage filled 8192 object slots before automatic collection");
     }
 
     #[test]
