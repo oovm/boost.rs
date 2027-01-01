@@ -199,25 +199,32 @@ impl IntegerValue {
 
     /// 是否落在 `bits` 位、`signed` 指定的整数范围内。
     pub fn fits_bits(&self, bits: u32, signed: bool) -> bool {
-        // 边界用二进制量级直接表示：2^bits 恒可落在 limb 序列内（不经 u128 移位）。
-        let two_pow_bits = pow2_magnitude(bits);
-        if self.negative {
-            if !signed {
-                return false;
-            }
-            // 负数下界 -2^(bits-1)：量级允许恰好等于 2^(bits-1)。
-            compare_magnitude(&self.magnitude, &pow2_magnitude(bits - 1)) != std::cmp::Ordering::Greater
+        self.fits_width(bits as usize, signed)
+    }
+
+    /// Check an analysis model's declared width without allocating in proportion to it.
+    pub(crate) fn fits_width(&self, width: usize, signed: bool) -> bool {
+        if width == 0 || (self.negative && !signed) {
+            return false;
         }
-        else if signed {
-            // 正数上界 2^(bits-1) - 1。
-            let limit = decrement_magnitude(pow2_magnitude(bits - 1));
-            compare_magnitude(&self.magnitude, &limit) != std::cmp::Ordering::Greater
-        }
+        let Some((&high, low)) = self.magnitude.split_last()
         else {
-            // 无符号上界 2^bits - 1。
-            let limit = decrement_magnitude(two_pow_bits);
-            compare_magnitude(&self.magnitude, &limit) != std::cmp::Ordering::Greater
+            return !self.negative;
+        };
+        if high == 0 {
+            return false;
         }
+        let Some(magnitude_bits) =
+            low.len().checked_mul(u32::BITS as usize).and_then(|bits| bits.checked_add((u32::BITS - high.leading_zeros()) as usize))
+        else {
+            // The magnitude needs more bits than a width expressible by this analysis tool.
+            return false;
+        };
+        if magnitude_bits <= width - usize::from(signed) {
+            return true;
+        }
+        // The signed minimum alone may have one more magnitude bit.
+        self.negative && magnitude_bits == width && high.is_power_of_two() && low.iter().all(|&limb| limb == 0)
     }
 
     /// 量级是否不超过 `limit`（`limit` 不超过 `u128::MAX`）。
@@ -322,25 +329,6 @@ impl Default for IntegerValue {
     }
 }
 
-fn pow2_magnitude(exponent: u32) -> Vec<u32> {
-    let mut limbs = vec![0u32; (exponent / 32) as usize + 1];
-    limbs[(exponent / 32) as usize] = 1u32 << (exponent % 32);
-    limbs
-}
-
-fn decrement_magnitude(mut magnitude: Vec<u32>) -> Vec<u32> {
-    for limb in magnitude.iter_mut() {
-        if *limb == 0 {
-            *limb = u32::MAX;
-        }
-        else {
-            *limb -= 1;
-            break;
-        }
-    }
-    magnitude
-}
-
 fn u128_to_limbs(value: u128) -> Vec<u32> {
     let mut limbs = Vec::new();
     let mut rest = value;
@@ -398,5 +386,28 @@ mod tests {
         assert_eq!(value.negate().to_decimal_string(), "-128");
         assert_eq!(value.negate().to_i64_bits(), Some(-128));
         assert_eq!(value.to_i64_bits(), Some(128));
+    }
+
+    #[test]
+    fn range_checks_use_the_existing_magnitude() {
+        assert!(!IntegerValue::zero().fits_bits(0, false));
+        assert!(!IntegerValue::from_i64(-1).fits_bits(0, true));
+        assert!(IntegerValue::zero().fits_bits(1, true));
+        assert!(IntegerValue::from_i64(-1).fits_bits(1, true));
+        assert!(!IntegerValue::from_i64(1).fits_bits(1, true));
+
+        assert!(IntegerValue::from_i128(i128::MIN).fits_bits(128, true));
+        assert!(!IntegerValue::from_i128(i128::MIN).fits_bits(128, false));
+        assert!(IntegerValue::from_i128(i128::MAX).fits_bits(128, true));
+        let sign_bit = IntegerValue::parse_literal("0x80000000000000000000000000000000").unwrap();
+        assert!(!sign_bit.fits_bits(128, true));
+        assert!(sign_bit.fits_bits(128, false));
+        assert!(sign_bit.fits_width(usize::MAX, true));
+        let below_minimum = IntegerValue::parse_literal("0x80000000000000000000000000000001").unwrap().negate();
+        assert!(!below_minimum.fits_bits(128, true));
+        assert!(below_minimum.fits_bits(129, true));
+
+        assert!(!IntegerValue { negative: false, magnitude: vec![1, 0] }.fits_bits(64, false));
+        assert!(!IntegerValue { negative: true, magnitude: vec![] }.fits_bits(64, true));
     }
 }
