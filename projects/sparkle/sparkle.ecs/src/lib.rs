@@ -12,8 +12,8 @@ use std::{
 };
 
 /// 任意 `'static + Send + Sync` 类型均可作 Component。
-pub trait Component: Send + Sync + 'static {}
-impl<T: Send + Sync + 'static> Component for T {}
+pub trait Component: Clone + Send + Sync + 'static {}
+impl<T: Clone + Send + Sync + 'static> Component for T {}
 
 /// 可变查询的借用冲突。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,24 @@ struct Column {
     swap_remove: fn(&mut dyn Any, usize),
     /// 从 src[row] 取出并追加到 dst 末尾（两列同为 `Vec<T>`）。
     take_push: fn(&mut dyn Any, usize, &mut dyn Any),
+    /// 深拷贝列数据（供 `World::clone` / 事务候选状态使用）。
+    clone_data: fn(&dyn Any) -> Box<dyn Any + Send + Sync>,
+}
+
+impl Clone for Column {
+    fn clone(&self) -> Self {
+        Self {
+            data: (self.clone_data)(self.data.as_ref()),
+            swap_remove: self.swap_remove,
+            take_push: self.take_push,
+            clone_data: self.clone_data,
+        }
+    }
+}
+
+fn clone_column<T: Component>(any: &dyn Any) -> Box<dyn Any + Send + Sync + 'static> {
+    let v: Vec<T> = any.downcast_ref::<Vec<T>>().expect("克隆列").clone();
+    Box::new(v)
 }
 
 impl Column {
@@ -91,6 +109,7 @@ impl Column {
                 let v = s.swap_remove(row);
                 d.push(v);
             },
+            clone_data: clone_column::<T>,
         }
     }
 
@@ -103,6 +122,7 @@ impl Column {
     }
 }
 
+#[derive(Clone)]
 struct Archetype {
     type_ids: Vec<TypeId>,
     entities: Vec<Entity>,
@@ -173,6 +193,32 @@ pub struct World {
 impl Default for World {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Clone for World {
+    /// 深拷贝实体、世代、Archetype 列与槽位复用表；资源表不随世界克隆（由调用方显式重建）。
+    fn clone(&self) -> Self {
+        Self {
+            archetypes: self.archetypes.clone(),
+            locations: self.locations.clone(),
+            generations: self.generations.clone(),
+            free: self.free.clone(),
+            archetype_index: self.archetype_index.clone(),
+            ctors: self.ctors.clone(),
+            resources: Resources::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for World {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("World")
+            .field("entities", &self.entity_count())
+            .field("archetypes", &self.archetypes.len())
+            .field("slots", &self.locations.len())
+            .field("free", &self.free.len())
+            .finish()
     }
 }
 
@@ -450,6 +496,19 @@ impl World {
         }
         self.set_loc(entity, EntityLoc { archetype: dst_idx as u32, row: dst_row });
         taken
+    }
+
+    /// 迭代所有含 `T` 的实体（Archetype 顺序，返回 `(entity, &T)`）。
+    pub fn iter<T: Component>(&self) -> impl Iterator<Item = (Entity, &T)> + '_ {
+        let tid = TypeId::of::<T>();
+        self.archetypes
+            .iter()
+            .filter_map(move |arch| {
+                let col = *arch.col_of.get(&tid)?;
+                let values = arch.columns[col].vec::<T>();
+                Some(arch.entities.iter().copied().zip(values.iter()))
+            })
+            .flatten()
     }
 
     /// 遍历所有含 `T` 的实体，只读回调 `(entity, &T)`。

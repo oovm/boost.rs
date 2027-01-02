@@ -1,9 +1,9 @@
 //! 自 `src/lib.rs` 迁出的原 `#[cfg(test)] mod tests`。
 use sparkle_ecs::*;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Pos(f32);
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Vel(f32);
 
 #[test]
