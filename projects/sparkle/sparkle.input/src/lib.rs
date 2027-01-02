@@ -231,6 +231,42 @@ impl Key {
 }
 
 
+/// 逻辑修饰键（左右键合并后的查询类别）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModifierKey {
+    /// Shift。
+    Shift,
+    /// Ctrl / Control。
+    Ctrl,
+    /// Alt / Option。
+    Alt,
+}
+
+/// 当前修饰键组合状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Shift 是否按住。
+    pub shift: bool,
+    /// Ctrl 是否按住。
+    pub ctrl: bool,
+    /// Alt 是否按住。
+    pub alt: bool,
+}
+
+impl Modifiers {
+    /// 全部抬起的空修饰状态。
+    pub const NONE: Self = Self { shift: false, ctrl: false, alt: false };
+
+    /// 指定逻辑修饰键是否按住。
+    pub fn is_down(&self, key: ModifierKey) -> bool {
+        match key {
+            ModifierKey::Shift => self.shift,
+            ModifierKey::Ctrl => self.ctrl,
+            ModifierKey::Alt => self.alt,
+        }
+    }
+}
+
 /// 鼠标按键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseBtn {
@@ -255,11 +291,16 @@ pub enum ButtonState {
 ///
 /// 持有态（`down`）跨帧保留；边沿集、鼠标增量、滚轮与文本在 [`begin_frame`](Self::begin_frame) 清空。
 /// IME 预编辑串跨帧保留，直至空 Preedit 或 Commit。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Input {
     down: HashSet<Key>,
     pressed: HashSet<Key>,
     released: HashSet<Key>,
+    modifiers: Modifiers,
+    modifier_pressed: Modifiers,
+    modifier_released: Modifiers,
+    focused: bool,
+    focus_lost: bool,
     mouse_pos: (f32, f32),
     mouse_down: HashSet<MouseBtn>,
     mouse_pressed: HashSet<MouseBtn>,
@@ -278,11 +319,39 @@ pub struct Input {
     gamepad: GamepadFrame,
 }
 
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            down: HashSet::new(),
+            pressed: HashSet::new(),
+            released: HashSet::new(),
+            modifiers: Modifiers::NONE,
+            modifier_pressed: Modifiers::NONE,
+            modifier_released: Modifiers::NONE,
+            focused: true,
+            focus_lost: false,
+            mouse_pos: (0.0, 0.0),
+            mouse_down: HashSet::new(),
+            mouse_pressed: HashSet::new(),
+            mouse_released: HashSet::new(),
+            mouse_delta: (0.0, 0.0),
+            wheel: 0.0,
+            text: String::new(),
+            composition: String::new(),
+            composition_cursor: None,
+            gamepad: GamepadFrame::default(),
+        }
+    }
+}
+
 impl Input {
-    /// 帧初：清边沿、鼠标增量、滚轮与文本；保留 `down` / 鼠标持有态与 IME 预编辑。
+    /// 帧初：清边沿、鼠标增量、滚轮与文本；保留 `down` / 鼠标持有态、修饰键、焦点与 IME 预编辑。
     pub fn begin_frame(&mut self) {
         self.pressed.clear();
         self.released.clear();
+        self.modifier_pressed = Modifiers::NONE;
+        self.modifier_released = Modifiers::NONE;
+        self.focus_lost = false;
         self.mouse_pressed.clear();
         self.mouse_released.clear();
         self.mouse_delta = (0.0, 0.0);
@@ -358,6 +427,63 @@ impl Input {
                 }
             }
         }
+    }
+
+    /// 更新组合修饰键状态（来自窗口后端 `ModifiersChanged`），产生按下 / 抬起边沿。
+    pub fn on_modifiers(&mut self, next: Modifiers) {
+        self.modifier_pressed.shift |= !self.modifiers.shift && next.shift;
+        self.modifier_pressed.ctrl |= !self.modifiers.ctrl && next.ctrl;
+        self.modifier_pressed.alt |= !self.modifiers.alt && next.alt;
+        self.modifier_released.shift |= self.modifiers.shift && !next.shift;
+        self.modifier_released.ctrl |= self.modifiers.ctrl && !next.ctrl;
+        self.modifier_released.alt |= self.modifiers.alt && !next.alt;
+        self.modifiers = next;
+    }
+
+    /// 当前修饰键状态。
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
+    /// 指定逻辑修饰键是否按住。
+    pub fn modifier_down(&self, key: ModifierKey) -> bool {
+        self.modifiers.is_down(key)
+    }
+
+    /// 本帧指定修饰键是否刚按下。
+    pub fn modifier_pressed(&self, key: ModifierKey) -> bool {
+        self.modifier_pressed.is_down(key)
+    }
+
+    /// 本帧指定修饰键是否刚抬起。
+    pub fn modifier_released(&self, key: ModifierKey) -> bool {
+        self.modifier_released.is_down(key)
+    }
+
+    /// 更新窗口焦点。失焦时静默清空按住态（不产生抬起边沿）并记下本帧 `focus_lost`。
+    pub fn on_focus(&mut self, focused: bool) {
+        if self.focused && !focused {
+            self.focus_lost = true;
+            self.clear_held();
+        }
+        self.focused = focused;
+    }
+
+    /// 当前是否持有窗口焦点；初始默认持有，避免首个失焦事件无法清空残留按住。
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// 本帧是否刚失焦。
+    pub fn focus_lost(&self) -> bool {
+        self.focus_lost
+    }
+
+    /// 静默清空所有按住态（键、鼠标键、修饰键），不产生抬起边沿、不影响本帧已记边沿与焦点。
+    pub fn clear_held(&mut self) {
+        self.down.clear();
+        self.mouse_down.clear();
+        self.modifiers = Modifiers::NONE;
     }
 
     /// 鼠标键边沿，语义同 [`on_key`](Self::on_key)。
@@ -449,5 +575,48 @@ impl Input {
     /// 本帧累计的文本输入（不含控制键）。
     pub fn text(&self) -> &str {
         &self.text
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_loss_clears_held_without_release_edges() {
+        let mut input = Input::default();
+        input.on_mouse_button(MouseBtn::Left, ButtonState::Pressed);
+        input.on_modifiers(Modifiers { shift: true, ..Modifiers::NONE });
+        input.on_focus(false);
+        assert!(input.focus_lost());
+        assert!(!input.focused());
+        assert!(!input.mouse_down(MouseBtn::Left));
+        assert!(!input.mouse_released(MouseBtn::Left));
+        assert!(!input.modifier_down(ModifierKey::Shift));
+        assert!(!input.modifier_released(ModifierKey::Shift));
+        input.begin_frame();
+        assert!(!input.focus_lost());
+        input.on_focus(true);
+        input.on_mouse_button(MouseBtn::Left, ButtonState::Released);
+        assert!(!input.mouse_released(MouseBtn::Left));
+    }
+
+    #[test]
+    fn clear_held_preserves_current_edges_until_begin_frame() {
+        let mut input = Input::default();
+        input.on_mouse_button(MouseBtn::Left, ButtonState::Pressed);
+        input.on_modifiers(Modifiers { ctrl: true, ..Modifiers::NONE });
+        input.on_wheel(2.0);
+        input.clear_held();
+        assert!(!input.mouse_down(MouseBtn::Left));
+        assert!(!input.modifiers().ctrl);
+        assert!(input.mouse_pressed(MouseBtn::Left));
+        assert!(input.modifier_pressed(ModifierKey::Ctrl));
+        assert_eq!(input.wheel(), 2.0);
+        input.begin_frame();
+        assert!(!input.mouse_pressed(MouseBtn::Left));
+        assert!(!input.modifier_pressed(ModifierKey::Ctrl));
+        assert_eq!(input.wheel(), 0.0);
     }
 }
