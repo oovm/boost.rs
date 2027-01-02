@@ -153,3 +153,15 @@ fn seed_from_u64_uses_a_little_endian_prefix() {
     let from_prefix = keystream(ChaCha12::from_seed(prefix, stream_id), 32);
     assert_eq!(from_value, from_prefix);
 }
+
+#[test]
+fn cloned_stream_replays_the_same_keystream() {
+    let mut original = Random::new(ChaCha12::from_u64(42, 7));
+    let mut copy = original.clone();
+    let mut a = [0u8; 64];
+    let mut b = [0u8; 64];
+    original.fill(&mut a).unwrap();
+    copy.fill(&mut b).unwrap();
+    assert_eq!(a, b);
+    assert!(format!("{original:?}").contains("ChaCha12"));
+}

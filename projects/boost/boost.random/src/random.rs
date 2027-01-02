@@ -18,6 +18,7 @@ use crate::{
 ///
 /// Entries that only read bytes return [`SourceError`]. Entries with parameters or numerical work
 /// return [`RandomError`], which preserves the original source failure unchanged.
+#[derive(Debug, Clone)]
 pub struct Random<S> {
     source: S,
 }

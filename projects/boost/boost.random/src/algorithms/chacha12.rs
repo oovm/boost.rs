@@ -26,6 +26,7 @@ const DOUBLE_ROUNDS: usize = 6;
 /// `&mut self` only. Sampling is not part of this type: a caller samples through
 /// [`Random`](crate::Random) or a distribution object, both of which accept any
 /// [`RandomSource`].
+#[derive(Debug, Clone)]
 pub struct ChaCha12 {
     core: ChaChaCore,
 }
@@ -85,6 +86,7 @@ const fn seed_from_u64(value: u64) -> [u8; 32] {
 /// The stream is tracked as a block index, a byte offset inside the current block, and the bytes
 /// left before `MAX_OUTPUT`. Keeping those apart means a fill never divides the position into a
 /// block index, which used to cost a `u128` division per delivered chunk.
+#[derive(Debug, Clone)]
 struct ChaChaCore {
     key: [u32; 8],
     nonce: [u32; 2],
