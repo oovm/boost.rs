@@ -26,6 +26,14 @@ pub struct PlanExecution {
     pub observations: usize,
 }
 
+/// 外部产品观察器：随无头驱动器走与窗口相同的 Runtime 相位，但不接管时钟或推进。
+pub trait PhaseObserver {
+    /// 一帧已开始规划（尚未执行任何相位）。
+    fn on_frame_begin(&mut self, _info: &sparkle_runtime::FrameInfo) {}
+    /// 一个相位已完成或帧已结束/失败。
+    fn on_advance(&mut self, _advance: &Advance) {}
+}
+
 /// 无头驱动器：拥有运行时、探针集合与有界观测缓冲。
 pub struct HeadlessDriver {
     runtime: Runtime,
@@ -33,6 +41,7 @@ pub struct HeadlessDriver {
     observations: VecDeque<Observation>,
     observation_capacity: usize,
     dropped_observations: u64,
+    observer: Option<Box<dyn PhaseObserver>>,
 }
 
 impl HeadlessDriver {
@@ -43,7 +52,12 @@ impl HeadlessDriver {
 
     /// 指定观测容量；容量为 0 时不保存观测并计数丢弃。
     pub fn with_observation_capacity(runtime: Runtime, capacity: usize) -> Self {
-        Self { runtime, inspectors: Inspectors::new(), observations: VecDeque::new(), observation_capacity: capacity, dropped_observations: 0 }
+        Self { runtime, inspectors: Inspectors::new(), observations: VecDeque::new(), observation_capacity: capacity, dropped_observations: 0, observer: None }
+    }
+
+    /// 挂接产品相位观察器（只读回调，不得直接推进另一套时钟）。
+    pub fn set_observer(&mut self, observer: Box<dyn PhaseObserver>) {
+        self.observer = Some(observer);
     }
 
     /// 运行时只读访问。
@@ -105,12 +119,19 @@ impl HeadlessDriver {
 
     /// 开始一个视觉帧。
     pub fn begin_frame(&mut self, dt_nanos: u64) -> Result<sparkle_runtime::FrameInfo, HarnessError> {
-        Ok(self.runtime.begin_frame(dt_nanos)?)
+        let info = self.runtime.begin_frame(dt_nanos)?;
+        if let Some(observer) = self.observer.as_mut() {
+            observer.on_frame_begin(&info);
+        }
+        Ok(info)
     }
 
     /// 推进下一个相位，并在相位完成后采集观测。
     pub fn execute_next_phase(&mut self) -> Result<Advance, HarnessError> {
         let advance = self.runtime.run_next_phase();
+        if let Some(observer) = self.observer.as_mut() {
+            observer.on_advance(&advance);
+        }
         match &advance {
             Advance::Phase { frame, step, phase } => {
                 self.push_observation(*frame, *step, *phase);
@@ -192,10 +213,13 @@ fn execute_plan_with(driver: &mut HeadlessDriver, dts: &[u64]) -> Result<PlanExe
         if !driver.runtime().is_running() {
             break;
         }
-        match driver.runtime.begin_frame(*dt) {
+        match driver.begin_frame(*dt) {
             Ok(_) => {}
-            Err(RuntimeError::NotRunning) => break,
-            Err(err) => return Err(HarnessError::Runtime(err.to_string())),
+            Err(err) if !driver.runtime().is_running() => {
+                let _ = err;
+                break;
+            }
+            Err(err) => return Err(err),
         }
         loop {
             match driver.execute_next_phase()? {

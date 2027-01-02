@@ -31,7 +31,7 @@ pub use cli::{
     CliCommand, CliContext, CliOutcome, DebugCommand, DiffCommand, ReplayCommand, ScenarioResolver, TestCommand, execute_cli, report_status,
 };
 pub use debug::{BreakHit, Breakpoint, DebugOutcome, DebugSession, DebugState, HitReason, PendingView, debug_session_from_report};
-pub use driver::{HeadlessDriver, PlanExecution};
+pub use driver::{HeadlessDriver, PhaseObserver, PlanExecution};
 pub use evidence::{
     EVIDENCE_SCHEMA, EvidenceArtifact, EvidenceBuild, EvidenceError, EvidenceGeometry, EvidenceReport, EvidenceRequirements,
     EvidenceRun, EvidenceSummary, verify_evidence_file, verify_evidence_json,
