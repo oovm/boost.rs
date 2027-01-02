@@ -1,6 +1,6 @@
 //! 通用压缩编解码层（`boost.data.compression`）。
 //!
-//! 本 crate 拥有跨协议共享的压缩字节流算法：Snappy block 格式（MongoDB
+//! 本 crate 拥有跨协议共享的压缩字节流算法：LZO1X 解码、Snappy block 格式（MongoDB
 //! `OP_COMPRESSED` id 1）、Zstandard 帧（id 3），`deflate` feature 下的
 //! 原始 Deflate（RFC 1951）与其 zlib（RFC 1950）、gzip（RFC 1952）封套，
 //! `lzma` feature 下的 LZMA1/LZMA2，以及 `brotli` feature 下的 Brotli
@@ -28,6 +28,7 @@
 
 #![warn(missing_docs)]
 
+pub mod lzo;
 pub mod snappy;
 pub mod zstd;
 
