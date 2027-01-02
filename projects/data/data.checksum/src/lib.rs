@@ -1,7 +1,7 @@
 //! `data-checksum`: checksum algorithms for the `data` family.
 //!
-//! This crate owns Adler-32, CRC-32 (IEEE / gzip polynomial) and the
-//! incremental [`Crc32`] accumulator. It is dependency-free and error-free by
+//! This crate owns Adler-32, CRC-32 (IEEE / gzip polynomial), FNV-1a 64-bit
+//! and their incremental accumulators. It is dependency-free and error-free by
 //! design: a checksum maps bytes to a value and never reports malformed
 //! input, so envelope validation stays with the consumers that compare the
 //! value against a trailer.
@@ -11,7 +11,9 @@
 
 #![warn(missing_docs)]
 
+mod fnv;
 mod xxh64;
+pub use fnv::{FNV1A64_OFFSET_BASIS, FNV1A64_PRIME, Fnv1a64, fnv1a64};
 pub use xxh64::XxHash64;
 
 /// 流式 SHA-1 摘要（FIPS 180-4），提供与 `sha1` 调用面兼容的最小子集。
