@@ -467,3 +467,59 @@ fn frame_report_records_truncation_and_keeps_substep_remainder() {
     assert_eq!(next.remainder_scaled, 20);
     assert_eq!(next.input_ns, 16_666_667);
 }
+
+#[test]
+fn explicit_steps_plan_runs_host_decided_steps_and_keeps_fixed_clock_remainder() {
+    let mut runtime = runtime_with_counter(60, 8);
+    // 宿主权威时钟决定本帧步数：固定时钟的余量不参与步数决策。
+    let info = runtime.begin_frame_with_steps(3, 50_000_000).unwrap();
+    assert_eq!(info.planned_steps, 3);
+    assert_eq!(info.requested_steps, 3);
+    assert!(!info.clamped);
+    assert_eq!(info.dropped_steps, 0);
+    let mut committed = 0u32;
+    loop {
+        match runtime.run_next_phase() {
+            Advance::Phase { .. } => committed += 1,
+            Advance::FrameComplete { committed_steps, planned_steps, .. } => {
+                assert_eq!(planned_steps, 3);
+                assert_eq!(committed_steps, 3);
+                break;
+            }
+            other => panic!("unexpected advance {other:?}"),
+        }
+    }
+    assert_eq!(runtime.counters().steps_committed, 3);
+    assert_eq!(counter_of(&runtime).held_steps, 0);
+
+    // 零步帧仍走 FrameEnd/DrawPrepare 并发布帧末刷新。
+    let end = runtime.frame(0).unwrap();
+    let _ = end;
+    let zero = runtime.begin_frame_with_steps(0, 16_000_000).unwrap();
+    assert_eq!(zero.planned_steps, 0);
+    loop {
+        match runtime.run_next_phase() {
+            Advance::Phase { .. } => {}
+            Advance::FrameComplete { planned_steps, committed_steps, .. } => {
+                assert_eq!(planned_steps, 0);
+                assert_eq!(committed_steps, 0);
+                break;
+            }
+            other => panic!("unexpected advance {other:?}"),
+        }
+    }
+    assert_eq!(runtime.counters().steps_committed, 3);
+
+    // 暂停的运行时即使宿主给出步数也规划零步。
+    runtime.clock_mut().set_paused(true);
+    let paused = runtime.begin_frame_with_steps(4, 16_000_000).unwrap();
+    assert_eq!(paused.planned_steps, 0);
+    loop {
+        match runtime.run_next_phase() {
+            Advance::Phase { .. } => {}
+            Advance::FrameComplete { .. } => break,
+            other => panic!("unexpected advance {other:?}"),
+        }
+    }
+    assert_eq!(runtime.counters().steps_committed, 3);
+}

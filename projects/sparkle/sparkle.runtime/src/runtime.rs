@@ -657,7 +657,25 @@ impl Runtime {
             return Err(RuntimeError::NotRunning);
         }
         let report = self.clock.plan_input(dt_nanos);
-        let plan = report;
+        Ok(self.start_frame(report))
+    }
+
+    /// 开始一个视觉帧：本帧逻辑步数由宿主权威时钟显式给出，运行时不参与步数决策。
+    ///
+    /// 供逻辑时间由产品自身时钟（可变步长、逐帧追帧上限）决定的宿主使用：相位顺序、计数与
+    /// 帧末刷新仍与 [`Runtime::begin_frame`] 完全相同，只是 `planned_steps` 不再取自内部固定时钟。
+    pub fn begin_frame_with_steps(&mut self, steps: u32, dt_nanos: u64) -> Result<FrameInfo, RuntimeError> {
+        if self.pending.is_some() {
+            return Err(RuntimeError::PendingFrameExists);
+        }
+        if self.status != RuntimeStatus::Running {
+            return Err(RuntimeError::NotRunning);
+        }
+        let report = self.clock.plan_explicit_steps(steps, dt_nanos);
+        Ok(self.start_frame(report))
+    }
+
+    fn start_frame(&mut self, plan: FrameReport) -> FrameInfo {
         self.counters.frames_started += 1;
         if plan.clamped {
             self.counters.clamped_frames += 1;
@@ -675,7 +693,7 @@ impl Runtime {
             current_step: None,
             scene_commands_pending: 0,
         });
-        Ok(FrameInfo {
+        FrameInfo {
             frame,
             input_ns: plan.input_ns,
             requested_steps: plan.requested_steps,
@@ -686,7 +704,7 @@ impl Runtime {
             remainder_ns: plan.remainder_ns,
             remainder_scaled: plan.remainder_scaled,
             drop_policy: plan.drop_policy,
-        })
+        }
     }
 
     /// 推进当前帧的下一个相位。

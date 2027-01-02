@@ -245,6 +245,43 @@ impl FrameLoop {
         self.plan_input(frame.dt_ns)
     }
 
+    /// 宿主权威时钟已决定本帧逻辑步数时的显式规划。
+    ///
+    /// 供「逻辑步数由仿真自身的权威时钟决定」的宿主使用（例如可变游戏速度、逐帧追帧上限）：
+    /// 运行时不推算步数，只按 `steps` 执行本帧相位；内部固定时钟的亚步余量保持不动。
+    /// 暂停（`paused` 或 `time_scale == 0`）时本帧规划零步。
+    pub fn plan_explicit_steps(&mut self, steps: u32, dt_ns: u64) -> FrameReport {
+        self.frame = self.frame.saturating_add(1);
+        let frame_index = self.frame;
+        let paused = self.paused || self.time_scale == 0.0;
+        let (step_ns, max_substeps, remainder_ns, remainder_scaled) = match &self.clock {
+            LoopClock::Variable => (if paused { 0 } else { dt_ns }, steps.max(1), 0, 0),
+            LoopClock::Fixed { step_ns, max_substeps, accumulator_ns } => {
+                (*step_ns, *max_substeps, (*accumulator_ns % u128::from(*step_ns)) as u64, *accumulator_ns)
+            }
+            LoopClock::FixedHz(clock) => (clock.step_nanos(), clock.max_steps_per_frame(), clock.remainder_nanos(), clock.remainder_scaled()),
+        };
+        self.step_ns = step_ns;
+        self.step_seconds = step_ns as f32 / NANOS_PER_SECOND as f32;
+        let planned = if paused { 0 } else { steps };
+        let report = FrameReport {
+            frame: frame_index,
+            input_ns: dt_ns,
+            requested_steps: u64::from(planned),
+            planned_steps: planned,
+            committed_steps: 0,
+            paused,
+            max_substeps: max_substeps.max(planned),
+            clamped: false,
+            dropped_steps: 0,
+            remainder_ns,
+            remainder_scaled,
+            drop_policy: DropPolicy::DropExcessWholeSteps,
+        };
+        self.last_report = report;
+        report
+    }
+
     /// 当前逻辑步长（秒，由整数步长换算）。
     pub fn step_seconds(&self) -> f32 {
         self.step_seconds

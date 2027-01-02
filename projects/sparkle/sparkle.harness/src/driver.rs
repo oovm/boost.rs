@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use sparkle_runtime::{Advance, Phase, Runtime, RuntimeError};
+use sparkle_runtime::{Advance, Phase, Runtime};
 
 use crate::{
     observe::{Inspectors, Observation, ProbeValue},
@@ -126,6 +126,15 @@ impl HeadlessDriver {
         Ok(info)
     }
 
+    /// 开始一个视觉帧：本帧逻辑步数由宿主权威时钟显式给出。
+    pub fn begin_frame_with_steps(&mut self, steps: u32, dt_nanos: u64) -> Result<sparkle_runtime::FrameInfo, HarnessError> {
+        let info = self.runtime.begin_frame_with_steps(steps, dt_nanos)?;
+        if let Some(observer) = self.observer.as_mut() {
+            observer.on_frame_begin(&info);
+        }
+        Ok(info)
+    }
+
     /// 推进下一个相位，并在相位完成后采集观测。
     pub fn execute_next_phase(&mut self) -> Result<Advance, HarnessError> {
         let advance = self.runtime.run_next_phase();
@@ -186,6 +195,45 @@ impl HeadlessDriver {
     /// 按生产路径执行一帧并返回报告；失败时返回错误。
     pub fn frame(&mut self, dt_nanos: u64) -> Result<PlanExecution, HarnessError> {
         execute_plan_with(self, &[dt_nanos])
+    }
+
+    /// 按宿主权威时钟显式给出的逻辑步数执行一帧（相位、观测与计数同生产路径）。
+    pub fn frame_with_steps(&mut self, steps: u32, dt_nanos: u64) -> Result<PlanExecution, HarnessError> {
+        let mut execution = PlanExecution { frames_run: 0, committed_steps: 0, failure: None, exit_code: None, observations: 0 };
+        if self.runtime.is_running() {
+            let mut failure = None;
+            match self.begin_frame_with_steps(steps, dt_nanos) {
+                Ok(_) => {
+                    let (completed, step_failure) = self.run_frame_phases()?;
+                    if completed {
+                        execution.frames_run += 1;
+                    }
+                    failure = step_failure;
+                }
+                Err(err) if !self.runtime.is_running() => {
+                    let _ = err;
+                }
+                Err(err) => return Err(err),
+            }
+            execution.failure = failure;
+        }
+        let counters = self.runtime.counters().clone();
+        execution.committed_steps = counters.steps_committed;
+        execution.exit_code = self.runtime.exit_code();
+        execution.observations = self.observations().len();
+        Ok(execution)
+    }
+
+    /// 跑完当前帧的全部相位；返回（是否到达 FrameComplete，运行失败信息）。
+    fn run_frame_phases(&mut self) -> Result<(bool, Option<String>), HarnessError> {
+        loop {
+            match self.execute_next_phase()? {
+                Advance::Phase { .. } => {}
+                Advance::FrameComplete { .. } => return Ok((true, None)),
+                Advance::Failed { message, .. } => return Ok((false, Some(message))),
+                Advance::Idle => return Ok((false, None)),
+            }
+        }
     }
 
     /// 按「一帧精确推进一步」执行 `n` 个逻辑步。

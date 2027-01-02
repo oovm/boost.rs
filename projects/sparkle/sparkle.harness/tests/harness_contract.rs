@@ -640,3 +640,18 @@ fn replay_rejects_missing_report_version_and_bad_recorded_input() {
     assert!(rejected.report.failure.as_ref().and_then(|b| b.reason.as_deref()).unwrap_or_default().contains("recorded input rejected"));
     assert!(rejected.diff.is_none());
 }
+
+#[test]
+fn explicit_step_plan_frame_runs_host_decided_steps_through_the_driver() {
+    let runtime = sparkle_runtime::Runtime::with_clock(60, 2).expect("clock");
+    let mut driver = HeadlessDriver::new(runtime);
+    let execution = driver.frame_with_steps(3, 50_000_000).expect("explicit frame");
+    assert_eq!(execution.frames_run, 1);
+    assert_eq!(execution.committed_steps, 3, "host-decided steps are executed even above max_substeps");
+    assert!(execution.failure.is_none());
+    assert!(!driver.observations().is_empty(), "phases still observed");
+    let zero = driver.frame_with_steps(0, 16_000_000).expect("zero-step frame");
+    assert_eq!(zero.frames_run, 1);
+    assert_eq!(zero.committed_steps, 3);
+    assert_eq!(driver.runtime().counters().zero_step_frames, 1);
+}
