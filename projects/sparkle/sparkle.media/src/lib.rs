@@ -1,4 +1,4 @@
-//! Symphonia 媒体基础设施：探测、解复用、音频 PCM 解码。
+//! Symphonia 媒体基础设施：探测、解复用、音频 PCM 解码，以及 Microsoft IMA ADPCM 原语（块与 nibble 流）。
 //!
 //! - [`spark_audio`](../spark_audio) 用本 crate 解码后交给输出设备。
 //! - [`spark_video`](../spark_video) 用本 crate 拉视频包与轨元数据（像素解码另议）。
@@ -8,6 +8,8 @@
 #![forbid(missing_docs)]
 mod decode;
 mod demux;
+/// Microsoft IMA ADPCM 原语（块与 nibble 流）。
+pub mod ima_adpcm;
 mod probe;
 
 pub use decode::{AudioDecoder, PcmAudio};
