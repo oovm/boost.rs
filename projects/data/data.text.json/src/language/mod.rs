@@ -9,7 +9,7 @@ mod de;
 #[cfg(feature = "serde")]
 mod ser;
 #[cfg(feature = "serde")]
-pub use self::{de::deserialize, de::from_str, ser::serialize, ser::to_string};
+pub use self::{de::deserialize, de::from_str, ser::serialize, ser::to_string, ser::to_string_pretty};
 use data_text_core::{Language, LanguageCategory};
 
 /// The JSON language definition.

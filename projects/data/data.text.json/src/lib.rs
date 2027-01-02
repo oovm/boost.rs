@@ -31,6 +31,8 @@ pub use crate::{
 
 #[cfg(feature = "serde")]
 pub use crate::language::to_string;
+#[cfg(feature = "serde")]
+pub use crate::language::to_string_pretty;
 
 #[cfg(feature = "serde")]
 pub use crate::language::from_str;

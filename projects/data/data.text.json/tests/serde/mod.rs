@@ -74,3 +74,80 @@ fn test_serialize_collections() {
     let deserialized: std::collections::HashMap<String, i32> = from_str(&json).unwrap();
     assert_eq!(map, deserialized);
 }
+
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Off,
+    #[serde(rename = "16bit", alias = "bit16")]
+    Bit16,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+struct Feel {
+    mode: Mode,
+    dither: bool,
+    volume: f32,
+}
+
+#[test]
+fn test_enum_unit_variants_and_aliases() {
+    let feel: Feel = from_str(r#"{"mode":"bit16","dither":false,"volume":0.33}"#).unwrap();
+    assert_eq!(feel.mode, Mode::Bit16);
+    assert!(!feel.dither);
+    assert!((feel.volume - 0.33).abs() < 1e-6);
+    let rendered = to_string(&feel).unwrap();
+    assert!(rendered.contains(r#""volume":0.33"#), "{rendered}");
+    let reparsed: Feel = from_str(&rendered).unwrap();
+    assert_eq!(reparsed, feel);
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+enum Message {
+    Empty,
+    Text(String),
+    Pair(i32, i32),
+    Point { x: i32, y: i32 },
+}
+
+#[test]
+fn test_externally_tagged_enum_variants() {
+    for value in [
+        Message::Empty,
+        Message::Text("hi".to_string()),
+        Message::Pair(3, 4),
+        Message::Point { x: 1, y: 2 },
+    ] {
+        let rendered = to_string(&value).unwrap();
+        assert_eq!(from_str::<Message>(&rendered).unwrap(), value, "{rendered}");
+    }
+    assert_eq!(from_str::<Message>(r#""Empty""#).unwrap(), Message::Empty);
+    assert_eq!(from_str::<Message>(r#"{"Text":"hi"}"#).unwrap(), Message::Text("hi".to_string()));
+    assert_eq!(from_str::<Message>(r#"{"Point":{"x":1,"y":2}}"#).unwrap(), Message::Point { x: 1, y: 2 });
+}
+
+#[test]
+fn test_pretty_serialization_is_indented() {
+    let feel = Feel { mode: Mode::Off, dither: true, volume: 0.5 };
+    let pretty = data_text_json::to_string_pretty(&feel).unwrap();
+    assert!(pretty.lines().count() > 1, "{pretty}");
+    assert!(pretty.contains("  \"mode\": \"off\""), "{pretty}");
+    assert_eq!(from_str::<Feel>(&pretty).unwrap(), feel);
+}
+
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+struct Options {
+    map: Option<String>,
+    speed: Option<u32>,
+}
+
+#[test]
+fn test_option_fields_round_trip() {
+    let v = Options { map: Some("mp01t4.map".to_string()), speed: None };
+    let rendered = to_string(&v).unwrap();
+    let reparsed: Options = from_str(&rendered).unwrap();
+    assert_eq!(reparsed, v);
+    assert_eq!(from_str::<Options>(r#"{"map":null}"#).unwrap(), Options { map: None, speed: None });
+}

@@ -1,4 +1,4 @@
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, EnumAccess, SeqAccess, VariantAccess, Visitor};
 use std::fmt;
 
 use crate::ast::{JsonArray, JsonField, JsonObject, JsonRoot, JsonValueNode};
@@ -354,7 +354,10 @@ impl<'de> serde::de::Deserializer<'de> for JsonValueDeserializer {
     where
         V: serde::de::Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        match self.value {
+            JsonValueNode::Null(_) => visitor.visit_none(),
+            value => visitor.visit_some(JsonValueDeserializer::new(value)),
+        }
     }
 
     fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -413,11 +416,19 @@ impl<'de> serde::de::Deserializer<'de> for JsonValueDeserializer {
         self.deserialize_any(visitor)
     }
 
-    fn deserialize_enum<V>(self, _name: &'static str, _variants: &'static [&'static str], _visitor: V) -> Result<V::Value, Self::Error>
+    fn deserialize_enum<V>(self, _name: &'static str, _variants: &'static [&'static str], visitor: V) -> Result<V::Value, Self::Error>
     where
         V: serde::de::Visitor<'de>,
     {
-        Err(TextError::custom_error("Enums are not supported"))
+        match self.value {
+            JsonValueNode::String(variant) => visitor.visit_enum(JsonEnumAccess { variant: variant.value, content: None }),
+            JsonValueNode::Object(object) if object.fields.len() == 1 => {
+                let field = object.fields.into_iter().next().expect("single field checked");
+                let variant = field.name.value;
+                visitor.visit_enum(JsonEnumAccess { variant, content: Some(field.value) })
+            }
+            _ => Err(TextError::custom_error("expected a string or single-key object for enum".to_string())),
+        }
     }
 
     fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -432,6 +443,63 @@ impl<'de> serde::de::Deserializer<'de> for JsonValueDeserializer {
         V: serde::de::Visitor<'de>,
     {
         self.deserialize_any(visitor)
+    }
+}
+
+struct JsonEnumAccess {
+    variant: String,
+    content: Option<JsonValueNode>,
+}
+
+impl<'de> EnumAccess<'de> for JsonEnumAccess {
+    type Error = TextError;
+    type Variant = JsonVariantAccess;
+
+    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        let value = seed.deserialize(serde::de::value::StrDeserializer::<TextError>::new(&self.variant))?;
+        Ok((value, JsonVariantAccess { content: self.content }))
+    }
+}
+
+struct JsonVariantAccess {
+    content: Option<JsonValueNode>,
+}
+
+impl<'de> VariantAccess<'de> for JsonVariantAccess {
+    type Error = TextError;
+
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        match self.content {
+            None => Ok(()),
+            Some(_) => Err(TextError::custom_error("expected a unit enum variant without a value".to_string())),
+        }
+    }
+
+    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
+    where
+        T: serde::de::DeserializeSeed<'de>,
+    {
+        let content = self.content.ok_or_else(|| TextError::custom_error("expected a newtype enum variant value".to_string()))?;
+        seed.deserialize(JsonValueDeserializer::new(content))
+    }
+
+    fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        let content = self.content.ok_or_else(|| TextError::custom_error("expected a tuple enum variant value".to_string()))?;
+        Deserializer::deserialize_tuple(JsonValueDeserializer::new(content), len, visitor)
+    }
+
+    fn struct_variant<V>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        let content = self.content.ok_or_else(|| TextError::custom_error("expected a struct enum variant value".to_string()))?;
+        Deserializer::deserialize_struct(JsonValueDeserializer::new(content), "", fields, visitor)
     }
 }
 

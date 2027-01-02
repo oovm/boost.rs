@@ -21,6 +21,18 @@ where
     Ok(node.to_string())
 }
 
+/// Serializes a Rust type into indented JSON using the shared `data.text.pretty` printer.
+pub fn to_string_pretty<T>(value: &T) -> Result<String, TextError>
+where
+    T: serde::Serialize,
+{
+    use data_text_pretty::{AsDocument, IndentStyle, Printer, PrinterConfig};
+    let node = value.serialize(JsonValueSerializer::default())?;
+    let doc = node.as_document(&());
+    let config = PrinterConfig::default().with_indent_style(IndentStyle::Spaces(2)).with_max_width(1);
+    Ok(Printer::new(config).print(&doc))
+}
+
 struct JsonValueSerializer {}
 
 impl Default for JsonValueSerializer {
@@ -36,10 +48,10 @@ impl serde::ser::Serializer for JsonValueSerializer {
     type SerializeSeq = JsonSeqSerializer;
     type SerializeTuple = JsonSeqSerializer;
     type SerializeTupleStruct = JsonSeqSerializer;
-    type SerializeTupleVariant = JsonSeqSerializer;
+    type SerializeTupleVariant = JsonTupleVariantSerializer;
     type SerializeMap = JsonMapSerializer;
     type SerializeStruct = JsonMapSerializer;
-    type SerializeStructVariant = JsonMapSerializer;
+    type SerializeStructVariant = JsonStructVariantSerializer;
 
     fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
         Ok(JsonValueNode::Boolean(crate::ast::JsonBoolean { span: (0..0).into(), value: v }))
@@ -78,7 +90,10 @@ impl serde::ser::Serializer for JsonValueSerializer {
     }
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
-        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_f64(f64::from(v))))
+        // Preserve the shortest decimal text that round-trips to this f32 (0.33 instead of
+        // 0.33000001311302185) before promoting the stored number to f64.
+        let shortest = v.to_string().parse::<f64>().unwrap_or_else(|_| f64::from(v));
+        Ok(JsonValueNode::Number(crate::ast::JsonNumber::from_f64(shortest)))
     }
 
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
@@ -131,13 +146,14 @@ impl serde::ser::Serializer for JsonValueSerializer {
         self,
         _name: &'static str,
         _variant_index: u32,
-        _variant: &'static str,
+        variant: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error>
     where
         T: ?Sized + Serialize,
     {
-        value.serialize(self)
+        let value = value.serialize(JsonValueSerializer::default())?;
+        Ok(externally_tagged(variant, value))
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
@@ -156,10 +172,10 @@ impl serde::ser::Serializer for JsonValueSerializer {
         self,
         _name: &'static str,
         _variant_index: u32,
-        _variant: &'static str,
+        variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        Ok(JsonSeqSerializer { elements: Vec::with_capacity(len) })
+        Ok(JsonTupleVariantSerializer { variant: variant.to_string(), elements: Vec::with_capacity(len) })
     }
 
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
@@ -174,10 +190,10 @@ impl serde::ser::Serializer for JsonValueSerializer {
         self,
         _name: &'static str,
         _variant_index: u32,
-        _variant: &'static str,
+        variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        Ok(JsonMapSerializer { fields: Vec::with_capacity(len), current_key: None })
+        Ok(JsonStructVariantSerializer { variant: variant.to_string(), fields: Vec::with_capacity(len) })
     }
 }
 
@@ -242,7 +258,12 @@ impl serde::ser::SerializeTupleStruct for JsonSeqSerializer {
     }
 }
 
-impl serde::ser::SerializeTupleVariant for JsonSeqSerializer {
+struct JsonTupleVariantSerializer {
+    variant: String,
+    elements: Vec<JsonValueNode>,
+}
+
+impl serde::ser::SerializeTupleVariant for JsonTupleVariantSerializer {
     type Ok = JsonValueNode;
     type Error = TextError;
 
@@ -250,15 +271,48 @@ impl serde::ser::SerializeTupleVariant for JsonSeqSerializer {
     where
         T: ?Sized + Serialize,
     {
-        let serializer = JsonValueSerializer {};
-        let item = value.serialize(serializer)?;
+        let item = value.serialize(JsonValueSerializer::default())?;
         self.elements.push(item);
         Ok(())
     }
 
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        Ok(JsonValueNode::Array(crate::ast::JsonArray { elements: self.elements, span: (0..0).into() }))
+        let array = JsonValueNode::Array(crate::ast::JsonArray { elements: self.elements, span: (0..0).into() });
+        Ok(externally_tagged(&self.variant, array))
     }
+}
+
+struct JsonStructVariantSerializer {
+    variant: String,
+    fields: Vec<crate::ast::JsonField>,
+}
+
+impl serde::ser::SerializeStructVariant for JsonStructVariantSerializer {
+    type Ok = JsonValueNode;
+    type Error = TextError;
+
+    fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        let name = crate::ast::JsonString { span: (0..0).into(), value: key.to_string() };
+        let value = value.serialize(JsonValueSerializer::default())?;
+        self.fields.push(crate::ast::JsonField { span: (0..0).into(), name, value });
+        Ok(())
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        let object = JsonValueNode::Object(crate::ast::JsonObject { fields: self.fields, span: (0..0).into() });
+        Ok(externally_tagged(&self.variant, object))
+    }
+}
+
+fn externally_tagged(variant: &str, value: JsonValueNode) -> JsonValueNode {
+    let name = crate::ast::JsonString { span: (0..0).into(), value: variant.to_string() };
+    JsonValueNode::Object(crate::ast::JsonObject {
+        fields: vec![crate::ast::JsonField { span: (0..0).into(), name, value }],
+        span: (0..0).into(),
+    })
 }
 
 struct JsonMapSerializer {
@@ -322,22 +376,4 @@ impl serde::ser::SerializeStruct for JsonMapSerializer {
     }
 }
 
-impl serde::ser::SerializeStructVariant for JsonMapSerializer {
-    type Ok = JsonValueNode;
-    type Error = TextError;
 
-    fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
-    where
-        T: ?Sized + Serialize,
-    {
-        let json_string = crate::ast::JsonString { span: (0..0).into(), value: key.to_string() };
-        let serializer = JsonValueSerializer {};
-        let value_value = value.serialize(serializer)?;
-        self.fields.push(crate::ast::JsonField { span: (0..0).into(), name: json_string, value: value_value });
-        Ok(())
-    }
-
-    fn end(self) -> Result<Self::Ok, Self::Error> {
-        Ok(JsonValueNode::Object(crate::ast::JsonObject { fields: self.fields, span: (0..0).into() }))
-    }
-}
