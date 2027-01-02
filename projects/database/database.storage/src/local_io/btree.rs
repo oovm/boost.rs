@@ -127,7 +127,8 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        self.scan_page(root, &mut out)?;
+        let mut out_bytes = 0usize;
+        self.scan_page(root, &mut out, &mut out_bytes)?;
         Ok(out)
     }
 
@@ -152,8 +153,9 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
     pub fn scan_range_limited(&mut self, start: &TreeKey, end: Option<&TreeKey>, limit: usize) -> Result<Vec<(TreeKey, Vec<u8>)>> {
         let root = self.pager.header()?.slot.record_root;
         let mut out = Vec::new();
+        let mut out_bytes = 0usize;
         if root != 0 && limit != 0 {
-            self.scan_page_range(root, start, end, limit, &mut out)?;
+            self.scan_page_range(root, start, end, limit, &mut out, &mut out_bytes)?;
         }
         Ok(out)
     }
@@ -176,6 +178,7 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
         let page = self.load_decoded(page_id)?.ok_or(Error::Corrupt("missing tree page"))?;
         match page.as_ref() {
             DecodedPage::Leaf(_) => {
+                self.pager.ensure_working_pages(out.len().saturating_add(1))?;
                 out.push(page);
                 Ok(())
             }
@@ -415,17 +418,19 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
         }
     }
 
-    fn scan_page(&mut self, page_id: u32, out: &mut Vec<(TreeKey, Vec<u8>)>) -> Result<()> {
+    fn scan_page(&mut self, page_id: u32, out: &mut Vec<(TreeKey, Vec<u8>)>, out_bytes: &mut usize) -> Result<()> {
         let page = self.load_decoded(page_id)?.ok_or(Error::Corrupt("missing tree page"))?;
         match page.as_ref() {
             DecodedPage::Leaf(leaf) => {
                 for cell in leaf.cells() {
+                    *out_bytes = out_bytes.saturating_add(cell.key.encoded.len()).saturating_add(cell.value.len()).saturating_add(64);
+                    self.pager.ensure_working_bytes(*out_bytes)?;
                     out.push((cell.key.clone(), cell.value.clone()));
                 }
             }
             DecodedPage::Internal(node) => {
                 for idx in 0..node.entries.len() {
-                    self.scan_page(node.child_page_id(idx), out)?;
+                    self.scan_page(node.child_page_id(idx), out, out_bytes)?;
                 }
             }
             _ => return Err(Error::Corrupt("unexpected page type")),
@@ -443,6 +448,7 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
         end: Option<&TreeKey>,
         limit: usize,
         out: &mut Vec<(TreeKey, Vec<u8>)>,
+        out_bytes: &mut usize,
     ) -> Result<()> {
         let page = self.load_decoded(page_id)?.ok_or(Error::Corrupt("missing tree page"))?;
         match page.as_ref() {
@@ -457,6 +463,8 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
                     if end.is_some_and(|end| cell.key >= *end) {
                         break;
                     }
+                    *out_bytes = out_bytes.saturating_add(cell.key.encoded.len()).saturating_add(cell.value.len()).saturating_add(64);
+                    self.pager.ensure_working_bytes(*out_bytes)?;
                     out.push((cell.key.clone(), cell.value.clone()));
                 }
             }
@@ -475,7 +483,7 @@ impl<'a, P: PageStore + ?Sized> RecordTree<'a, P> {
                     if end.is_some_and(|end| *lower >= *end) {
                         break;
                     }
-                    self.scan_page_range(node.child_page_id(idx), start, end, limit, out)?;
+                    self.scan_page_range(node.child_page_id(idx), start, end, limit, out, out_bytes)?;
                 }
             }
             _ => return Err(Error::Corrupt("unexpected page type")),

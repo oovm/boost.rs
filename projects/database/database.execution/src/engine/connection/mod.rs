@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -65,6 +65,15 @@ pub(crate) struct State {
     /// and progressive conflict checks but must never be installed as the
     /// connection's whole-image mirror.
     pub(crate) partial_records: bool,
+}
+
+pub(crate) fn state_memory_bytes(state: &State) -> u64 {
+    let records = state
+        .records
+        .iter()
+        .map(|(key, value)| key.len() as u64 + value.len() as u64 + 64)
+        .sum::<u64>();
+    records.saturating_add(256)
 }
 
 /// Layered record view : a whole image, or an overlay delta over a
@@ -857,6 +866,10 @@ pub struct Connection {
     /// (the WAL checkpoint counter) clears the mirror instead. Reads clone the
     /// `Arc` in a short critical section and decode outside the lock.
     pub(crate) root: std::sync::Arc<Mutex<Option<std::sync::Arc<State>>>>,
+    /// Per-database memory budget in bytes, shared by every session of this
+    /// handle. Zero means unlimited. File-backed connections mirror this limit
+    /// into the pager; memory-backed connections enforce it on state publishes.
+    pub(crate) memory_budget: std::sync::Arc<AtomicU64>,
 }
 
 impl Connection {
@@ -914,6 +927,7 @@ impl Connection {
             }),
             closed: std::sync::Arc::new(AtomicBool::new(false)),
             root: std::sync::Arc::new(Mutex::new(None)),
+            memory_budget: std::sync::Arc::new(AtomicU64::new(0)),
         };
         // `Database::open` already replays a leftover WAL, so opening only reads
         // the reserved metadata and the lease window instead of every record.
@@ -945,6 +959,7 @@ impl Connection {
             objects: std::sync::Arc::new(ObjectStore::open_ephemeral()),
             closed: std::sync::Arc::new(AtomicBool::new(false)),
             root: std::sync::Arc::new(Mutex::new(None)),
+            memory_budget: std::sync::Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -978,6 +993,7 @@ impl Connection {
             objects: std::sync::Arc::clone(&self.objects),
             closed: std::sync::Arc::clone(&self.closed),
             root: std::sync::Arc::clone(&self.root),
+            memory_budget: std::sync::Arc::clone(&self.memory_budget),
         }
     }
 
@@ -1002,23 +1018,36 @@ impl Connection {
     }
 
     /// The current committed image: the mirror when warm, else a full decode
-    /// that also refills the mirror.
+    /// that also refills the mirror. A configured memory budget keeps the
+    /// mirror cold so the full image is not duplicated in memory.
     pub(crate) fn current_image(&self) -> Result<std::sync::Arc<State>> {
         if let Some(image) = self.pinned_image() {
             return Ok(image);
         }
         let state = self.read_state()?;
         let image = std::sync::Arc::new(state);
-        let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if root.is_none() {
-            *root = Some(std::sync::Arc::clone(&image));
+        if !self.memory_budget_limited() {
+            let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if root.is_none() {
+                *root = Some(std::sync::Arc::clone(&image));
+            }
         }
         Ok(image)
     }
 
-    /// Install a freshly published image as the committed mirror.
+    /// Install a freshly published image as the committed mirror. Under a
+    /// memory budget the whole-image mirror stays cold.
     fn install_root(&self, image: std::sync::Arc<State>) {
+        if self.memory_budget_limited() {
+            self.invalidate_root();
+            return;
+        }
         *self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(image);
+    }
+
+    /// Whether a non-zero memory budget is configured for this database.
+    pub(crate) fn memory_budget_limited(&self) -> bool {
+        self.memory_budget.load(Ordering::Relaxed) != 0
     }
 
     /// Drop the mirror after a storage change that bypassed a publish path.
@@ -1069,6 +1098,79 @@ impl Connection {
         if let Backend::File { database, .. } = self.backend.as_ref() {
             database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).set_wal_budget(bytes);
         }
+    }
+
+    /// Set the database working-set memory budget in bytes; zero disables it.
+    ///
+    /// For file-backed databases this bounds the pager's resident page images,
+    /// lazy read cache, decoded-page cache, live-view versions, and storage
+    /// query windows/scans; the full-image mirror also stays cold while a
+    /// budget is active. For in-memory databases it caps the logical state
+    /// size. A failed publish reports [`Error::MemoryBudgetExceeded`] and
+    /// leaves the previously committed image intact.
+    pub fn set_memory_budget(&self, bytes: u64) -> Result<()> {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => {
+                database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).set_memory_budget(bytes)?;
+                self.memory_budget.store(bytes, Ordering::SeqCst);
+                if bytes > 0 {
+                    self.invalidate_root();
+                }
+                Ok(())
+            }
+            Backend::Memory { state } => {
+                if bytes > 0 {
+                    let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let used = state_memory_bytes(&state);
+                    if used > bytes {
+                        return Err(Error::MemoryBudgetExceeded {
+                            limit_bytes: bytes,
+                            used_bytes: used,
+                            requested_bytes: used.saturating_sub(bytes),
+                        });
+                    }
+                }
+                self.memory_budget.store(bytes, Ordering::SeqCst);
+                if bytes > 0 {
+                    self.invalidate_root();
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Configured working-set memory budget in bytes, or `None` when unlimited.
+    pub fn memory_budget(&self) -> Option<u64> {
+        match self.memory_budget.load(Ordering::SeqCst) {
+            0 => None,
+            bytes => Some(bytes),
+        }
+    }
+
+    /// Bytes currently retained by the pager working set (file-backed) or the
+    /// logical state image (in-memory).
+    pub fn memory_usage_bytes(&self) -> u64 {
+        match self.backend.as_ref() {
+            Backend::File { database, .. } => database.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).memory_usage(),
+            Backend::Memory { state } => state_memory_bytes(&state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())),
+        }
+    }
+
+    /// Refuse a memory-backed publish whose whole state would exceed the budget.
+    pub(crate) fn ensure_state_fits_memory_budget(&self, previous_bytes: u64, state: &State) -> Result<()> {
+        let limit = self.memory_budget.load(Ordering::Relaxed);
+        if limit == 0 {
+            return Ok(());
+        }
+        let required = state_memory_bytes(state);
+        if required <= limit {
+            return Ok(());
+        }
+        Err(Error::MemoryBudgetExceeded {
+            limit_bytes: limit,
+            used_bytes: previous_bytes,
+            requested_bytes: required.saturating_sub(previous_bytes),
+        })
     }
 
     /// Number of live pinned read views on this database .

@@ -354,6 +354,27 @@ impl EmbedDb {
         self.conn.set_wal_budget(bytes);
     }
 
+    /// 设置数据库工作集内存预算（字节）；`0` 表示不限制。
+    ///
+    /// 文件库预算约束页缓存（常驻页、惰性读缓存、解码页缓存、读视图版本）、
+    /// 存储层查询窗口/扫描结果，并在预算生效期间保持完整镜像冷态；内存库
+    /// 约束逻辑状态总大小。超限写/读返回 `database.memory.budget_exceeded`，
+    /// 已提交镜像保持不变。预算按需 checkpoint 回收干净页。
+    pub fn set_memory_budget(&self, bytes: u64) -> Result {
+        self.conn.set_memory_budget(bytes)?;
+        Ok(())
+    }
+
+    /// 当前工作集内存预算，`None` 表示不限制。
+    pub fn memory_budget(&self) -> Option<u64> {
+        self.conn.memory_budget()
+    }
+
+    /// 当前保留的工作集字节数（文件库为页缓存/版本；内存库为逻辑状态）。
+    pub fn memory_usage_bytes(&self) -> u64 {
+        self.conn.memory_usage_bytes()
+    }
+
     /// 当前存活的钉住读视图数量（长读可观测）。宿主用这个计数与
     /// [`Self::oldest_read_sequence`] 判断长读是否超预算；取消读仍由调用方
     /// 负责。

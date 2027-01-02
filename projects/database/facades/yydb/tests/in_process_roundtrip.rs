@@ -458,3 +458,57 @@ fn json_adapter_preserves_containers_and_scalars() {
     let decoded = json::from_value(&encoded).unwrap();
     assert_eq!(decoded, original);
 }
+
+#[test]
+fn embed_memory_budget_refuses_oversized_state_in_memory() {
+    let db = EmbedDb::open_in_memory().unwrap();
+    db.ensure_schema(SCHEMA).unwrap();
+    let budget = 32 * 1024;
+    db.set_memory_budget(budget).unwrap();
+    assert_eq!(db.memory_budget(), Some(budget));
+    assert!(db.memory_usage_bytes() <= budget);
+
+    for id in 1..=5 {
+        insert(&db, id, "c-1", id, &"a".repeat(2_000));
+        assert!(db.memory_usage_bytes() <= budget, "usage {} exceeded {budget}", db.memory_usage_bytes());
+    }
+    let used_before = db.memory_usage_bytes();
+    let error = db
+        .execute(
+            "Message.insert({ id: $id, conversation: $conversation, seq: $seq, text: $text })",
+            &params(&[
+                ("id", Value::I64(6)),
+                ("conversation", Value::Text("c-1".into())),
+                ("seq", Value::I64(6)),
+                ("text", Value::Text("b".repeat(40 * 1024))),
+            ]),
+        )
+        .expect_err("state beyond the budget must be refused");
+    assert!(error.to_string().contains("memory budget exceeded"), "unexpected error: {error}");
+    assert_eq!(db.memory_usage_bytes(), used_before, "a refused write must not grow state");
+    assert_eq!(select(&db, "c-1").len(), 5);
+
+    insert(&db, 7, "c-1", 7, "after");
+    assert_eq!(select(&db, "c-1").len(), 6);
+    db.set_memory_budget(0).unwrap();
+    assert_eq!(db.memory_budget(), None);
+}
+
+#[test]
+fn embed_memory_budget_keeps_file_database_bounded_while_committing() {
+    let path = temp_yydx("memory-budget");
+    {
+        let db = EmbedDb::open(&path).unwrap();
+        db.ensure_schema(SCHEMA).unwrap();
+        let budget = 48 * 1024;
+        db.set_memory_budget(budget).unwrap();
+        let text = "m".repeat(1_500);
+        for id in 1..=30 {
+            insert(&db, id, "c-1", id, &text);
+            assert!(db.memory_usage_bytes() <= budget, "usage {} exceeded {budget}", db.memory_usage_bytes());
+        }
+        assert!(db.memory_usage_bytes() <= budget);
+    }
+    let reopened = EmbedDb::open(&path).unwrap();
+    assert_eq!(select_rows(&reopened, "c-1").len(), 30);
+}

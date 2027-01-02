@@ -221,7 +221,13 @@ impl FilePager {
         F: FnOnce(&mut MemoryPager) -> Result<()>,
     {
         self.inner.clear_dirty();
-        mutate(&mut self.inner).map_err(|error| PublicationFailure { error, may_be_durable: false })?;
+        if let Err(error) = mutate(&mut self.inner) {
+            let mut failure = PublicationFailure { error, may_be_durable: false };
+            if self.rescan_durable_prefix().is_err() {
+                failure.may_be_durable = true;
+            }
+            return Err(failure);
+        }
         let changed = self.inner.take_dirty_pages();
         self.try_publish(changed, blob_refs)
     }
@@ -394,6 +400,29 @@ impl FilePager {
         self.inner.version_bytes()
     }
 
+    /// Configured memory budget in bytes; zero means unlimited.
+    pub fn memory_limit(&self) -> u64 {
+        self.inner.memory_limit()
+    }
+
+    /// Set the pager memory budget in bytes; zero disables it. The caller must
+    /// reclaim before accepting a limit below the current usage.
+    pub fn set_memory_limit(&mut self, bytes: u64) {
+        self.inner.set_memory_limit(bytes);
+    }
+
+    /// Current retained page-cache bytes (resident pages, lazy cache, decoded
+    /// pages and live-view versions).
+    pub fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
+    }
+
+    /// Drop clean resident pages and read caches. Only valid once the main file
+    /// contains every committed page (after checkpoint or delete-mode publish).
+    pub fn evict_clean_pages(&mut self) {
+        self.inner.evict_clean_pages();
+    }
+
     /// Main-file page reads performed by this pager's resident image.
     pub fn source_reads(&self) -> u64 {
         self.inner.source_reads()
@@ -480,6 +509,9 @@ impl FilePager {
                 std::fs::remove_file(shm_path)?;
             }
         }
+        if self.inner.memory_limit() > 0 {
+            self.inner.evict_clean_pages();
+        }
         Ok(())
     }
 
@@ -530,6 +562,9 @@ impl FilePager {
         self.recovered_wal = None;
         self.pending_wal = false;
         self.wal_enabled = false;
+        if self.inner.memory_limit() > 0 {
+            self.inner.evict_clean_pages();
+        }
         Ok(())
     }
 
@@ -699,11 +734,13 @@ impl FilePager {
         let committed_gen = self.inner.committed_gen();
         let carried = self.inner.take_versions_for_live();
         let live = self.inner.live_views();
+        let memory_limit = self.inner.memory_limit();
         self.inner = open_main_file(&self.path)?;
         self.inner.attach_live_views(live);
         self.inner.restore_after_realign(committed_gen, carried);
         self.database_id = self.inner.header()?.slot.database_id;
         if !wal_path.exists() {
+            self.inner.set_memory_limit(memory_limit);
             self.last_recovery = RecoveryReport::default();
             return Ok(DurablePrefix { report: self.last_recovery, committed_tail_lsn: 0, file_bytes: 0, sidecar_present: false });
         }
@@ -724,6 +761,7 @@ impl FilePager {
         let tail_lsn = wal.frames.iter().map(|frame| frame.frame_lsn).max().unwrap_or(0);
         let next_txid = wal.frames.iter().filter(|frame| frame.frame_type == FRAME_TXN_BEGIN).count() as u64 + 1;
         self.recovered_wal = Some(RecoveredWal { tail_lsn, next_txid, file_bytes });
+        self.inner.set_memory_limit(memory_limit);
         self.pending_wal = !wal.frames.is_empty();
         let committed_tail_lsn = committed_tail_lsn(&wal);
         self.last_recovery = RecoveryReport {
@@ -748,7 +786,8 @@ impl FilePager {
     }
 
     fn persist_data_pages(&self) -> Result<()> {
-        let pages: Vec<(u32, Vec<u8>)> = self.inner.pages_snapshot()?.into_iter().filter(|(page_id, _)| *page_id != 0).collect();
+        let pages: Vec<(u32, Vec<u8>)> =
+            self.inner.resident_pages_snapshot().into_iter().filter(|(page_id, _)| *page_id != 0).collect();
         if pages.is_empty() {
             return Ok(());
         }
@@ -769,6 +808,7 @@ impl FilePager {
             file.write_all(image)?;
         }
         file.sync_all()?;
+        self.inner.grow_source_pages(last_page.saturating_add(1));
         Ok(())
     }
 

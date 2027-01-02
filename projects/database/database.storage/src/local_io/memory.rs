@@ -5,7 +5,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use database_formats::yy::yydb::{
@@ -30,7 +33,7 @@ use crate::local_io::{
 /// lookups, so a reopen pays for the pages the workload actually visits.
 #[derive(Debug)]
 pub struct MainFileSource {
-    page_count: u32,
+    page_count: AtomicU32,
     /// Shared seek handle so a read does not reopen the file per page.
     file: Mutex<File>,
 }
@@ -38,16 +41,21 @@ pub struct MainFileSource {
 impl MainFileSource {
     /// Bind a source to an already opened main file and its page bound.
     pub fn new(file: File, page_count: u32) -> Self {
-        Self { page_count, file: Mutex::new(file) }
+        Self { page_count: AtomicU32::new(page_count), file: Mutex::new(file) }
     }
 
     /// Number of pages the main file holds.
     pub fn page_count(&self) -> u32 {
-        self.page_count
+        self.page_count.load(Ordering::Acquire)
+    }
+
+    /// Record that a checkpoint extended the main file to `page_count` pages.
+    pub fn grow_to(&self, page_count: u32) {
+        self.page_count.fetch_max(page_count, Ordering::AcqRel);
     }
 
     fn read_page(&self, page_id: u32) -> Result<Option<Vec<u8>>> {
-        if page_id >= self.page_count {
+        if page_id >= self.page_count() {
             return Ok(None);
         }
         let mut file = self.file.lock().map_err(|_| Error::Corrupt("main file handle poisoned"))?;
@@ -60,6 +68,10 @@ impl MainFileSource {
 
 /// Bound on lazily read page images kept in memory (4 KiB each).
 const LAZY_PAGE_CACHE: usize = 1024;
+
+/// Estimated resident cost of one decoded page: the 4 KiB image plus its
+/// decoded cells/separators, which approximately duplicate the image payload.
+pub(crate) const DECODED_PAGE_ESTIMATE_BYTES: usize = PAGE_SIZE * 2;
 
 /// Keep only the images live views actually read: for each pinned generation,
 /// the newest recorded entry at or below it. Entries are ascending by the
@@ -81,7 +93,7 @@ fn retain_view_predecessors(entries: &mut Vec<(u64, Vec<u8>)>, live: &[u64]) {
 }
 
 /// Process-local page store used by tests and the memory storage profile.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct MemoryPager {
     pages: BTreeMap<u32, Vec<u8>>,
     /// Main file that backs pages which are not resident yet.
@@ -117,6 +129,13 @@ pub struct MemoryPager {
     /// amplification contract: a cold point read must cost a root-to-leaf path,
     /// not the page count.
     source_reads: std::cell::Cell<u64>,
+    /// Maximum bytes this pager may retain across resident pages, the lazy
+    /// read cache, decoded-page cache and live-view versions. Zero disables the
+    /// limit (the default for standalone pagers).
+    memory_limit: u64,
+    /// Cached sum of `versions` image bytes, updated whenever the version index
+    /// is rewritten or pruned.
+    versions_bytes: usize,
 }
 
 impl MemoryPager {
@@ -126,6 +145,89 @@ impl MemoryPager {
         let mut pager = Self::default();
         pager.pages.insert(0, page0);
         pager
+    }
+
+    /// Configured memory budget in bytes; zero means unlimited.
+    pub fn memory_limit(&self) -> u64 {
+        self.memory_limit
+    }
+
+    /// Set the memory budget in bytes; zero disables it. The caller is
+    /// responsible for reclaiming or rejecting an over-budget current image.
+    pub fn set_memory_limit(&mut self, bytes: u64) {
+        self.memory_limit = bytes;
+    }
+
+    /// Bytes retained by this pager's resident page map, lazy cache, decoded
+    /// page cache and live-view version index.
+    pub fn memory_usage(&self) -> usize {
+        let pages = self.pages.len().saturating_mul(PAGE_SIZE);
+        let lazy = self.lazy_pages.borrow().len().saturating_mul(PAGE_SIZE);
+        let decoded = self.decoded.borrow().len().saturating_mul(DECODED_PAGE_ESTIMATE_BYTES);
+        pages.saturating_add(lazy).saturating_add(decoded).saturating_add(self.versions_bytes)
+    }
+
+    /// Whether another `extra` resident bytes fit in the configured budget.
+    fn memory_fits(&self, extra: usize) -> bool {
+        self.memory_limit == 0 || (self.memory_usage() as u64).saturating_add(extra as u64) <= self.memory_limit
+    }
+
+    fn memory_budget_error(&self, requested: usize) -> Error {
+        Error::MemoryBudgetExceeded {
+            limit_bytes: self.memory_limit,
+            used_bytes: self.memory_usage() as u64,
+            requested_bytes: requested as u64,
+        }
+    }
+
+    /// Drop both read caches, returning their bytes to the budget. Resident
+    /// and version pages are untouched.
+    pub fn drop_read_caches(&self) {
+        self.lazy_pages.borrow_mut().clear();
+        self.decoded.borrow_mut().clear();
+    }
+
+    /// Drop every clean, already-durable resident page except page 0 and clear
+    /// both read caches. Only call this after a successful checkpoint, when the
+    /// main file contains every committed page.
+    pub fn evict_clean_pages(&mut self) {
+        self.lazy_pages.borrow_mut().clear();
+        self.decoded.borrow_mut().clear();
+        let evictable: Vec<u32> = self.pages.keys().copied().filter(|page_id| *page_id != 0 && !self.dirty.contains(page_id)).collect();
+        for page_id in evictable {
+            self.pages.remove(&page_id);
+        }
+    }
+
+    /// Refuse a query working set larger than the configured budget before the
+    /// caller retains another decoded page.
+    pub fn ensure_working_pages(&self, pages: usize) -> Result<()> {
+        if self.memory_limit == 0 {
+            return Ok(());
+        }
+        let decoded = self.decoded.borrow().len().saturating_mul(DECODED_PAGE_ESTIMATE_BYTES);
+        let other = self.memory_usage().saturating_sub(decoded);
+        let needed = pages.saturating_mul(DECODED_PAGE_ESTIMATE_BYTES);
+        if (other as u64).saturating_add(needed as u64) > self.memory_limit {
+            return Err(Error::MemoryBudgetExceeded {
+                limit_bytes: self.memory_limit,
+                used_bytes: other as u64,
+                requested_bytes: needed as u64,
+            });
+        }
+        Ok(())
+    }
+
+    /// Refuse an owned scan result larger than the configured budget.
+    pub fn ensure_working_bytes(&self, bytes: usize) -> Result<()> {
+        if self.memory_limit == 0 {
+            return Ok(());
+        }
+        let used = self.memory_usage();
+        if (used as u64).saturating_add(bytes as u64) > self.memory_limit {
+            return Err(self.memory_budget_error(bytes));
+        }
+        Ok(())
     }
 
     /// Load page 0 and return the active database header.
@@ -164,9 +266,14 @@ impl MemoryPager {
         else {
             return Ok(None);
         };
-        let mut cache = self.lazy_pages.borrow_mut();
-        if cache.len() < LAZY_PAGE_CACHE {
-            cache.insert(page_id, image.clone());
+        let cache_len = self.lazy_pages.borrow().len();
+        if cache_len < LAZY_PAGE_CACHE {
+            if self.memory_limit > 0 && !self.memory_fits(PAGE_SIZE) {
+                self.lazy_pages.borrow_mut().clear();
+            }
+            if self.memory_limit == 0 || self.memory_fits(PAGE_SIZE) {
+                self.lazy_pages.borrow_mut().insert(page_id, image.clone());
+            }
         }
         Ok(Some(image))
     }
@@ -197,23 +304,41 @@ impl MemoryPager {
         if image.len() != PAGE_SIZE {
             return Err(Error::Corrupt("page image wrong size"));
         }
+        let page_add = if self.pages.contains_key(&page_id) { 0 } else { PAGE_SIZE };
         // Capture the pre-image whenever a live view could still name the
         // generation it belongs to and the new image belongs to a different
         // one. An in-flight round (`committed_gen + 1`) always differs from any
         // pinned generation; a durable rewrite differs only when the page was
         // stamped by an earlier generation.
+        let mut version_add = 0usize;
+        let mut version: Option<(u64, Vec<u8>)> = None;
         if self.live.oldest().is_some() {
             let previous_gen = self.page_gen.get(&page_id).copied();
             let old_gen = previous_gen.unwrap_or(0);
             if old_gen != write_gen {
-                let previous = match previous_gen {
-                    Some(_) => self.pages.get(&page_id).cloned(),
+                let previous = match self.pages.get(&page_id).cloned() {
+                    Some(previous) => Some(previous),
                     None => self.get_page(page_id)?,
                 };
                 if let Some(previous) = previous {
-                    self.versions.entry(page_id).or_default().push((old_gen, previous));
+                    version_add = previous.len();
+                    version = Some((old_gen, previous));
                 }
             }
+        }
+        let extra = page_add.saturating_add(version_add);
+        if self.memory_limit > 0 && !self.memory_fits(extra) {
+            self.drop_read_caches();
+            // Rewriting a resident page allocates nothing: when the footprint is
+            // already over budget (for example while a checkpoint folds pages
+            // before eviction), still let the write through. Only growth is refused.
+            if extra > 0 && !self.memory_fits(extra) {
+                return Err(self.memory_budget_error(extra));
+            }
+        }
+        if let Some(entry) = version {
+            self.versions.entry(page_id).or_default().push(entry);
+            self.versions_bytes = self.versions_bytes.saturating_add(version_add);
         }
         self.pages.insert(page_id, image);
         self.page_gen.insert(page_id, write_gen);
@@ -291,12 +416,14 @@ impl MemoryPager {
         let live = self.live.generations();
         if live.is_empty() {
             self.versions.clear();
+            self.versions_bytes = 0;
             return;
         }
         for entries in self.versions.values_mut() {
             retain_view_predecessors(entries, &live);
         }
         self.versions.retain(|_, entries| !entries.is_empty());
+        self.versions_bytes = self.versions.values().map(|entries| entries.iter().map(|(_, image)| image.len()).sum::<usize>()).sum();
     }
 
     /// Versions carried across a durable-prefix realignment: keep exactly the
@@ -305,6 +432,7 @@ impl MemoryPager {
     pub(crate) fn take_versions_for_live(&mut self) -> BTreeMap<u32, Vec<(u64, Vec<u8>)>> {
         let live = self.live.generations();
         let mut carried = std::mem::take(&mut self.versions);
+        self.versions_bytes = 0;
         if live.is_empty() {
             carried.clear();
             return carried;
@@ -324,6 +452,7 @@ impl MemoryPager {
         for generation in self.page_gen.values_mut() {
             *generation = committed_gen;
         }
+        self.versions_bytes = versions.values().map(|entries| entries.iter().map(|(_, image)| image.len()).sum::<usize>()).sum();
         self.versions = versions;
     }
 
@@ -336,11 +465,18 @@ impl MemoryPager {
     /// rather than maintained as an LRU; decoded pages are small relative to
     /// the page map they shadow.
     pub fn store_decoded_page(&mut self, page_id: u32, page: Arc<DecodedPage>) {
-        let mut decoded = self.decoded.borrow_mut();
-        if decoded.len() >= 8_192 {
-            decoded.clear();
+        {
+            let mut decoded = self.decoded.borrow_mut();
+            if decoded.len() >= 8_192 {
+                decoded.clear();
+            }
         }
-        decoded.insert(page_id, page);
+        if self.memory_limit > 0 && !self.memory_fits(DECODED_PAGE_ESTIMATE_BYTES) {
+            self.decoded.borrow_mut().clear();
+        }
+        if self.memory_limit == 0 || self.memory_fits(DECODED_PAGE_ESTIMATE_BYTES) {
+            self.decoded.borrow_mut().insert(page_id, page);
+        }
     }
 
     /// Forget the dirty set without consuming it, used when a transaction is
@@ -360,14 +496,28 @@ impl MemoryPager {
     /// Page bound including page 0, covering both resident and main-file pages.
     pub fn page_count(&self) -> usize {
         let resident = self.pages.keys().next_back().map(|id| *id as usize + 1).unwrap_or(0);
-        resident.max(self.source.as_ref().map(|source| source.page_count as usize).unwrap_or(0))
+        resident.max(self.source.as_ref().map(|source| source.page_count() as usize).unwrap_or(0))
+    }
+
+    /// Record that a checkpoint extended the attached main file.
+    pub fn grow_source_pages(&self, page_count: u32) {
+        if let Some(source) = &self.source {
+            source.grow_to(page_count);
+        }
     }
 
     /// Allocate the next unused page id above the current max.
     pub fn alloc_page_id(&mut self) -> Result<u32> {
         let max_resident = self.pages.keys().next_back().copied().unwrap_or(0);
-        let max_source = self.source.as_ref().map(|source| source.page_count.saturating_sub(1)).unwrap_or(0);
+        let max_source = self.source.as_ref().map(|source| source.page_count().saturating_sub(1)).unwrap_or(0);
         Ok(max_resident.max(max_source) + 1)
+    }
+
+    /// Snapshot of resident pages only; never materializes the main file.
+    /// Checkpoint uses this so a large database does not load every page at
+    /// once just to rewrite the pages already in memory.
+    pub fn resident_pages_snapshot(&self) -> BTreeMap<u32, Vec<u8>> {
+        self.pages.clone()
     }
 
     /// Snapshot of every page, materialising lazily read main-file pages.
@@ -377,7 +527,7 @@ impl MemoryPager {
             pages.entry(*page_id).or_insert_with(|| image.clone());
         }
         if let Some(source) = &self.source {
-            for page_id in 0..source.page_count {
+            for page_id in 0..source.page_count() {
                 if !pages.contains_key(&page_id) {
                     if let Some(image) = source.read_page(page_id)? {
                         pages.insert(page_id, image);
@@ -497,5 +647,13 @@ impl PageStore for MemoryPager {
 
     fn store_decoded_page(&mut self, page_id: u32, page: Arc<DecodedPage>) {
         MemoryPager::store_decoded_page(self, page_id, page);
+    }
+
+    fn ensure_working_pages(&self, pages: usize) -> Result<()> {
+        MemoryPager::ensure_working_pages(self, pages)
+    }
+
+    fn ensure_working_bytes(&self, bytes: usize) -> Result<()> {
+        MemoryPager::ensure_working_bytes(self, bytes)
     }
 }

@@ -382,6 +382,7 @@ impl Database {
     pub fn commit_deltas(&mut self, deltas: &[DeltaCommit<'_>]) -> Result<()> {
         self.guard_writable()?;
         self.ensure_fence()?;
+        self.prepare_memory_headroom();
         let blob_refs: Vec<Vec<BlobManifestDelta>> = deltas.iter().map(|item| item.blob_refs.to_vec()).collect();
         let result = self
             .pager
@@ -392,8 +393,97 @@ impl Database {
             });
         if result.is_ok() {
             self.enforce_wal_budget();
+            self.enforce_memory_budget();
         }
         result
+    }
+
+    /// Set the pager working-set memory budget in bytes; zero disables it.
+    ///
+    /// The budget covers resident page images, the lazy read cache, decoded
+    /// page cache, live-view versions and query windows/scans inside storage.
+    /// Setting a limit below the current unavoidable footprint reclaims clean
+    /// pages and read caches first; if the footprint still does not fit, the
+    /// previous limit is restored and [`Error::MemoryBudgetExceeded`] is
+    /// returned.
+    pub fn set_memory_budget(&mut self, bytes: u64) -> Result<()> {
+        if bytes == 0 {
+            self.pager.set_memory_limit(0);
+            return Ok(());
+        }
+        let previous = self.pager.memory_limit();
+        self.pager.set_memory_limit(bytes);
+        let reclaim = if self.pager.memory_usage() as u64 > bytes {
+            self.reclaim_memory()
+        } else {
+            Ok(())
+        };
+        let used = self.pager.memory_usage() as u64;
+        if used > bytes {
+            self.pager.set_memory_limit(previous);
+            return Err(Error::MemoryBudgetExceeded {
+                limit_bytes: bytes,
+                used_bytes: used,
+                requested_bytes: used.saturating_sub(bytes),
+            });
+        }
+        if let Err(error) = reclaim {
+            self.pager.set_memory_limit(previous);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Configured pager memory budget, or `None` when unlimited.
+    pub fn memory_budget(&self) -> Option<u64> {
+        match self.pager.memory_limit() {
+            0 => None,
+            bytes => Some(bytes),
+        }
+    }
+
+    /// Bytes currently retained by the pager's resident pages and caches.
+    pub fn memory_usage(&self) -> u64 {
+        self.pager.memory_usage() as u64
+    }
+
+    /// Reclaim clean pages/caches so a large database stays within its budget.
+    fn reclaim_memory(&mut self) -> Result<()> {
+        if self.frozen {
+            return Ok(());
+        }
+        if self.pager.has_pending_wal() {
+            self.pager.checkpoint()?;
+        }
+        else {
+            self.pager.evict_clean_pages();
+        }
+        Ok(())
+    }
+
+    /// Best-effort reclaim before a mutation when the pager is near its budget.
+    fn prepare_memory_headroom(&mut self) {
+        let limit = self.pager.memory_limit();
+        if limit == 0 || self.frozen {
+            return;
+        }
+        let used = self.pager.memory_usage() as u64;
+        if used.saturating_mul(2) >= limit {
+            let _ = self.reclaim_memory();
+        }
+    }
+
+    /// Best-effort reclaim after a confirmed commit. A checkpoint failure must
+    /// not invert the already-confirmed commit; the next write retries.
+    fn enforce_memory_budget(&mut self) {
+        let limit = self.pager.memory_limit();
+        if limit == 0 || self.frozen {
+            return;
+        }
+        let used = self.pager.memory_usage() as u64;
+        if used > limit || used.saturating_mul(2) >= limit {
+            let _ = self.reclaim_memory();
+        }
     }
 
     /// Set the uncheckpointed WAL byte budget that triggers a synchronous
@@ -427,11 +517,16 @@ impl Database {
     where
         F: FnOnce(&mut MemoryPager) -> Result<()>,
     {
-        match self.pager.try_mutate_with_publish_blob_refs(mutate, blob_refs) {
+        self.prepare_memory_headroom();
+        let result = match self.pager.try_mutate_with_publish_blob_refs(mutate, blob_refs) {
             Ok(()) => Ok(()),
             Err(failure) if failure.may_be_durable => Err(self.freeze()),
             Err(failure) => Err(failure.error),
+        };
+        if result.is_ok() {
+            self.enforce_memory_budget();
         }
+        result
     }
 
     /// Refuse every write path while a commit result is still unconfirmed.

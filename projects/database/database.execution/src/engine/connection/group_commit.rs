@@ -449,8 +449,15 @@ impl Connection {
                 database.commit_deltas(&items)
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = (*final_image).clone();
-                Ok(())
+                let mut current = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let previous = super::state_memory_bytes(&current);
+                match self.ensure_state_fits_memory_budget(previous, &final_image) {
+                    Ok(()) => {
+                        *current = (*final_image).clone();
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
             }
         };
         match outcome {

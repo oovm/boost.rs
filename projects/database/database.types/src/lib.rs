@@ -222,6 +222,20 @@ pub enum Error {
         /// Namespace that exceeded quota.
         namespace: String,
     },
+    /// YYDB's configured memory budget cannot admit another resident page,
+    /// decoded page, live-view version, or full-state image.
+    ///
+    /// The budget bounds the database's retained working set; it is not a
+    /// process-wide allocator limit. A failed operation publishes nothing and
+    /// leaves the previously committed image intact.
+    MemoryBudgetExceeded {
+        /// Maximum bytes configured by the host.
+        limit_bytes: u64,
+        /// Bytes already charged before the refused allocation.
+        used_bytes: u64,
+        /// Additional bytes the operation needed beyond `used_bytes`.
+        requested_bytes: u64,
+    },
     /// Session handle is closed and can no longer serve operations.
     SessionClosed,
     /// Client supplied a bearer token that does not match any bootstrap
@@ -403,6 +417,10 @@ impl fmt::Display for Error {
             Self::QuotaExceeded { namespace } => {
                 write!(f, "quota exceeded for namespace {namespace}")
             }
+            Self::MemoryBudgetExceeded { limit_bytes, used_bytes, requested_bytes } => write!(
+                f,
+                "memory budget exceeded: limit {limit_bytes} bytes, used {used_bytes} bytes, requested {requested_bytes} bytes"
+            ),
             Self::SessionClosed => write!(f, "session closed"),
             Self::AuthTokenInvalid { message } => write!(f, "auth: invalid token — {message}"),
             Self::AuthSessionExpired { message } => write!(f, "auth: session expired — {message}"),
@@ -473,6 +491,7 @@ impl Error {
             Self::LeaseExpired { .. } => "database.lease.expired",
             Self::UdfVersionMismatch { .. } => "database.udf.version_mismatch",
             Self::QuotaExceeded { .. } => "database.quota.exceeded",
+            Self::MemoryBudgetExceeded { .. } => "database.memory.budget_exceeded",
             Self::SessionClosed => "database.session.closed",
             Self::AuthTokenInvalid { .. } => "database.auth.token_invalid",
             Self::AuthSessionExpired { .. } => "database.auth.session_expired",
@@ -546,6 +565,9 @@ impl Error {
             Self::LeaseExpired { key } => Self::LeaseExpired { key: key.clone() },
             Self::UdfVersionMismatch { name, expected, got } => Self::UdfVersionMismatch { name: name.clone(), expected: *expected, got: *got },
             Self::QuotaExceeded { namespace } => Self::QuotaExceeded { namespace: namespace.clone() },
+            Self::MemoryBudgetExceeded { limit_bytes, used_bytes, requested_bytes } => {
+                Self::MemoryBudgetExceeded { limit_bytes: *limit_bytes, used_bytes: *used_bytes, requested_bytes: *requested_bytes }
+            }
             Self::SessionClosed => Self::SessionClosed,
             Self::AuthTokenInvalid { message } => Self::AuthTokenInvalid { message: message.clone() },
             Self::AuthSessionExpired { message } => Self::AuthSessionExpired { message: message.clone() },
@@ -627,7 +649,7 @@ impl Error {
             Self::LeaseUnavailable { .. } => "lease",
             Self::FencingMismatch { .. } => "fencing",
             Self::LeaseExpired { .. } => "lease",
-            Self::QuotaExceeded { .. } => "quota",
+            Self::QuotaExceeded { .. } | Self::MemoryBudgetExceeded { .. } => "quota",
             Self::SessionClosed => "session",
             Self::AuthTokenInvalid { .. }
             | Self::AuthSessionExpired { .. }
@@ -692,6 +714,11 @@ impl Error {
                 vec![("name", name.clone()), ("expected", expected.to_string()), ("got", got.to_string())]
             }
             Self::QuotaExceeded { namespace } => vec![("namespace", namespace.clone())],
+            Self::MemoryBudgetExceeded { limit_bytes, used_bytes, requested_bytes } => vec![
+                ("limit_bytes", limit_bytes.to_string()),
+                ("used_bytes", used_bytes.to_string()),
+                ("requested_bytes", requested_bytes.to_string()),
+            ],
             Self::SchemaInvalidated { expected_fingerprint, current_fingerprint, schema_revision } => vec![
                 ("expected_fingerprint", expected_fingerprint.clone()),
                 ("current_fingerprint", current_fingerprint.clone()),

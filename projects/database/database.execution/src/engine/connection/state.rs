@@ -282,9 +282,11 @@ impl Connection {
                     Backend::Memory { state } => state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(),
                     Backend::File { .. } => unreachable!(),
                 };
-                let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if root.is_none() {
-                    *root = Some(std::sync::Arc::new(state.clone()));
+                if !self.memory_budget_limited() {
+                    let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if root.is_none() {
+                        *root = Some(std::sync::Arc::new(state.clone()));
+                    }
                 }
                 Ok(state)
             }
@@ -706,10 +708,13 @@ impl Connection {
             self.objects.take_embedded_records(&mut state.records)?;
         }
         // The decode is the complete committed image, so it becomes the mirror
-        // unless a publish installed a newer one while this read ran.
-        let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if root.is_none() {
-            *root = Some(std::sync::Arc::new(state.clone()));
+        // unless a publish installed a newer one while this read ran. A
+        // configured memory budget keeps the mirror cold.
+        if !self.memory_budget_limited() {
+            let mut root = self.root.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if root.is_none() {
+                *root = Some(std::sync::Arc::new(state.clone()));
+            }
         }
         Ok(state)
     }
@@ -775,7 +780,10 @@ impl Connection {
                 database.commit(&next, &blob_refs)?;
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = durable.clone();
+                let mut current = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let previous = super::state_memory_bytes(&current);
+                self.ensure_state_fits_memory_budget(previous, &durable)?;
+                *current = durable.clone();
             }
         }
         // The publish advanced the durable image, so the mirror carries exactly
@@ -814,7 +822,10 @@ impl Connection {
                 database.commit_delta(&next.metadata, &delta, &[])?;
             }
             Backend::Memory { state: slot } => {
-                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = state.clone();
+                let mut current = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let previous = super::state_memory_bytes(&current);
+                self.ensure_state_fits_memory_budget(previous, &state)?;
+                *current = state.clone();
             }
         }
         // Reaching this point means the storage barrier confirmed the publish.

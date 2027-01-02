@@ -59,4 +59,12 @@ pub trait PageStore {
     }
     /// Remember a decoded page. Backends without a cache ignore this.
     fn store_decoded_page(&mut self, _page_id: u32, _page: Arc<DecodedPage>) {}
+    /// Refuse a query leaf window larger than the backend's memory budget.
+    fn ensure_working_pages(&self, _pages: usize) -> Result<()> {
+        Ok(())
+    }
+    /// Refuse an owned scan result larger than the backend's memory budget.
+    fn ensure_working_bytes(&self, _bytes: usize) -> Result<()> {
+        Ok(())
+    }
 }

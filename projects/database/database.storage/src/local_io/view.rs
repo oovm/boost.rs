@@ -148,4 +148,12 @@ impl PageStore for ViewStore<'_> {
         }
         decoded.insert(page_id, page);
     }
+
+    fn ensure_working_pages(&self, pages: usize) -> Result<()> {
+        self.inner.ensure_working_pages(pages)
+    }
+
+    fn ensure_working_bytes(&self, bytes: usize) -> Result<()> {
+        self.inner.ensure_working_bytes(bytes)
+    }
 }
