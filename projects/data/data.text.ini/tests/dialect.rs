@@ -46,3 +46,58 @@ fn westwood_preserves_duplicate_keys() {
     let values: Vec<_> = root.sections[0].properties.iter().map(|p| p.value.as_str()).collect();
     assert_eq!(values, ["first", "second"]);
 }
+
+#[test]
+fn westwood_comment_decorations_and_empty_values() {
+    let src = "[MirageWH]    // Supposed to be a heat ray.\nVerses=100%,100%,80%\n[General]\n***Crazy Ivan stuff***\nStrength=100\n// PCG comment\n842-GAWETH_ED\nName=Tank ; unit name\nEmpty=\n";
+    let root = parse_with(src, &IniLanguage::westwood()).expect("westwood parse");
+    let mirage = root.sections.iter().find(|s| s.name == "MirageWH").unwrap();
+    assert_eq!(mirage.properties.len(), 1);
+    assert_eq!(mirage.properties[0].value, "100%,100%,80%");
+    let general = root.sections.iter().find(|s| s.name == "General").unwrap();
+    assert_eq!(general.properties.len(), 3);
+    assert_eq!(general.properties[0].key, "Strength");
+    assert_eq!(general.properties[0].value, "100");
+    assert_eq!(general.properties[1].value, "Tank");
+    assert_eq!(general.properties[2].key, "Empty");
+    assert_eq!(general.properties[2].value, "");
+}
+
+#[test]
+fn westwood_preserves_urls_and_quoted_comment_markers() {
+    let src = "[Net]\nUrl=http://example.com/path\nName=\"a;b\"\nSlash=\"a // b\"\nTrail=value // comment\nAfter= // comment\n";
+    let root = parse_with(src, &IniLanguage::westwood()).expect("westwood parse");
+    let net = root.sections.iter().find(|s| s.name == "Net").unwrap();
+    let values: Vec<_> = net.properties.iter().map(|p| (p.key.as_str(), p.value.as_str())).collect();
+    assert_eq!(
+        values,
+        vec![("Url", "http://example.com/path"), ("Name", "\"a;b\""), ("Slash", "\"a // b\""), ("Trail", "value"), ("After", ""),]
+    );
+}
+
+#[test]
+fn westwood_spaced_section_and_key_names_keep_original_spelling() {
+    let src = "[My Section]\nMy Key=1\n";
+    let root = parse_with(src, &IniLanguage::westwood()).expect("westwood parse");
+    assert_eq!(root.sections[0].name, "My Section");
+    assert_eq!(root.sections[0].properties[0].key, "My Key");
+    assert_eq!(root.sections[0].properties[0].value, "1");
+}
+
+#[test]
+fn westwood_leading_properties_and_trailing_comment_value_spans() {
+    let src = "Pre=1 ; head\n[S]\nK=2\n";
+    let root = parse_with(src, &IniLanguage::westwood()).expect("westwood parse");
+    assert_eq!(root.properties.len(), 1);
+    assert_eq!(root.properties[0].key, "Pre");
+    assert_eq!(root.properties[0].value, "1");
+}
+
+#[test]
+fn westwood_hex_like_keys_do_not_enter_number_lexer() {
+    let src = "[AITriggerTypes]\n0=first\n09366EE4=second\n093652D4=third\n";
+    let root = parse_with(src, &IniLanguage::westwood()).expect("westwood parse");
+    let section = &root.sections[0];
+    let keys: Vec<_> = section.properties.iter().map(|p| (p.key.as_str(), p.value.as_str())).collect();
+    assert_eq!(keys, vec![("0", "first"), ("09366EE4", "second"), ("093652D4", "third")]);
+}

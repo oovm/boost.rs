@@ -2,10 +2,14 @@
 use data_text_core::{
     Lexer, LexerCache, LexerState, Source, TextError,
     lexer::{CommentConfig, LexOutput, StringConfig, WhitespaceConfig},
+    source::SourceText,
 };
 pub mod token_type;
 
-use crate::{language::IniLanguage, lexer::token_type::IniTokenType};
+use crate::{
+    language::{IniLanguage, IniValueStyle},
+    lexer::token_type::IniTokenType,
+};
 
 pub(crate) type State<'a, S> = LexerState<'a, S, IniLanguage>;
 
@@ -27,13 +31,13 @@ impl<'config> Lexer<IniLanguage> for IniLexer<'config> {
         _edits: &[data_text_core::TextEdit],
         cache: &'a mut impl LexerCache<IniLanguage>,
     ) -> LexOutput<IniLanguage> {
-        let mut state: State<'_, S> = State::new(source);
-        let mut pending_line_value = false;
-        let result = self.run(&mut state, &mut pending_line_value);
-        if result.is_ok() {
-            state.add_eof();
+        if self.config.value_style == IniValueStyle::LineRemainder && self.config.numeric_keys && !self.config.hash_comments {
+            let text = source.get_text_in((0..source.length()).into());
+            let normalized = normalize_westwood_lines(&text);
+            let normalized_source = SourceText::new(normalized);
+            return self.lex_source(&normalized_source, cache);
         }
-        state.finish_with_cache(result, cache)
+        self.lex_source(source, cache)
     }
 }
 
@@ -41,6 +45,16 @@ impl<'config> IniLexer<'config> {
     /// Creates a new `IniLexer` with the given configuration.
     pub fn new(config: &'config IniLanguage) -> Self {
         Self { config }
+    }
+
+    fn lex_source<'a, S: Source + ?Sized>(&self, source: &S, cache: &'a mut impl LexerCache<IniLanguage>) -> LexOutput<IniLanguage> {
+        let mut state: State<'_, S> = State::new(source);
+        let mut pending_line_value = false;
+        let result = self.run(&mut state, &mut pending_line_value);
+        if result.is_ok() {
+            state.add_eof();
+        }
+        state.finish_with_cache(result, cache)
     }
 
     /// The main lexical analysis loop.
@@ -105,14 +119,29 @@ impl<'config> IniLexer<'config> {
         }
 
         let start = state.get_position();
+        let mut in_quotes = false;
+        let mut preceded_by_whitespace = start > ws_start;
         while let Some(ch) = state.peek() {
             if ch == '\n' {
                 break;
             }
-            // Inline `;` comment ends the value (Westwood line comment).
-            if ch == ';' {
-                break;
+            if ch == '"' {
+                in_quotes = !in_quotes;
+                preceded_by_whitespace = false;
+                state.advance(1);
+                continue;
             }
+            if !in_quotes {
+                // Inline `;` comment ends the value (Westwood line comment).
+                if ch == ';' {
+                    break;
+                }
+                // Westwood `//` comments start only after whitespace; URLs such as `http://` stay data.
+                if ch == '/' && preceded_by_whitespace && state.starts_with("//") {
+                    break;
+                }
+            }
+            preceded_by_whitespace = ch.is_whitespace();
             state.advance(ch.len_utf8());
         }
         // Always emit a value token (may be empty for `Key=`).
@@ -156,7 +185,11 @@ impl<'config> IniLexer<'config> {
         let start = state.get_position();
 
         if let Some(ch) = state.current() {
-            let is_comment = ch == ';' || (ch == '#' && self.config.hash_comments);
+            let slash_comment = self.config.value_style == IniValueStyle::LineRemainder
+                && ch == '/'
+                && state.starts_with("//")
+                && preceded_by_whitespace(state);
+            let is_comment = ch == ';' || (ch == '#' && self.config.hash_comments) || slash_comment;
             if is_comment {
                 // Skip comment character
                 state.advance(1);
@@ -395,4 +428,108 @@ impl<'config> IniLexer<'config> {
         // Minimal judgment: those containing - and : might be date-time
         text.contains('-') && text.contains(':')
     }
+}
+
+fn preceded_by_whitespace<'a, S: Source + ?Sized>(state: &State<'a, S>) -> bool {
+    let position = state.get_position();
+    if position == 0 {
+        return true;
+    }
+    let start = position.saturating_sub(4);
+    for offset in start..position {
+        if let Some(ch) = state.source().get_char_at(offset) {
+            if offset + ch.len_utf8() == position {
+                return ch.is_whitespace();
+            }
+        }
+    }
+    false
+}
+
+fn normalize_westwood_lines(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut normalized = Vec::with_capacity(bytes.len());
+    let mut line_start = 0usize;
+    while line_start < bytes.len() {
+        let newline = text[line_start..].find('\n').map(|offset| line_start + offset);
+        let line_end = newline.unwrap_or(bytes.len());
+        let body_end = if line_end > line_start && bytes[line_end - 1] == b'\r' { line_end - 1 } else { line_end };
+        let body = &text[line_start..body_end];
+        let mut line = body.as_bytes().to_vec();
+        normalize_westwood_line(body, &mut line);
+        normalized.extend_from_slice(&line);
+        if body_end < line_end {
+            normalized.push(b'\r');
+        }
+        if let Some(newline) = newline {
+            normalized.push(b'\n');
+            line_start = newline + 1;
+        }
+        else {
+            line_start = bytes.len();
+        }
+    }
+    String::from_utf8(normalized).expect("westwood normalization preserves utf-8")
+}
+
+fn normalize_westwood_line(body: &str, line: &mut [u8]) {
+    let stripped = strip_westwood_comment(body);
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        line.fill(b' ');
+        return;
+    }
+    let code_start = stripped.len() - stripped.trim_start().len();
+    if trimmed.starts_with('[') {
+        if let Some(end) = trimmed.find(']') {
+            let name = trimmed[1..end].trim();
+            if !name.is_empty() && trimmed[end + 1..].trim().is_empty() {
+                sanitize_ascii_name(&mut line[code_start + 1..code_start + end]);
+                return;
+            }
+        }
+        line.fill(b' ');
+        return;
+    }
+    if let Some(equal) = trimmed.find('=') {
+        if !trimmed[..equal].trim().is_empty() {
+            sanitize_ascii_name(&mut line[code_start..code_start + equal]);
+            return;
+        }
+    }
+    line.fill(b' ');
+}
+
+fn sanitize_ascii_name(bytes: &mut [u8]) {
+    // The parser only needs a token spanning the same byte range; AST names/keys are
+    // sliced from the original source using these spans, so normalize every byte to '_'.
+    bytes.fill(b'_');
+}
+
+fn strip_westwood_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    let mut in_quotes = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'"' {
+            in_quotes = !in_quotes;
+            index += 1;
+            continue;
+        }
+        if in_quotes {
+            index += 1;
+            continue;
+        }
+        if byte == b';' {
+            return &line[..index];
+        }
+        if byte == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            if index == 0 || bytes[index - 1].is_ascii_whitespace() {
+                return &line[..index];
+            }
+        }
+        index += 1;
+    }
+    line
 }
