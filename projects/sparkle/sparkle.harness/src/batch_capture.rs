@@ -385,7 +385,9 @@ fn push_solid(out: &mut Vec<OffscreenQuad>, rect: Rect, color: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::offscreen::{Dx12OffscreenRenderer, OffscreenRenderer};
+    use crate::offscreen::OffscreenRenderer;
+    #[cfg(all(feature = "dx12", windows))]
+    use crate::offscreen::Dx12OffscreenRenderer;
     use sparkle_renderer::{DrawList, TexQuadCmd, TextureId, TextureUpload, UiRenderBatch};
     use sparkle_types::{Color, Rect};
 
